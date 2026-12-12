@@ -23,6 +23,10 @@ jobs:
       - name: Install Tauri CLI
         run: npm install
 
+      - name: Copy pdf.js character maps (kept out of the repo to keep it small)
+        shell: pwsh
+        run: Copy-Item -Recurse node_modules/pdfjs-dist/cmaps ui/vendor/pdfjs/cmaps
+
       - name: Build
         run: npx tauri build
 
