@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ar" dir="rtl" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PDFStudio</title>
+<link rel="icon" href="img/logo.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- Tabs bar -->
+  <header id="tabbar">
+    <div class="brand"><img src="img/logo.png" alt=""><span>PDFStudio</span></div>
+    <div id="tabs" role="tablist"></div>
+    <button id="btnNewTab" class="icon-btn small" data-icon="plus" data-i18n-title="open"></button>
+  </header>
+
+  <!-- Modes bar -->
+  <div id="modebar">
+    <div class="modes" role="tablist">
+      <button data-mode="read" class="active" data-i18n="modeRead"></button>
+      <button data-mode="annotate" data-i18n="modeAnnotate"></button>
+      <button data-mode="edit" data-i18n="modeEdit"></button>
+      <button data-mode="organize" data-i18n="modeOrganize"></button>
+    </div>
+    <div class="modebar-end">
+      <button id="btnPalette" class="cmd-box">
+        <span data-icon="search"></span>
+        <span class="cmd-text" data-i18n="cmdPlaceholder"></span>
+        <kbd id="kbdPalette">Ctrl K</kbd>
+      </button>
+      <button id="btnSettings" class="icon-btn bordered" data-icon="settings" data-i18n-title="settings"></button>
+      <button id="btnOpen" class="primary"><span data-icon="folder"></span><span data-i18n="open"></span></button>
+    </div>
+  </div>
+
+  <!-- Mode tools (filled per mode) -->
+  <div id="toolstrip" hidden></div>
+
+  <main id="body">
+    <!-- Sidebar -->
+    <aside id="sidebar">
+      <nav class="side-rail">
+        <button class="rail-btn active" data-panel="thumbs" data-icon="grid" data-i18n-title="pages"></button>
+        <button class="rail-btn" data-panel="outline" data-icon="bookmark" data-i18n-title="outline"></button>
+        <button class="rail-btn" data-panel="search" data-icon="search" data-i18n-title="search"></button>
+        <span class="rail-spacer"></span>
+        <button class="rail-btn" id="btnSideCollapse" data-icon="sidebar" data-i18n-title="toggleSidebar"></button>
+      </nav>
+      <div class="side-content">
+        <section class="side-panel" data-panel="thumbs">
+          <div class="side-title"><span data-i18n="pages"></span> <span id="sidePageCount"></span></div>
+          <div id="thumbs" class="side-scroll"></div>
+        </section>
+        <section class="side-panel" data-panel="outline" hidden>
+          <div class="side-title" data-i18n="outline"></div>
+          <div id="outline" class="side-scroll"></div>
+        </section>
+        <section class="side-panel" data-panel="search" hidden>
+          <div class="side-title" data-i18n="search"></div>
+          <div class="search-box">
+            <input id="searchInput" type="search" data-i18n-ph="searchPlaceholder" data-i18n-aria="search">
+            <label class="check"><input id="searchLoose" type="checkbox" checked> <span data-i18n="searchLoose"></span></label>
+            <div class="search-nav">
+              <span id="searchSummary"></span>
+              <span class="grow"></span>
+              <button id="searchPrev" class="icon-btn small" data-icon="up" data-i18n-title="prevResult"></button>
+              <button id="searchNext" class="icon-btn small" data-icon="down" data-i18n-title="nextResult"></button>
+            </div>
+          </div>
+          <div id="searchResults" class="side-scroll"></div>
+        </section>
+      </div>
+    </aside>
+
+    <!-- Document area -->
+    <section id="viewerHost">
+      <div id="welcome">
+        <img src="img/logo.png" alt="" class="welcome-logo">
+        <h1>PDFStudio</h1>
+        <p data-i18n="welcomeText"></p>
+        <div class="welcome-actions">
+          <button id="welcomeOpen" class="primary big"><span data-icon="folder"></span><span data-i18n="openFile"></span></button>
+        </div>
+        <div class="drop-hint" data-i18n="dropHint"></div>
+        <div id="recentWrap" hidden>
+          <div class="recent-title" data-i18n="recent"></div>
+          <div id="recentList"></div>
+        </div>
+      </div>
+      <div id="dropOverlay" hidden><div data-i18n="dropHere"></div></div>
+    </section>
+
+    <!-- Properties panel -->
+    <aside id="props">
+      <div class="props-head">
+        <span data-i18n="properties"></span>
+        <button id="btnPropsCollapse" class="icon-btn small" data-icon="collapse" data-i18n-title="toggleProps"></button>
+      </div>
+      <div id="propsBody"></div>
+    </aside>
+    <button id="propsExpand" class="props-expand" data-icon="expand" data-i18n-title="toggleProps" hidden></button>
+  </main>
+
+  <!-- Status bar -->
+  <footer id="statusbar">
+    <div class="sb-group">
+      <button id="sbPrev" class="icon-btn small" data-icon="prev" data-i18n-title="prevPage"></button>
+      <span data-i18n="page"></span>
+      <input id="sbPage" type="text" inputmode="numeric" value="–" data-i18n-aria="page">
+      <span data-i18n="of"></span> <span id="sbCount">–</span>
+      <button id="sbNext" class="icon-btn small" data-icon="next" data-i18n-title="nextPage"></button>
+    </div>
+    <div class="sb-group">
+      <div class="seg" id="viewModes">
+        <button data-view="single" data-i18n="viewSingle"></button>
+        <button data-view="continuous" class="active" data-i18n="viewContinuous"></button>
+        <button data-view="spread" data-i18n="viewSpread"></button>
+      </div>
+      <button id="sbRotate" class="icon-btn small" data-icon="rotate" data-i18n-title="rotateView"></button>
+      <span class="sb-sep"></span>
+      <button id="sbZoomOut" class="icon-btn small" data-icon="minus" data-i18n-title="zoomOut"></button>
+      <select id="sbZoom" data-i18n-aria="zoom">
+        <option value="fit-width" data-i18n="fitWidth"></option>
+        <option value="fit-page" data-i18n="fitPage"></option>
+        <option value="0.5">50%</option>
+        <option value="0.75">75%</option>
+        <option value="1">100%</option>
+        <option value="1.25">125%</option>
+        <option value="1.5">150%</option>
+        <option value="2">200%</option>
+        <option value="3">300%</option>
+        <option value="4">400%</option>
+        <option value="custom" hidden>100%</option>
+      </select>
+      <button id="sbZoomIn" class="icon-btn small" data-icon="plus" data-i18n-title="zoomIn"></button>
+    </div>
+  </footer>
+</div>
+
+<!-- Command palette -->
+<div id="palette" class="overlay" hidden>
+  <div class="palette-box" role="dialog" aria-modal="true">
+    <div class="palette-input">
+      <span data-icon="search"></span>
+      <input id="paletteInput" type="text" data-i18n-ph="paletteHint" data-i18n-aria="cmdPlaceholder">
+    </div>
+    <div id="paletteList" role="listbox"></div>
+  </div>
+</div>
+
+<!-- Generic modal (settings, password, about) -->
+<div id="modal" class="overlay" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true">
+    <div class="modal-head"><span id="modalTitle"></span><button id="modalClose" class="icon-btn small" data-icon="close" data-i18n-title="close"></button></div>
+    <div id="modalBody"></div>
+    <div id="modalFoot"></div>
+  </div>
+</div>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<input type="file" id="fileInput" accept="application/pdf,.pdf" multiple hidden>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,208 @@
+// PDFStudio — rebuilds the real (logical) reading order of a page's text.
+//
+// Most PDFs store Arabic the way it is DRAWN: one glyph at a time, left to
+// right on the page, using pre-joined "presentation form" characters. Copying
+// that text as-is gives reversed, broken words — the classic Arabic PDF bug.
+// Here the glyphs are grouped into lines, ordered by their position on the
+// page, and the line is turned back into logical order with the bidi rules
+// (Arabic runs read right-to-left, numbers and Latin words stay left-to-right),
+// then presentation forms are converted back to normal letters.
+// Every output character remembers which text item (glyph span) it came from,
+// so search highlights and copy can be traced back to the page.
+
+const RTL_RE = /[֐-׿؀-ٟ٪-ۯۺ-ࣿיִ-﷿ﹰ-﻿]/;
+const LTR_RE = /[\p{L}\p{N}]/u;
+const ET = new Set(["%", "‰", "°", "٪", "$", "€", "£", "+", "#"]);
+const CS = new Set([".", ",", ":", "/", "-", "٫", "٬"]);
+const MIRROR = { "(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "<": ">", ">": "<", "«": "»", "»": "«" };
+
+export function charClass(c) {
+  if (RTL_RE.test(c)) return "R";
+  if (LTR_RE.test(c)) return "L";
+  return "N";
+}
+
+/** Reorder one visual line (array of {c, src}) into logical order. */
+function visualToLogical(chars) {
+  let r = 0, first = null, last = null;
+  for (const x of chars) {
+    const k = charClass(x.c);
+    if (k === "R") r++;
+    if (k !== "N") { if (first === null) first = k; last = k; }
+  }
+  if (!r) return chars;                       // pure LTR line: already logical
+  // LTR only when the line starts AND ends (visually) with Latin/numbers
+  const rtlPara = !(first === "L" && last === "L");
+  if (rtlPara) {
+    const rev = chars.slice().reverse();
+    const cls = rev.map((x) => charClass(x.c));
+    const out = [];
+    let i = 0;
+    while (i < rev.length) {
+      if (cls[i] !== "L") {
+        const m = MIRROR[rev[i].c];
+        out.push(m ? { c: m, src: rev[i].src } : rev[i]);
+        i++; continue;
+      }
+      // LTR run: L chars plus neutrals that sit between L chars (e.g. "PDF Studio", "2026/12/11")
+      let j = i;
+      while (j + 1 < rev.length) {
+        if (cls[j + 1] === "L") { j++; continue; }
+        if (cls[j + 1] === "N") {
+          let k = j + 1;
+          while (k < rev.length && cls[k] === "N") k++;
+          const between = rev.slice(j + 1, k).every((x) => x.c === " " || CS.has(x.c) || ET.has(x.c));
+          if (k < rev.length && cls[k] === "L" && between) { j = k; continue; }
+        }
+        break;
+      }
+      // number terminators stuck to the run (35% / %35)
+      let a = i, b = j;
+      if (a > 0 && ET.has(rev[a - 1].c)) a--;
+      if (b + 1 < rev.length && ET.has(rev[b + 1].c)) b++;
+      // the chars before i that we pulled in were already pushed — undo that
+      if (a < i) out.pop();
+      const run = rev.slice(a, b + 1).reverse();
+      // a percent/degree sign written before the number goes after it (35%, not %35)
+      if (run.length > 1 && ET.has(run[0].c) && /\p{N}/u.test(run[1].c)) run.push(run.shift());
+      out.push(...run);
+      i = b + 1;
+    }
+    return out;
+  }
+  // LTR line with embedded Arabic: reverse each Arabic run (with spaces inside it)
+  const cls = chars.map((x) => charClass(x.c));
+  const out = [];
+  let i = 0;
+  while (i < chars.length) {
+    if (cls[i] !== "R") { out.push(chars[i]); i++; continue; }
+    let j = i;
+    while (j + 1 < chars.length) {
+      if (cls[j + 1] === "R") { j++; continue; }
+      if (cls[j + 1] === "N") {
+        let k = j + 1;
+        while (k < chars.length && cls[k] === "N") k++;
+        if (k < chars.length && cls[k] === "R") { j = k; continue; }
+      }
+      break;
+    }
+    out.push(...chars.slice(i, j + 1).reverse());
+    i = j + 1;
+  }
+  return out;
+}
+
+/**
+ * Build the logical text model of a page.
+ * items: pdf.js text items (only those with a `str`), in text-layer order.
+ * Returns { text, src } — src[i] = [itemIndex, offsetInItem] or null (inserted space / newline),
+ * plus `lines` for copy.
+ */
+export function buildModel(items) {
+  const glyphs = [];
+  items.forEach((it, idx) => {
+    if (!it.str) return;
+    const [a, b, c, d, e, f] = it.transform;
+    const angle = Math.round(Math.atan2(b, a) * 180 / Math.PI);
+    const h = Math.hypot(c, d) || it.height || 10;
+    glyphs.push({ idx, it, x: e, y: f, w: it.width || 0, h, angle });
+  });
+
+  // group into lines (same angle, close baselines)
+  const lines = [];
+  const sorted = glyphs.slice().sort((p, q) => p.angle - q.angle || q.y - p.y || p.x - q.x);
+  for (const g of sorted) {
+    let line = null;
+    for (let k = lines.length - 1; k >= 0 && k >= lines.length - 3; k--) {
+      const L = lines[k];
+      if (L.angle === g.angle && Math.abs(L.y - g.y) < Math.max(2, Math.min(L.h, g.h) * 0.5)) { line = L; break; }
+    }
+    if (!line) { line = { angle: g.angle, y: g.y, h: g.h, glyphs: [] }; lines.push(line); }
+    line.glyphs.push(g);
+  }
+
+  let text = "";
+  const src = [];
+  const outLines = [];
+  for (const L of lines) {
+    if (L.angle === 0) L.glyphs.sort((p, q) => p.x - q.x);
+    else L.glyphs.sort((p, q) => p.idx - q.idx);
+    // visual char sequence for the line
+    const vis = [];
+    const bases = [];   // [entry, x0, x1] of real letters, for attaching marks
+    const marks = [];
+    let prevEnd = null;
+    for (const g of L.glyphs) {
+      const s = g.it.str;
+      // zero-width "spaces" that pdf.js adds after repositioned diacritics are not real spaces
+      if (/^\s+$/.test(s) && g.w < L.h * 0.15) continue;
+      // diacritics (shadda, tanween, damma…) drawn as their own glyph: attach to their letter later
+      // (pdf.js sometimes glues a space to the mark: " ً")
+      if (L.angle === 0 && /^\s*\p{M}+\s*$/u.test(s)) { g.markStr = s; marks.push(g); continue; }
+      if (L.angle === 0 && prevEnd !== null) {
+        const gap = g.x - prevEnd;
+        const last = vis[vis.length - 1];
+        if (gap > g.h * 0.22 && last && last.c !== " " && s[0] !== " ") vis.push({ c: " ", src: null });
+      }
+      // a multi-character RTL item is already in logical order inside pdf.js → make it visual
+      const chars = [...s].map((c, off) => ({ c, src: [g.idx, off], marks: null }));
+      if (g.it.dir === "rtl" && chars.length > 1) chars.reverse();
+      vis.push(...chars);
+      if (chars.length === 1 && chars[0].c !== " ") bases.push([chars[0], g.x, g.x + g.w, g.idx]);
+      prevEnd = prevEnd === null ? g.x + g.w : Math.max(prevEnd, g.x + g.w);
+    }
+    for (const m of marks) {
+      const cx = m.x + Math.max(m.w, 0.01) / 2;
+      let best = null, bd = Infinity;
+      // Shaping engines write an Arabic mark just BEFORE its letter in drawing order,
+      // so the first Arabic letter that follows the mark in the stream owns it.
+      for (const [e, x0, x1, idx] of bases) {
+        if (idx > m.idx && idx <= m.idx + 3 && charClass(e.c) === "R" && Math.abs(x0 - m.x) < m.h * 1.5) {
+          if (!best || idx < best[1]) best = [e, idx];
+        }
+      }
+      if (best) { (best[0].marks ||= []).push(...[...m.markStr].map((c, off) => ({ c, src: [m.idx, off] })).filter((x) => x.c.trim())); continue; }
+      best = null;
+      for (const [e, x0, x1] of bases) {
+        const d = cx < x0 ? x0 - cx : cx > x1 ? cx - x1 : 0;
+        if (d < bd) { bd = d; best = e; }
+      }
+      const mc = [...m.markStr].map((c, off) => ({ c, src: [m.idx, off] })).filter((x) => x.c.trim());
+      if (best && bd < m.h) (best.marks ||= []).push(...mc);
+      else vis.push(...mc);
+    }
+    const logical = L.angle === 0 ? visualToLogical(vis) : vis;
+    const start = text.length;
+    const emit = (ch) => {
+      // presentation forms → normal letters (لا ligature becomes two letters)
+      const n = ch.c.normalize("NFKC");
+      for (const nc of n) { text += nc; src.push(ch.src); }
+    };
+    for (const ch of logical) {
+      emit(ch);
+      if (ch.marks) ch.marks.forEach(emit);
+    }
+    // collapse double spaces created by gap detection
+    outLines.push({ start, end: text.length });
+    text += "\n"; src.push(null);
+  }
+  return { text, src, lines: outLines };
+}
+
+/** Text of the model restricted to a set of item indices (for copy). */
+export function textForItems(model, selected) {
+  const parts = [];
+  for (const ln of model.lines) {
+    let s = "", any = false;
+    for (let i = ln.start; i < ln.end; i++) {
+      const sr = model.src[i];
+      if (sr === null) { if (any) s += model.text[i]; continue; }
+      if (selected.has(sr[0])) { s += model.text[i]; any = true; }
+      else if (any) s += "\u0000"; // gap marker
+    }
+    s = s.replace(/\u0000+/g, " ");
+    s = s.replace(/ +/g, " ").trim();
+    if (any && s) parts.push(s);
+  }
+  return parts.join("\n");
+}
