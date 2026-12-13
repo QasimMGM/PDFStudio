@@ -19,8 +19,8 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 const DEFAULT_SHORTCUTS = {
   open: "Ctrl+KeyO", closeTab: "Ctrl+KeyW", nextTab: "Ctrl+Tab", prevTab: "Ctrl+Shift+Tab",
   find: "Ctrl+KeyF", palette: "Ctrl+KeyK",
-  zoomIn: "Ctrl+Equal", zoomOut: "Ctrl+Minus", fitWidth: "Ctrl+Digit0", fitPage: "Ctrl+Digit9", actualSize: "Ctrl+Digit1",
-  nextPage: "PageDown", prevPage: "PageUp", firstPage: "Home", lastPage: "End",
+  zoomIn: "Equal", zoomOut: "Minus", fitWidth: "Digit0", fitPage: "Digit9", actualSize: "Digit1",
+  nextPage: "ArrowRight", prevPage: "ArrowLeft", firstPage: "Home", lastPage: "End",
   rotateView: "Ctrl+KeyR", viewSingle: "", viewContinuous: "", viewSpread: "",
   toggleSidebar: "Ctrl+KeyB", toggleProps: "Ctrl+KeyI", focusMode: "F11",
   toggleTheme: "Ctrl+Shift+KeyL", switchLanguage: "", settings: "Ctrl+Comma", about: "",
@@ -28,6 +28,12 @@ const DEFAULT_SHORTCUTS = {
   toolRect: "KeyR", toolEllipse: "KeyE", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG", toolImage: "KeyI",
   undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
   modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4",
+};
+// extra keys that do the same job (not shown in the settings list)
+const ALIASES = {
+  zoomIn: ["Shift+Equal", "NumpadAdd", "Ctrl+Equal", "Ctrl+Shift+Equal"], zoomOut: ["NumpadSubtract", "Ctrl+Minus"],
+  fitWidth: ["Numpad0", "Ctrl+Digit0"], fitPage: ["Numpad9", "Ctrl+Digit9"], actualSize: ["Numpad1", "Ctrl+Digit1"],
+  nextPage: ["PageDown"], prevPage: ["PageUp"],
 };
 const SKEY = "pdfstudio.settings";
 const settings = Object.assign({
@@ -727,7 +733,7 @@ document.addEventListener("keydown", (e) => {
   }
   const inField = e.target.matches("input, textarea, select, [contenteditable]");
   for (const id of Object.keys(DEFAULT_SHORTCUTS)) {
-    if (shortcutOf(id) !== combo) continue;
+    if (shortcutOf(id) !== combo && !(ALIASES[id] || []).includes(combo)) continue;
     if (inField && (NATIVE_IN_FIELD.has(id) || !/^(Ctrl|Alt)\+|^F\d+$/.test(combo))) return;
     if (ANNOT_ONLY.has(id) && (mode !== "annotate" || !active)) continue;
     if (NEEDS_DOC.has(id) && !active) return;
@@ -883,15 +889,49 @@ function openSettings(tabName = "general") {
   }
 }
 
-function openAbout() {
-  openModal(t("about"), `<div class="about">
-    <img src="img/logo.png" alt=""><h2 style="margin:6px 0">${APP.name}</h2>
-    <div>${esc(t("version"))} ${APP.version}</div>
-    <p style="color:var(--muted)">${esc(t("aboutText"))}</p>
-    <div dir="ltr" style="font-size:12px">${esc(APP.website)}</div>
-    <p style="color:var(--muted);font-size:12px">PDF rendering: pdf.js (Apache-2.0)</p></div>`,
-  [{ label: t("close"), cls: "primary", run: () => closeModal() }]);
+function cmpVer(a, b) {
+  const pa = String(a).replace(/^v/i, "").split(".").map((x) => parseInt(x, 10) || 0), pb = String(b).replace(/^v/i, "").split(".").map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0); }
+  return 0;
 }
+
+async function checkUpdates(out) {
+  out.textContent = t("updChecking");
+  try {
+    const r = await fetch("https://api.github.com/repos/QasimMGM/PDFStudio/releases/latest", { headers: { Accept: "application/vnd.github+json" } });
+    if (r.status === 404) { out.textContent = t("updNone"); return; }
+    if (!r.ok) throw new Error(String(r.status));
+    const j = await r.json();
+    const tag = String(j.tag_name || "").replace(/^v/i, "");
+    if (tag && cmpVer(tag, APP.version) > 0) {
+      out.innerHTML = `${esc(t("updNew", { v: tag }))} <a data-url="${esc(j.html_url || APP.website + "/releases")}">${esc(t("updOpen"))}</a>`;
+    } else out.textContent = t("updLatest");
+  } catch (e) { console.warn(e); out.textContent = t("updFail"); }
+}
+
+function openHelp(tabName = "about") {
+  const secs = ["read", "annot", "lib", "save", "keys", "tips"];
+  openModal(t("help"), `<div class="tabs-mini" id="hTabs"><button data-h="about">${esc(t("about"))}</button><button data-h="help">${esc(t("help"))}</button></div>
+    <div id="hAbout" class="about">
+      <img src="img/logo.png" alt=""><h2 style="margin:6px 0">${APP.name}</h2>
+      <div>${esc(t("version"))} <span dir="ltr">${APP.version}</span></div>
+      <p style="color:var(--muted)">${esc(t("aboutText"))}</p>
+      <div dir="ltr" style="font-size:13px"><a data-url="${APP.website}">${esc(APP.website)}</a></div>
+      <div style="margin-top:12px"><button class="secondary" id="hUpd">${esc(t("updCheck"))}</button></div>
+      <div class="upd" id="hUpdOut"></div>
+      <p style="color:var(--muted);font-size:12px">PDF rendering: pdf.js (Apache-2.0) · PDF writing: pdf-lib (MIT)</p></div>
+    <div id="hHelp" class="help-body" hidden>${secs.map((x) => `<h4>${esc(t("h_" + x + "_t"))}</h4><p>${t("h_" + x)}</p>`).join("")}</div>`,
+  [{ label: t("close"), cls: "primary", run: () => closeModal() }]);
+  const show = (k) => {
+    $("hAbout").hidden = k !== "about"; $("hHelp").hidden = k !== "help";
+    $("hTabs").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.h === k));
+  };
+  show(tabName);
+  $("hTabs").addEventListener("click", (e) => { const b = e.target.closest("[data-h]"); if (b) show(b.dataset.h); });
+  $("hUpd").addEventListener("click", () => checkUpdates($("hUpdOut")));
+  $("modal").addEventListener("click", (e) => { const a = e.target.closest("[data-url]"); if (a) platform.openUrl(a.dataset.url); });
+}
+const openAbout = () => openHelp("about");
 
 // ===================================================================== wiring
 $("btnOpen").addEventListener("click", openDialog);
@@ -899,6 +939,8 @@ $("btnNewTab").addEventListener("click", openDialog);
 $("welcomeOpen").addEventListener("click", openDialog);
 $("btnPalette").addEventListener("click", openPalette);
 $("btnSettings").addEventListener("click", () => openSettings());
+$("btnHelp").addEventListener("click", () => openHelp());
+$("brandVer").textContent = "v" + APP.version;
 platform.onFileDrop((refs) => { if (refs.length) openRefs(refs); }, (on) => { $("dropOverlay").hidden = !on; });
 
 // ===================================================================== start

@@ -80,6 +80,12 @@ export function onFileDrop(cb, onHover) {
 
 export function canReopen(ref) { return isTauri && !!ref.path; }
 
+/** Open a web address in the system browser. */
+export async function openUrl(url) {
+  if (isTauri) { try { await T.core.invoke("open_url", { url }); return; } catch (e) { console.warn(e); } }
+  window.open(url, "_blank", "noopener");
+}
+
 /** Ask where to save a PDF. Returns a path (Tauri), a name (browser) or null. */
 export async function savePdfDialog(defaultName) {
   if (isTauri) {

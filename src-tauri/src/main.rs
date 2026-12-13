@@ -37,6 +37,19 @@ fn write_file(request: tauri::ipc::Request) -> Result<(), String> {
     })
 }
 
+/// Open a web page in the default browser (only the project's GitHub pages are allowed).
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/QasimMGM/") {
+        return Err("blocked".to_string());
+    }
+    std::process::Command::new("explorer")
+        .arg(&url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(b.len());
@@ -97,6 +110,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             read_file,
             write_file,
+            open_url,
             file_info,
             startup_files
         ])

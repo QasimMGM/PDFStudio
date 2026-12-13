@@ -27,9 +27,9 @@ export const DEF = {
   ellipse: { fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, fillOpacity: 1, strokeOpacity: 1 },
   line: { stroke: "#E53935", strokeW: 2, opacity: 1 },
   arrow: { stroke: "#E53935", strokeW: 2, opacity: 1 },
-  stamp: { opacity: 1, keepRatio: true },
-  signature: { opacity: 1, keepRatio: true },
-  image: { opacity: 1, keepRatio: true },
+  stamp: { opacity: 1 },
+  signature: { opacity: 1 },
+  image: { opacity: 1 },
 };
 
 /** Which property controls each kind of element offers. */
@@ -133,6 +133,10 @@ export class Annots {
     view.el.addEventListener("pointerdown", (e) => this.#bgDown(e), true);
     view.el.addEventListener("mouseup", (e) => this.#selectionUp(e));
     view.el.addEventListener("dblclick", (e) => this.#dbl(e));
+    // right click ends the current tool and goes back to Select
+    view.el.addEventListener("contextmenu", (e) => {
+      if (this.active && this.tool !== "select") { e.preventDefault(); this.setTool("select"); }
+    });
     this.bar = null;
     this.ro = new ResizeObserver((ents) => { for (const en of ents) { const n = +en.target.dataset.page; const o = this.ov.get(n); if (o) this.layout(n); } });
   }
@@ -380,8 +384,8 @@ export class Annots {
     if (!this.active || e.button !== 0) return;
     const h = e.target.closest?.("[data-h]");
     const g = e.target.closest?.("[data-id]");
-    if (this.tool !== "select") return;
     if (h && this.selected) { e.preventDefault(); e.stopPropagation(); this.#startResize(e, num, this.selected, h.dataset.h); return; }
+    if (this.tool !== "select") return;
     if (g) {
       const it = this.find(g.dataset.id);
       if (!it) return;
@@ -408,7 +412,6 @@ export class Annots {
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
       if (!moved) { this.undoStack.pop(); return; }
-      this.#propagate(it);
       this.changed(); this.host.onSelect();
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
@@ -425,7 +428,6 @@ export class Annots {
     this.pushUndo();
     const orig = clone(it);
     const ratio = orig.w && orig.h ? orig.w / orig.h : 1;
-    const keep = PIC.has(it.type) && it.keepRatio !== false;
     const move = (ev) => {
       let [x, y] = this.#pt(num, ev);
       if (hname === "p1") { it.x1 = x; it.y1 = y; }
@@ -436,7 +438,7 @@ export class Annots {
         if (hname.includes("e")) x1 = Math.max(x, x0 + 6);
         if (hname.includes("n")) y0 = Math.min(y, y1 - 6);
         if (hname.includes("s")) y1 = Math.max(y, y0 + 6);
-        if ((keep || ev.shiftKey) && hname.length === 2) {
+        if (hname.length === 2 && !ev.shiftKey) {   // corners keep the proportions (Shift = free)
           let w = x1 - x0, h = y1 - y0;
           if (w / ratio > h) h = w / ratio; else w = h * ratio;
           if (hname.includes("w")) x0 = x1 - w; else x1 = x0 + w;
@@ -448,8 +450,6 @@ export class Annots {
     };
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-      this.#propagate(it);
-      this.host.onResized?.(it);
       this.changed(); this.host.onSelect();
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
@@ -505,18 +505,18 @@ export class Annots {
       }
       case "rect": case "ellipse": {
         let w = bw, h = bh, x = bx, y = by;
-        if (!g.dragged) { w = 110; h = 70; x = g.x0 - w / 2; y = g.y0 - h / 2; }
+        if (!g.dragged) { w = d.defW || 110; h = d.defH || 70; x = g.x0 - w / 2; y = g.y0 - h / 2; }
         else if (g.shift) { const m = Math.max(w, h); w = h = m; x = g.x1 < g.x0 ? g.x0 - m : g.x0; y = g.y1 < g.y0 ? g.y0 - m : g.y0; }
         it = { type: tool, x, y, w, h, ...d };
         break;
       }
       case "line": case "arrow":
-        if (!g.dragged) return;
+        if (!g.dragged) { g.x1 = g.x0 + (d.defLen || 120); g.y1 = g.y0; }
         it = { type: tool, x1: g.x0, y1: g.y0, x2: g.x1, y2: g.y1, ...d };
         break;
       case "textbox": {
         let w = bw, h = bh, x = bx, y = by;
-        if (!g.dragged || w < 30 || h < 16) { w = 190; h = Math.round(d.size * 1.4 + 8); x = g.x0; y = g.y0; }
+        if (!g.dragged || w < 30 || h < 16) { w = d.defW || 190; h = d.defH || Math.round(d.size * 1.4 + 8); x = g.x0; y = g.y0; }
         it = { type: "textbox", x, y, w, h, text: "", ...d };
         break;
       }
@@ -526,16 +526,16 @@ export class Annots {
       case "stamp": case "signature": case "image": {
         const lib = this.toolArg;
         if (!lib) return;
-        const iw = lib.defW || Math.min(160, W * 0.28);
+        const iw = lib.defW || d.defW || Math.min(160, W * 0.28);
         const ratio = lib.w / lib.h;
         let w = iw, h = iw / ratio, x = g.x0 - w / 2, y = g.y0 - h / 2;
         if (g.dragged && bw > 10) { w = bw; h = bw / ratio; x = bx; y = by; }
         it = { type: tool, x, y, w, h, imgId: lib.imgId, libId: lib.id, name: lib.name, ...d };
-        if (lib.lockSize) it.lockSize = true;
         break;
       }
     }
     if (!it) return;
+    delete it.defW; delete it.defH; delete it.defLen;
     it.id = this.newId(); it.page = num; it.date = new Date().toISOString();
     if (it.x != null && BOXED.has(it.type)) { it.x = Math.max(-5, Math.min(it.x, W - 10)); it.y = Math.max(-5, Math.min(it.y, H - 10)); }
     this.pushUndo();
@@ -695,16 +695,6 @@ export class Annots {
     Object.assign(it, patch);
     this.changed();
     if (this.editing !== id) this.refresh(it);
-    this.#propagate(it);
-  }
-  /** Keep repeated stamps in step with each other. */
-  #propagate(it) {
-    if (!it.rep || it.syncCopies === false) return;
-    for (const c of this.items) {
-      if (c === it || c.rep !== it.rep) continue;
-      Object.assign(c, { x: it.x, y: it.y, w: it.w, h: it.h, opacity: it.opacity, merge: it.merge, keepRatio: it.keepRatio, syncCopies: it.syncCopies });
-      this.refresh(c);
-    }
   }
   remove(id) {
     const it = this.find(id); if (!it) return;
@@ -718,7 +708,7 @@ export class Annots {
   duplicate(id) {
     const it = this.find(id); if (!it) return;
     this.pushUndo();
-    const c = clone(it); c.id = this.newId(); delete c.rep;
+    const c = clone(it); c.id = this.newId();
     const off = 12;
     if (c.quads) c.quads.forEach((q) => { q.x += off; q.y += off; });
     else if (c.points) c.points = c.points.map(([x, y]) => [x + off, y + off]);
@@ -738,38 +728,25 @@ export class Annots {
     const it = this.selected; if (!it || this.editing) return false;
     this.pushUndo("nudge" + it.id);
     this.#translate(it, clone(it), dx, dy);
-    this.#propagate(it);
     this.refresh(it); this.changed();
     return true;
   }
 
-  /** Put copies of a stamp on other pages (all pages or a list). */
+  /** Put independent copies of an element on other pages (same place on each page). */
   repeat(id, pages) {
     const src = this.find(id); if (!src) return 0;
     this.pushUndo();
-    if (!src.rep) src.rep = this.newId();
-    this.items = this.items.filter((c) => !(c.rep === src.rep && c !== src));
     let n = 0;
     for (const pg of pages) {
       if (pg === src.page || pg < 1 || pg > this.view.n) continue;
-      const c = clone(src); c.id = this.newId(); c.page = pg; c.rep = src.rep;
-      const [W, H] = this.pageDims(pg);
-      c.x = Math.max(0, Math.min(c.x, W - c.w)); c.y = Math.max(0, Math.min(c.y, H - c.h));
+      const c = clone(src); c.id = this.newId(); c.page = pg; c.date = new Date().toISOString();
+      const [W, H] = this.pageDims(pg), bb = bboxOf(c);
+      const dx = Math.max(0, Math.min(bb.x, W - bb.w)) - bb.x, dy = Math.max(0, Math.min(bb.y, H - bb.h)) - bb.y;
+      if (dx || dy) this.#translate(c, clone(c), dx, dy);
       this.items.push(c); n++;
     }
     this.renderAll(); this.changed();
     return n;
-  }
-  removeCopies(id) {
-    const src = this.find(id); if (!src?.rep) return;
-    this.pushUndo();
-    this.items = this.items.filter((c) => !(c.rep === src.rep && c !== src));
-    delete src.rep;
-    this.renderAll(); this.changed(); this.host.onSelect();
-  }
-  copiesOf(id) {
-    const src = this.find(id);
-    return src?.rep ? this.items.filter((c) => c.rep === src.rep && c !== src).map((c) => c.page).sort((a, b) => a - b) : [];
   }
 
   destroy() { this.ro.disconnect(); this.hideBar(); }

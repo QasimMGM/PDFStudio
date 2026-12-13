@@ -56,7 +56,6 @@ export function hostFor(tab) {
     onChange: () => { refreshToolstrip(); renderComments(); C.onDirty(tab); },
     onSelect: () => { if (tab === C.active()) { renderProps(); refreshToolstrip(); } },
     onTool: () => { refreshToolstrip(); },
-    onResized: (it) => { if (it.lockSize && it.libId) { const li = findLib(it.type, it.libId); if (li) { li.defW = it.w; saveLib(); } } },
     defaults, label: (k) => t(k), icon,
     focusComment: () => setTimeout(() => $("propsBody").querySelector("#pComment")?.focus(), 30),
   };
@@ -73,7 +72,7 @@ export function renderToolstrip(el) {
      <button class="tool" data-act="redo" title="${esc(tip("redo"))}">${icon("redo")}</button></div>
      <span class="grow"></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>
      <button class="secondary" data-act="save">${icon("save")}<span>${esc(t("save"))}</span></button>
-     <button class="icon-btn bordered" data-act="saveAs" title="${esc(tip("saveAs"))}">${icon("copy")}</button>
+     <button class="secondary" data-act="saveAs" title="${esc(tip("saveAs"))}">${icon("copy")}<span>${esc(t("saveAs").replace("…", ""))}</span></button>
      <button class="secondary" data-act="saveFlat" title="${esc(tip("saveFlat"))}">${esc(t("saveFlat").replace("…", ""))}</button>`;
   el.onclick = (e) => {
     const b = e.target.closest("button"); if (!b) return;
@@ -128,7 +127,7 @@ export function renderProps() {
   if (!kind) { body.innerHTML = `<div class="empty-note">${esc(t("noSelection"))}</div>`; return; }
   const v = it || defaults(kind);
   let h = `<div class="prop-group"><h3>${esc(t(it ? "elementSettings" : "toolSettings"))} — ${esc(t(TYPE_LABEL[kind]))}</h3>${fieldRows(kind, v)}</div>`;
-  if (it && PIC.has(kind)) h += placementHtml(tab, it);
+  if (it && !MARKUP.has(kind) && kind !== "note") h += placementHtml(tab, it);
   if (it) {
     h += `<div class="prop-group"><h3>${esc(t("comment"))}</h3>
       <textarea id="pComment" dir="auto" rows="3" placeholder="${esc(t("commentPh"))}">${esc(it.comment || "")}</textarea>
@@ -144,18 +143,12 @@ export function renderProps() {
 }
 
 function placementHtml(tab, it) {
-  const copies = tab.ann.copiesOf(it.id), n = tab.pdf.numPages;
-  const mode = !copies.length ? "none" : copies.length >= n - 1 ? "all" : "sel";
-  const rep = it.type !== "image";
-  const li = it.libId ? findLib(it.type, it.libId) : null;
-  const locked = it.lockSize ?? !!li?.lockSize;
   return `<div class="prop-group"><h3>${esc(t("placement"))}</h3>
-    <div class="inl"><label class="check"><input type="checkbox" data-f="keepRatio" ${it.keepRatio !== false ? "checked" : ""}> ${esc(t("keepRatio"))}</label>
-    ${it.libId ? `<label class="check"><input type="checkbox" data-f="lockSize" ${locked ? "checked" : ""}> ${esc(t("lockSize"))}</label>` : ""}</div>
-    ${rep ? `<div class="sub">${esc(t("repeatOn"))}</div>
-    <div class="inl">${[["none", "repeatNone"], ["all", "repeatAll"], ["sel", "repeatSel"]].map(([k, l]) => `<label class="check"><input type="radio" name="rp" value="${k}" ${mode === k ? "checked" : ""}> ${esc(t(l))}</label>`).join("")}</div>
-    <div class="inl"><input id="pRange" dir="ltr" placeholder="${esc(t("repeatPh"))}" value="${mode === "sel" ? copies.join(",") : ""}" ${mode === "sel" ? "" : "disabled"}><button class="secondary" data-act="repeat">${esc(t("applyRepeat"))}</button></div>` : ""}
-    <label class="check merge" title="${esc(t("mergeHint"))}"><input type="checkbox" data-f="merge" ${it.merge ? "checked" : ""}> ${esc(t("mergeIntoPage"))}</label></div>`;
+    <div class="inl">${it.type !== "ink" ? `<button class="secondary" data-act="lock">${esc(t("lockSize"))}</button>` : ""}
+    <label class="check merge" title="${esc(t("mergeHint"))}"><input type="checkbox" data-f="merge" ${it.merge ? "checked" : ""}> ${esc(t("mergeIntoPage"))}</label></div>
+    <div class="sub">${esc(t("repeatOn"))}</div>
+    <div class="inl">${[["none", "repeatNone"], ["all", "repeatAll"], ["sel", "repeatSel"]].map(([k, l]) => `<label class="check"><input type="radio" name="rp" value="${k}" ${k === "none" ? "checked" : ""}> ${esc(t(l))}</label>`).join("")}</div>
+    <div class="inl"><input id="pRange" dir="ltr" placeholder="${esc(t("repeatPh"))}" disabled><button class="secondary" data-act="repeat">${esc(t("applyRepeat"))}</button></div></div>`;
 }
 
 function parsePages(str, n) {
@@ -173,11 +166,7 @@ function applyField(f, v) {
   const ann = tab.ann, it = ann.selected;
   if (it) {
     ann.update(it.id, { [f]: v }, "p" + f);
-    if (f === "lockSize") {
-      const li = it.libId ? findLib(it.type, it.libId) : null;
-      if (li) { li.lockSize = !!v; if (v) li.defW = it.w; saveLib(); }
-    } else if (f !== "merge" && f !== "syncCopies" && f !== "keepRatio") setDefault(it.type, { [f]: v });
-    else if (f === "keepRatio") setDefault(it.type, { [f]: v });
+    if (f !== "merge") setDefault(it.type, { [f]: v });
   } else if (ann.tool !== "select") setDefault(ann.tool, { [f]: v });
 }
 
@@ -226,12 +215,19 @@ function onPropClick(e) {
     case "repeat": {
       const mode = document.querySelector('input[name="rp"]:checked')?.value || "none";
       const n = tab.pdf.numPages;
-      if (mode === "none") { ann.removeCopies(it.id); break; }
+      if (mode === "none") break;
       const pages = mode === "all" ? Array.from({ length: n }, (_, i) => i + 1) : parsePages($("pRange").value, n);
       const k = ann.repeat(it.id, pages);
       C.toast(t("repeatDone", { n: k })); renderProps(); break;
     }
-    case "uncopy": ann.removeCopies(it.id); break;
+    case "lock": {
+      if (it.libId) { const li = findLib(it.type, it.libId); if (li) { li.defW = it.w; saveLib(); } }
+      else if (it.type === "line" || it.type === "arrow") setDefault(it.type, { defLen: Math.hypot(it.x2 - it.x1, it.y2 - it.y1) });
+      else if (it.type === "image") setDefault("image", { defW: it.w });
+      else setDefault(it.type, { defW: it.w, defH: it.h });
+      C.toast(t("lockSizeDone")); renderStamps();
+      break;
+    }
   }
 }
 
@@ -329,7 +325,7 @@ async function onStampClick(e) {
     const item = curGroup().items.find((i) => i.id === it.dataset.item); if (!item) return;
     if (C.mode() !== "annotate") C.run("modeAnnotate");
     const imgId = tab.ann.addImage(item.png);
-    tab.ann.setTool(libKind, { id: item.id, name: item.name, imgId, w: item.w, h: item.h, defW: item.defW, lockSize: item.lockSize });
+    tab.ann.setTool(libKind, { id: item.id, name: item.name, imgId, w: item.w, h: item.h, defW: item.defW });
     C.toast(t("useItem"));
     renderStamps();
   }
