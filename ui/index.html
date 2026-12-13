@@ -46,6 +46,8 @@
         <button class="rail-btn active" data-panel="thumbs" data-icon="grid" data-i18n-title="pages"></button>
         <button class="rail-btn" data-panel="outline" data-icon="bookmark" data-i18n-title="outline"></button>
         <button class="rail-btn" data-panel="search" data-icon="search" data-i18n-title="search"></button>
+        <button class="rail-btn" data-panel="comments" data-icon="list" data-i18n-title="annotations"></button>
+        <button class="rail-btn" data-panel="stamps" data-icon="stamp" data-i18n-title="libStamps"></button>
         <span class="rail-spacer"></span>
         <button class="rail-btn" id="btnSideCollapse" data-icon="sidebar" data-i18n-title="toggleSidebar"></button>
       </nav>
@@ -71,6 +73,15 @@
             </div>
           </div>
           <div id="searchResults" class="side-scroll"></div>
+        </section>
+        <section class="side-panel" data-panel="comments" hidden>
+          <div class="side-title" data-i18n="commentsList"></div>
+          <div class="search-box"><input id="annSearch" type="search" data-i18n-ph="filterSearchPh" data-i18n-aria="filterSearchPh"><select id="annFilter"></select></div>
+          <div id="annList" class="side-scroll"></div>
+        </section>
+        <section class="side-panel" data-panel="stamps" hidden>
+          <div class="side-title" data-i18n="tools"></div>
+          <div id="stampPanel" class="side-scroll"></div>
         </section>
       </div>
     </aside>

@@ -79,3 +79,26 @@ export function onFileDrop(cb, onHover) {
 }
 
 export function canReopen(ref) { return isTauri && !!ref.path; }
+
+/** Ask where to save a PDF. Returns a path (Tauri), a name (browser) or null. */
+export async function savePdfDialog(defaultName) {
+  if (isTauri) {
+    const r = await T.dialog.save({ defaultPath: defaultName, filters: [{ name: "PDF", extensions: ["pdf"] }] });
+    return r || null;
+  }
+  return defaultName;
+}
+
+/** Write bytes to a path (Tauri) or offer them as a download (browser). Returns the final path/name. */
+export async function writeBytes(path, bytes) {
+  if (isTauri) {
+    await T.core.invoke("write_file", bytes, { headers: { path: encodeURIComponent(path) } });
+    return path;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+  a.download = path.split(/[\\/]/).pop();
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  return path;
+}

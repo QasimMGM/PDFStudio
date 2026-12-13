@@ -7,6 +7,10 @@ import { applyIcons, icon } from "./icons.js";
 import * as platform from "./platform.js";
 import { DocView, loadDocument, pdfjsLib } from "./viewer.js";
 import { DocSearch } from "./search.js";
+import "./strings-annot.js";
+import { Annots } from "./annot.js";
+import * as AUI from "./annot-ui.js";
+import { hasOurMarker, isEncrypted, extractOurs, buildPdf } from "./annot-save.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -20,6 +24,9 @@ const DEFAULT_SHORTCUTS = {
   rotateView: "Ctrl+KeyR", viewSingle: "", viewContinuous: "", viewSpread: "",
   toggleSidebar: "Ctrl+KeyB", toggleProps: "Ctrl+KeyI", focusMode: "F11",
   toggleTheme: "Ctrl+Shift+KeyL", switchLanguage: "", settings: "Ctrl+Comma", about: "",
+  toolSelect: "KeyV", toolHighlight: "KeyH", toolUnderline: "KeyU", toolStrike: "KeyS", toolNote: "KeyN", toolText: "KeyT", toolPen: "KeyP",
+  toolRect: "KeyR", toolEllipse: "KeyE", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG",
+  undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
   modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4",
 };
 const SKEY = "pdfstudio.settings";
@@ -81,6 +88,8 @@ function applyLanguage() {
   renderTabs();
   renderRecent();
   updateToolstrip();
+  $("annFilter").innerHTML = "";
+  AUI.renderComments(); AUI.renderStamps();
   if (active) { renderProps(); renderOutline(active, true); renderSearchResults(); updateStatus(); }
   updateTitle();
 }
@@ -127,8 +136,13 @@ async function openOne(ref) {
   const head = new TextDecoder("latin1").decode(bytes.subarray(0, 1024));
   if (!head.includes("%PDF")) { toast(t("notPdf", { f: ref.name })); return; }
   const size = bytes.length;
+  let ours = null;
+  if (hasOurMarker(bytes) && !isEncrypted(bytes)) {
+    try { ours = await extractOurs(bytes); } catch (e) { console.warn(e); toast(t("annotLoadFail")); }
+  }
+  const baseBytes = ours ? ours.base : bytes;
 
-  const task = loadDocument(bytes, async (update, reason) => {
+  const task = loadDocument(baseBytes.slice(), async (update, reason) => {
     const pw = await askPassword(ref.name, reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD);
     if (pw === null) task.destroy(); else update(pw);
   });
@@ -139,13 +153,16 @@ async function openOne(ref) {
     return;
   }
 
-  const tab = { id: ++tabSeq, ref, name: ref.name, size, pdf, meta: null, outline: undefined, search: null };
+  const tab = { id: ++tabSeq, ref, name: ref.name, size, pdf, meta: null, outline: undefined, search: null, baseBytes };
   tab.view = new DocView($("viewerHost"), pdf, {
     zoom: settings.zoom, view: settings.view, spreadRtl: settings.spreadRtl,
     onPageChange: (n) => { if (tab === active) onPageChanged(n); },
     onZoomChange: () => { if (tab === active) updateZoomUi(); },
     onTextLayer: (p) => onTextLayer(tab, p),
+    onPage: (p) => tab.ann.attach(p),
   });
+  tab.ann = new Annots(tab.view, AUI.hostFor(tab));
+  if (ours) tab.ann.load(ours.items, ours.imgs);
   tab.search = new DocSearch(pdf, (n) => tab.view.modelOf(n));
   tab.view.el.hidden = true;
   tabs.push(tab);
@@ -184,7 +201,7 @@ $("recentList").addEventListener("click", (e) => {
 function renderTabs() {
   $("tabs").innerHTML = tabs.map((x) => `
     <div class="tab${x === active ? " active" : ""}" role="tab" aria-selected="${x === active}" data-id="${x.id}" title="${esc(x.ref.path || x.name)}">
-      <span class="tab-name">${esc(x.name)}</span>
+      <span class="tab-name">${x.ann?.dirty ? "• " : ""}${esc(x.name)}</span>
       <button class="tab-close" data-close="${x.id}" aria-label="${esc(t("closeTab"))}" title="${esc(t("closeTab"))}">${icon("close")}</button>
     </div>`).join("");
 }
@@ -204,6 +221,7 @@ function activateTab(tab) {
   active = tab;
   for (const x of tabs) x.view.el.hidden = x !== tab;
   tab.view.show(true);
+  tab.ann.setActive(mode === "annotate");
   $("welcome").hidden = true;
   renderTabs();
   buildThumbs(tab);
@@ -211,14 +229,24 @@ function activateTab(tab) {
   $("searchInput").value = tab.search.query || "";
   renderSearchResults();
   renderProps();
+  AUI.renderComments();
+  if (mode === "annotate") updateToolstrip();
   updateStatus();
   updateZoomUi();
   updateTitle();
   tab.view.el.focus({ preventScroll: true });
 }
 
-function closeTab(tab) {
+function closeTab(tab, force) {
   if (!tab) return;
+  if (!force && tab.ann?.dirty) {
+    openModal(t("unsaved"), esc(t("closeUnsaved", { f: tab.name })), [
+      { label: t("keepOpen"), cls: "primary", run: () => closeModal() },
+      { label: t("discard"), run: () => { closeModal(); closeTab(tab, true); } },
+    ]);
+    return;
+  }
+  tab.ann?.destroy();
   const i = tabs.indexOf(tab);
   tab.search.cancel();
   tab.thumbsEl?.remove();
@@ -430,6 +458,7 @@ function onTextLayer(tab, p) {
 
 // ===================================================================== properties panel
 function renderProps() {
+  if (mode === "annotate") { AUI.renderProps(); return; }
   const body = $("propsBody");
   if (!active) { body.innerHTML = `<div class="empty-note">${esc(t("noDoc"))}</div>`; return; }
   const tab = active;
@@ -523,12 +552,15 @@ $("viewModes").addEventListener("click", (e) => {
 // ===================================================================== modes
 function setMode(m) {
   mode = m;
+  for (const x of tabs) { x.ann.setActive(m === "annotate" && x === active); if (m !== "annotate") x.ann.setTool("select"); }
   document.querySelectorAll(".modes button").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
   updateToolstrip();
+  renderProps();
 }
 function updateToolstrip() {
   const ts = $("toolstrip");
   if (mode === "read") { ts.hidden = true; ts.innerHTML = ""; return; }
+  if (mode === "annotate") { ts.hidden = false; AUI.renderToolstrip(ts); return; }
   ts.hidden = false;
   ts.innerHTML = `<span class="notice">${icon(mode === "annotate" ? "highlight" : mode === "edit" ? "edit" : "grid")}<b>${esc(t("modeSoonTitle"))}</b> ${esc(t("modeSoon"))}</span>`;
 }
@@ -598,10 +630,47 @@ const COMMANDS = {
   switchLanguage: () => { settings.lang = settings.lang === "ar" ? "en" : "ar"; saveSettings(); applyLanguage(); },
   settings: () => openSettings(),
   about: () => openAbout(),
+  ...Object.fromEntries(Object.entries(AUI.TOOL_CMD).map(([tool, id]) => [id, () => toolCmd(tool)])),
+  undo: () => active?.ann.undo(), redo: () => active?.ann.redo(),
+  save: () => saveTab(active, {}), saveAs: () => saveTab(active, { as: true }), saveFlat: () => saveTab(active, { flat: true }),
+  deleteSel: () => active?.ann.removeSelected(), duplicateSel: () => active?.ann.selected && active.ann.duplicate(active.ann.sel),
   modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"),
 };
-const NEEDS_DOC = new Set(["closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
+const ANNOT_ONLY = new Set([...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
+const NATIVE_IN_FIELD = new Set([...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
+const NEEDS_DOC = new Set(["save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
 const CMD_ICON = { open: "folder", find: "search", settings: "settings", rotateView: "rotate", toggleTheme: "sun", switchLanguage: "globe", about: "info", focusMode: "focus", zoomIn: "plus", zoomOut: "minus", toggleSidebar: "sidebar" };
+
+function toolCmd(tool) {
+  if (!active) return;
+  if (mode !== "annotate") setMode("annotate");
+  if (tool === "stamp" || tool === "signature") { AUI.showLibrary(tool); active.ann.setTool(tool, active.ann.toolArg && active.ann.tool === tool ? active.ann.toolArg : null); }
+  else active.ann.setTool(tool);
+}
+
+async function saveTab(tab, { as = false, flat = false } = {}) {
+  if (!tab) return;
+  if (isEncrypted(tab.baseBytes)) { toast(t("saveEncrypted")); return; }
+  if (!flat && !as && !tab.ann.dirty && tab.ref.path) { toast(t("nothingChanged")); return; }
+  try {
+    const base = tab.name.replace(/\.pdf$/i, "");
+    let path = null;
+    if (!flat && !as && tab.ref.path) path = tab.ref.path;
+    else {
+      path = await platform.savePdfDialog(flat ? base + " (flat).pdf" : tab.name);
+      if (!path) return;
+    }
+    const out = await buildPdf(tab.baseBytes, tab.ann.items, tab.ann.imgs, { flattenAll: flat });
+    const where = await platform.writeBytes(path, out);
+    if (flat) { toast(t("flatDone")); return; }
+    tab.ann.dirty = false;
+    if (as && platform.isTauri) {
+      tab.ref = { name: where.split(/[\\/]/).pop(), path: where }; tab.name = tab.ref.name; updateTitle();
+    }
+    renderTabs(); AUI.refreshToolstrip();
+    toast(t("saved", { f: where.split(/[\\/]/).pop() }));
+  } catch (e) { console.error(e); toast(t("saveFailed", { e: e.message || e })); }
+}
 
 function run(id) { const f = COMMANDS[id]; if (f) f(); }
 
@@ -646,10 +715,20 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && document.body.classList.contains("focus")) { toggleFocus(false); e.preventDefault(); return; }
   const combo = comboFromEvent(e);
   if (!combo) return;
+  if (mode === "annotate" && active && !e.target.matches("input, textarea, select, [contenteditable]")) {
+    const a = active.ann;
+    if (combo === "Ctrl+Shift+KeyZ") { e.preventDefault(); a.redo(); return; }
+    if (combo === "Escape" || combo === "Escape") { if (a.tool !== "select") a.setTool("select"); else if (a.sel) { a.select(null); } return; }
+    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.code];
+    if (step && a.selected) { e.preventDefault(); a.nudge(step[0], step[1]); return; }
+    const sstep = { "Shift+ArrowLeft": [-10, 0], "Shift+ArrowRight": [10, 0], "Shift+ArrowUp": [0, -10], "Shift+ArrowDown": [0, 10] }[combo];
+    if (sstep && a.selected) { e.preventDefault(); a.nudge(sstep[0], sstep[1]); return; }
+  }
   const inField = e.target.matches("input, textarea, select, [contenteditable]");
   for (const id of Object.keys(DEFAULT_SHORTCUTS)) {
     if (shortcutOf(id) !== combo) continue;
-    if (inField && !/^(Ctrl|Alt)\+|^F\d+$/.test(combo)) return;
+    if (inField && (NATIVE_IN_FIELD.has(id) || !/^(Ctrl|Alt)\+|^F\d+$/.test(combo))) return;
+    if (ANNOT_ONLY.has(id) && (mode !== "annotate" || !active)) continue;
     if (NEEDS_DOC.has(id) && !active) return;
     e.preventDefault();
     run(id);
@@ -823,6 +902,12 @@ platform.onFileDrop((refs) => { if (refs.length) openRefs(refs); }, (on) => { $(
 
 // ===================================================================== start
 (async function start() {
+  AUI.init({
+    settings, saveSettings, toast, active: () => active, mode: () => mode, openModal, closeModal, run,
+    shortcutLabel: (id) => comboLabel(shortcutOf(id)),
+    onDirty: () => renderTabs(),
+    openLibraryPanel: () => { setSideCollapsed(false); setSidePanel("stamps"); },
+  });
   applyIcons();
   applyTheme();
   applyLanguage();

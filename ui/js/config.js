@@ -1,6 +1,6 @@
 // PDFStudio — version and constants.
 export const APP = {
   name: "PDFStudio",
-  version: "0.1.0",
+  version: "0.2.0",
   website: "https://github.com/QasimMGM/PDFStudio",
 };

@@ -23,7 +23,7 @@ const STR = {
     viewSingle: "صفحة واحدة", viewContinuous: "تمرير مستمر", viewSpread: "صفحتان",
     rotateView: "تدوير العرض", zoom: "التكبير", zoomIn: "تكبير", zoomOut: "تصغير",
     fitWidth: "ملاءمة العرض", fitPage: "ملاءمة الصفحة", actualSize: "الحجم الفعلي",
-    welcomeText: "افتح ملف PDF للقراءة والبحث. أوضاع التعليق والتحرير وتنظيم الصفحات تأتي في المراحل القادمة.",
+    welcomeText: "افتح ملف PDF للقراءة والبحث. وضع التعليق جاهز؛ أوضاع التحرير وتنظيم الصفحات تأتي في المراحل القادمة.",
     dropHint: "أو اسحب ملفات PDF وأفلتها هنا",
     dropHere: "أفلت ملفات PDF هنا لفتحها",
     recent: "الملفات الأخيرة", removeRecent: "إزالة من القائمة",
@@ -76,7 +76,7 @@ const STR = {
     viewSingle: "Single page", viewContinuous: "Continuous", viewSpread: "Two pages",
     rotateView: "Rotate view", zoom: "Zoom", zoomIn: "Zoom in", zoomOut: "Zoom out",
     fitWidth: "Fit width", fitPage: "Fit page", actualSize: "Actual size",
-    welcomeText: "Open a PDF file to read and search it. Annotate, Edit and Organize modes come in the next stages.",
+    welcomeText: "Open a PDF file to read and search it. Annotate mode is ready; Edit and Organize modes come in the next stages.",
     dropHint: "or drag and drop PDF files here",
     dropHere: "Drop PDF files here to open them",
     recent: "Recent files", removeRecent: "Remove from list",
@@ -111,6 +111,9 @@ const STR = {
 };
 
 let lang = "ar";
+
+/** Let other modules register their own texts (both languages). */
+export function addStrings(ar, en) { Object.assign(STR.ar, ar); Object.assign(STR.en, en); }
 
 export function setLang(l) { lang = STR[l] ? l : "ar"; }
 export function getLang() { return lang; }

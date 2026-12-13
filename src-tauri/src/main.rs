@@ -12,17 +12,48 @@ fn read_file(path: String) -> Result<tauri::ipc::Response, String> {
         .map_err(|e| format!("{}: {}", path, e))
 }
 
-/// Write bytes to a file. Writes to a temporary file first, then replaces the
-/// target, so a failed save never leaves a half-written PDF behind.
+/// Write bytes to a file. The bytes arrive as the raw request body and the
+/// target path (percent-encoded) in the `path` header. Writes to a temporary
+/// file first, then replaces the target, so a failed save never leaves a
+/// half-written PDF behind.
 #[tauri::command]
-fn write_file(path: String, data: Vec<u8>) -> Result<(), String> {
+fn write_file(request: tauri::ipc::Request) -> Result<(), String> {
+    let data = match request.body() {
+        tauri::ipc::InvokeBody::Raw(d) => d,
+        _ => return Err("expected raw bytes".to_string()),
+    };
+    let encoded = request
+        .headers()
+        .get("path")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "missing path".to_string())?;
+    let path = percent_decode(encoded);
     let target = PathBuf::from(&path);
     let tmp = target.with_extension("pdfstudio-tmp");
-    std::fs::write(&tmp, &data).map_err(|e| format!("{}: {}", path, e))?;
+    std::fs::write(&tmp, data).map_err(|e| format!("{}: {}", path, e))?;
     std::fs::rename(&tmp, &target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {}", path, e)
     })
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 3 <= b.len() {
+            let h = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|x| u8::from_str_radix(x, 16).ok());
+            if let Some(v) = h {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Basic information about a file (size in bytes, modified time in ms).

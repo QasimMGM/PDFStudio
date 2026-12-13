@@ -9,7 +9,7 @@ const VENDOR = new URL("../vendor/pdfjs/", import.meta.url).href;
 pdfjsLib.GlobalWorkerOptions.workerSrc = VENDOR + "pdf.worker.min.mjs";
 export { pdfjsLib };
 
-const PX = 96 / 72;              // CSS pixels per PDF point
+export const PX = 96 / 72;              // CSS pixels per PDF point
 const PAD = 24, GAP = 16, SPREAD_GAP = 12;
 const MAX_CANVAS_PIXELS = 16_000_000;
 const KEEP_RENDERED = 24;        // canvases kept in memory
@@ -48,6 +48,7 @@ export class DocView {
     this.onPageChange = opts.onPageChange || (() => {});
     this.onZoomChange = opts.onZoomChange || (() => {});
     this.onTextLayer = opts.onTextLayer || (() => {});
+    this.onPage = opts.onPage || (() => {});
 
     this.el = document.createElement("div");
     this.el.className = "doc-view";
@@ -355,6 +356,7 @@ export class DocView {
     if (p.canvas) p.canvas.replaceWith(canvas); else p.div.prepend(canvas);
     p.canvas = canvas;
     p.renderedScale = scale;
+    this.onPage(p);
 
     const key = scale + "/" + rot;
     if (p.textKey !== key) {
