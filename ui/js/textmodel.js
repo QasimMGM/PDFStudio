@@ -192,12 +192,14 @@ export function buildModel(items) {
 /** Text of the model restricted to a set of item indices (for copy). */
 export function textForItems(model, selected) {
   const parts = [];
+  const isMap = selected instanceof Map;
+  const inSel = (sr) => selected.has(sr[0]) && (!isMap || (sr[1] >= selected.get(sr[0])[0] && sr[1] < selected.get(sr[0])[1]));
   for (const ln of model.lines) {
     let s = "", any = false;
     for (let i = ln.start; i < ln.end; i++) {
       const sr = model.src[i];
       if (sr === null) { if (any) s += model.text[i]; continue; }
-      if (selected.has(sr[0])) { s += model.text[i]; any = true; }
+      if (inSel(sr)) { s += model.text[i]; any = true; }
       else if (any) s += "\u0000"; // gap marker
     }
     s = s.replace(/\u0000+/g, " ");

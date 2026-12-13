@@ -2,6 +2,8 @@
 // Items are transparent PNGs made from an image (with optional background
 // removal), typed text (any font and colour) or a pen drawing.
 
+import { loadDocument } from "./viewer.js";
+
 const KEY = "pdfstudio.library";
 const blank = () => ({ cur: "g1", groups: [{ id: "g1", name: "", items: [] }] });
 let lib = null;
@@ -41,18 +43,37 @@ export function finish(canvas, maxDim = 700) {
   return { png: out.toDataURL("image/png"), w: out.width, h: out.height };
 }
 
-/** Make a colour transparent. bg = [r,g,b]; strength 0-100. Works on a copy. */
-export function removeBackground(srcCanvas, bg, strength) {
+/** Make the background colour transparent. bg = [r,g,b]; strength 0-100.
+ *  edgeOnly: only the background that touches the picture's border is removed
+ *  (same colours inside the drawing are kept). Works on a copy. */
+export function removeBackground(srcCanvas, bg, strength, edgeOnly = true) {
   const c = document.createElement("canvas");
   c.width = srcCanvas.width; c.height = srcCanvas.height;
   const ctx = c.getContext("2d");
   ctx.drawImage(srcCanvas, 0, 0);
+  if (!bg) return c;
   const im = ctx.getImageData(0, 0, c.width, c.height), d = im.data;
+  const W = c.width, H = c.height;
   const thr = Math.max(2, (strength / 100) * 160), t0 = thr * 0.55;
-  for (let i = 0; i < d.length; i += 4) {
-    const dist = Math.hypot(d[i] - bg[0], d[i + 1] - bg[1], d[i + 2] - bg[2]);
-    if (dist <= t0) d[i + 3] = 0;
-    else if (dist < thr) d[i + 3] = Math.round(d[i + 3] * (dist - t0) / (thr - t0));
+  const dist = (i) => Math.hypot(d[i] - bg[0], d[i + 1] - bg[1], d[i + 2] - bg[2]);
+  let mask = null;
+  if (edgeOnly) {
+    mask = new Uint8Array(W * H);
+    const stack = [];
+    const push = (x, y) => { const k = y * W + x; if (!mask[k] && dist(k * 4) < thr) { mask[k] = 1; stack.push(k); } };
+    for (let x = 0; x < W; x++) { push(x, 0); push(x, H - 1); }
+    for (let y = 0; y < H; y++) { push(0, y); push(W - 1, y); }
+    while (stack.length) {
+      const k = stack.pop(), x = k % W, y = (k - x) / W;
+      if (x > 0) push(x - 1, y); if (x < W - 1) push(x + 1, y);
+      if (y > 0) push(x, y - 1); if (y < H - 1) push(x, y + 1);
+    }
+  }
+  for (let k = 0; k < W * H; k++) {
+    if (mask && !mask[k]) continue;
+    const i = k * 4, dd = dist(i);
+    if (dd <= t0) d[i + 3] = 0;
+    else if (dd < thr) d[i + 3] = Math.round(d[i + 3] * (dd - t0) / (thr - t0));
   }
   ctx.putImageData(im, 0, 0);
   return c;
@@ -61,11 +82,12 @@ export function removeBackground(srcCanvas, bg, strength) {
 /** Most common colour along the four corners (average of small patches). */
 export function guessBackground(canvas) {
   const ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height, s = Math.max(1, Math.min(6, w >> 3, h >> 3));
-  let r = 0, g = 0, b = 0, n = 0;
+  let r = 0, g = 0, b = 0, n = 0, clear = 0;
   for (const [x, y] of [[0, 0], [w - s, 0], [0, h - s], [w - s, h - s]]) {
     const d = ctx.getImageData(x, y, s, s).data;
-    for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+    for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; if (d[i + 3] < 20) clear++; }
   }
+  if (clear > n / 2) return null; // already transparent
   return [Math.round(r / n), Math.round(g / n), Math.round(b / n)];
 }
 
@@ -86,4 +108,30 @@ export function renderText(text, font, color, size = 110) {
     x.fillText(l, c.width / 2, size * 0.3 + lh * (i + 0.8));
   });
   return finish(c);
+}
+
+/** Read an image file or one page of a PDF into a canvas (transparent where the page is empty). */
+export async function fileToCanvas(file, pageNum = 1) {
+  const isPdf = /\.pdf$/i.test(file.name) || file.type === "application/pdf";
+  if (!isPdf) {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error("image")); img.src = url; });
+    const k = Math.min(1, 1800 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    return { canvas: c, pdf: false };
+  }
+  const pdf = await loadDocument(new Uint8Array(await file.arrayBuffer())).promise;
+  try {
+    const page = await pdf.getPage(Math.min(Math.max(1, pageNum), pdf.numPages));
+    const base = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: Math.min(3, 1800 / Math.max(base.width, base.height)) });
+    const c = document.createElement("canvas");
+    c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+    await page.render({ canvasContext: c.getContext("2d"), viewport: vp, background: "rgba(0,0,0,0)" }).promise;
+    return { canvas: c, pdf: true, pages: pdf.numPages };
+  } finally { try { pdf.destroy(); } catch { /* ignore */ } }
 }

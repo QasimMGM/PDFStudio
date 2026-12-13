@@ -25,6 +25,7 @@ const P = {
   keyboard: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/>',
   highlight: '<path d="M9 11l-4 4v4h4l4-4"/><path d="M14 6l4 4-6 6-4-4z"/>',
   edit: '<path d="M4 20l4-1 11-11-3-3L5 16z"/>',
+  dropper: '<path d="M14 6l4 4M5 19l1-4 9-9 3 3-9 9zM16 4l1-1a2.1 2.1 0 0 1 3 3l-1 1"/>',
   select: '<path d="M5 3l14 8-6 1.5L10 19z"/>',
   underline: '<path d="M7 4v8a5 5 0 0 0 10 0V4M5 21h14"/>',
   strike: '<path d="M4 12h16M8 7c.5-2 2.3-3 4.2-3 2.3 0 4 1.2 4 3M8 17c.6 2 2.4 3 4.3 3 2.4 0 4-1.2 4-3"/>',

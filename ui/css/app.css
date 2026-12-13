@@ -366,3 +366,15 @@ body.focus #tabbar, body.focus #modebar, body.focus #toolstrip, body.focus #side
 .checker canvas { display: block; }
 .checker.pad canvas { width: 100%; height: auto; cursor: crosshair; touch-action: none; }
 .cr-pane textarea { width: 100%; box-sizing: border-box; border: 1px solid var(--border-2, var(--border)); border-radius: 6px; background: var(--panel); color: var(--text); padding: 8px; font: inherit; font-size: 16px; }
+
+/* ---- v0.2.1 tweaks ---- */
+.inl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 4px 0; }
+.inl input#pRange { flex: 1; min-width: 0; width: auto; }
+.inl input#pRange:disabled { opacity: .5; }
+.prop-group .check { font-size: 13px; }
+.reply-add { align-items: stretch; }
+.reply-add input { flex: 1; min-width: 0; }
+.reply-add .secondary { flex: none; white-space: nowrap; padding: 0 12px; font-size: 13px; line-height: 1; }
+.pf .dropper { flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.pf .dropper svg.ic { width: 15px; height: 15px; }
+.cr-line label input.narrow { width: 60px; height: 28px; }

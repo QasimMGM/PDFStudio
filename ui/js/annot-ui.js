@@ -3,23 +3,24 @@
 
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
-import { DEF, FIELDS, MARKUP, bboxOf } from "./annot.js";
+import { DEF, FIELDS, MARKUP, PIC, bboxOf } from "./annot.js";
+import * as Eye from "./eyedrop.js";
 import { PX } from "./viewer.js";
-import { loadLib, saveLib, uid, FONTS, finish, removeBackground, guessBackground, renderText } from "./stamps.js";
+import { loadLib, saveLib, uid, FONTS, finish, removeBackground, guessBackground, renderText, fileToCanvas } from "./stamps.js";
 
 let C = null; // context from app.js
 const TOOLS = [
   ["select", "toolSelect", "select"], ["highlight", "toolHighlight", "highlight"], ["underline", "toolUnderline", "underline"],
   ["strike", "toolStrike", "strike"], "|", ["note", "toolNote", "note"], ["textbox", "toolText", "textbox"], ["ink", "toolPen", "pen"],
   ["rect", "toolRect", "rect"], ["ellipse", "toolEllipse", "ellipse"], ["line", "toolLine", "line"], ["arrow", "toolArrow", "arrow"], "|",
-  ["stamp", "toolStamp", "stamp"], ["signature", "toolSignature", "signature"],
+  ["stamp", "toolStamp", "stamp"], ["signature", "toolSignature", "signature"], ["image", "toolImage", "image"],
 ];
 export const TOOL_CMD = { select: "toolSelect", highlight: "toolHighlight", underline: "toolUnderline", strike: "toolStrike", note: "toolNote",
-  textbox: "toolText", ink: "toolPen", rect: "toolRect", ellipse: "toolEllipse", line: "toolLine", arrow: "toolArrow", stamp: "toolStamp", signature: "toolSignature" };
+  textbox: "toolText", ink: "toolPen", rect: "toolRect", ellipse: "toolEllipse", line: "toolLine", arrow: "toolArrow", stamp: "toolStamp", signature: "toolSignature", image: "toolImage" };
 const TYPE_LABEL = { highlight: "typeHighlight", underline: "typeUnderline", strike: "typeStrike", note: "typeNote", textbox: "typeTextbox", ink: "typeInk",
-  rect: "typeRect", ellipse: "typeEllipse", line: "typeLine", arrow: "typeArrow", stamp: "typeStamp", signature: "typeSignature" };
+  rect: "typeRect", ellipse: "typeEllipse", line: "typeLine", arrow: "typeArrow", stamp: "typeStamp", signature: "typeSignature", image: "typeImage" };
 const TYPE_ICON = { highlight: "highlight", underline: "underline", strike: "strike", note: "note", textbox: "textbox", ink: "pen", rect: "rect", ellipse: "ellipse",
-  line: "line", arrow: "arrow", stamp: "stamp", signature: "signature" };
+  line: "line", arrow: "arrow", stamp: "stamp", signature: "signature", image: "image" };
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -55,6 +56,7 @@ export function hostFor(tab) {
     onChange: () => { refreshToolstrip(); renderComments(); C.onDirty(tab); },
     onSelect: () => { if (tab === C.active()) { renderProps(); refreshToolstrip(); } },
     onTool: () => { refreshToolstrip(); },
+    onResized: (it) => { if (it.lockSize && it.libId) { const li = findLib(it.type, it.libId); if (li) { li.defW = it.w; saveLib(); } } },
     defaults, label: (k) => t(k), icon,
     focusComment: () => setTimeout(() => $("propsBody").querySelector("#pComment")?.focus(), 30),
   };
@@ -92,7 +94,7 @@ export function refreshToolstrip() {
 
 // ---------------------------------------------------------------- properties panel
 const ctl = {
-  color: (id, f, v) => `<input type="color" id="${id}" data-f="${f}" value="${v}">`,
+  color: (id, f, v) => `<input type="color" id="${id}" data-f="${f}" value="${v}"><button class="tg dropper" data-drop="${f}" title="${esc(t("dropper"))}">${icon("dropper")}</button>`,
   range: (f, v, min, max, step, scale = 1) => `<input type="range" data-f="${f}" data-k="num" data-scale="${scale}" min="${min}" max="${max}" step="${step}" value="${v * scale}"><output>${Math.round(v * scale * 10) / 10}</output>`,
 };
 function fieldRows(kind, v) {
@@ -106,15 +108,19 @@ function fieldRows(kind, v) {
     rows.push(row(t("textColor"), ctl.color("", "color", v.color)));
     rows.push(row(t("align"), `<select data-f="align">${[["auto", "alignAuto"], ["left", "alignLeft"], ["right", "alignRight"], ["center", "alignCenter"]].map(([k, l]) => `<option value="${k}"${v.align === k ? " selected" : ""}>${esc(t(l))}</option>`).join("")}</select>`));
   }
+  const pctRow = (f, label, dflt) => rows.push(row(label, ctl.range(f, v[f] ?? v.opacity ?? dflt, 0, 100, 1, 100)));
   if (F.includes("color")) rows.push(row(t("colorLabel"), ctl.color("", "color", v.color)));
   if (F.includes("fill")) rows.push(row(t("fillColor"), `<label class="check"><input type="checkbox" data-f="fillOn" ${v.fillOn ? "" : "checked"} data-inv="1"> ${esc(t("noFill"))}</label>${ctl.color("", "fill", v.fill)}`));
+  if (F.includes("fillOpacity")) pctRow("fillOpacity", t("fillOpacity"), 1);
   if (F.includes("stroke")) rows.push(row(t("strokeColor"), ctl.color("", "stroke", v.stroke)));
   if (F.includes("strokeW")) rows.push(row(kind === "underline" || kind === "strike" ? t("thickness") : t("strokeWidth"), ctl.range("strokeW", v.strokeW, kind === "textbox" || kind === "rect" || kind === "ellipse" ? 0 : 0.5, 20, 0.5)));
-  if (F.includes("opacity")) rows.push(row(t("opacity"), ctl.range("opacity", v.opacity, 5, 100, 1, 100)));
+  if (F.includes("strokeOpacity")) pctRow("strokeOpacity", t("strokeOpacity"), 1);
+  if (F.includes("opacity")) rows.push(row(t("opacity"), ctl.range("opacity", v.opacity ?? 1, 5, 100, 1, 100)));
   return rows.join("");
 }
 
 export function renderProps() {
+  Eye.stop();
   const body = $("propsBody"); const tab = C.active();
   if (!tab) { body.innerHTML = ""; return; }
   const ann = tab.ann, it = ann.selected;
@@ -122,12 +128,12 @@ export function renderProps() {
   if (!kind) { body.innerHTML = `<div class="empty-note">${esc(t("noSelection"))}</div>`; return; }
   const v = it || defaults(kind);
   let h = `<div class="prop-group"><h3>${esc(t(it ? "elementSettings" : "toolSettings"))} — ${esc(t(TYPE_LABEL[kind]))}</h3>${fieldRows(kind, v)}</div>`;
-  if (it && (kind === "stamp" || kind === "signature")) h += placementHtml(tab, it);
+  if (it && PIC.has(kind)) h += placementHtml(tab, it);
   if (it) {
     h += `<div class="prop-group"><h3>${esc(t("comment"))}</h3>
       <textarea id="pComment" dir="auto" rows="3" placeholder="${esc(t("commentPh"))}">${esc(it.comment || "")}</textarea>
       <div class="replies">${(it.replies || []).map((r) => `<div class="reply" dir="auto">${esc(r.text)}</div>`).join("")}</div>
-      <div class="reply-add"><input id="pReply" dir="auto" placeholder="${esc(t("replyPh"))}"><button class="secondary" data-act="reply">${esc(t("addReply"))}</button></div></div>
+      <div class="reply-add"><input id="pReply" dir="auto" placeholder="${esc(t("replyPh"))}"><button class="secondary" data-act="reply">${esc(t("addReplyShort"))}</button></div></div>
     <div class="prop-group actions">
       <button class="secondary" data-act="front" title="${esc(t("toFront"))}">${icon("front")}</button>
       <button class="secondary" data-act="back" title="${esc(t("toBack"))}">${icon("back")}</button>
@@ -138,18 +144,18 @@ export function renderProps() {
 }
 
 function placementHtml(tab, it) {
-  const copies = tab.ann.copiesOf(it.id);
+  const copies = tab.ann.copiesOf(it.id), n = tab.pdf.numPages;
+  const mode = !copies.length ? "none" : copies.length >= n - 1 ? "all" : "sel";
+  const rep = it.type !== "image";
+  const li = it.libId ? findLib(it.type, it.libId) : null;
+  const locked = it.lockSize ?? !!li?.lockSize;
   return `<div class="prop-group"><h3>${esc(t("placement"))}</h3>
-    <label class="check"><input type="checkbox" data-f="keepRatio" ${it.keepRatio !== false ? "checked" : ""}> ${esc(t("keepRatio"))}</label>
-    <button class="secondary wide" data-act="lock">${esc(t("lockSize"))}</button>
-    <div class="sub">${esc(t("repeatOn"))}</div>
-    <label class="check"><input type="radio" name="rp" value="all" checked> ${esc(t("repeatAll"))}</label>
-    <label class="check"><input type="radio" name="rp" value="sel"> ${esc(t("repeatSel"))}</label>
-    <input id="pRange" dir="ltr" placeholder="${esc(t("repeatPh"))}">
-    <div class="row2"><button class="secondary" data-act="repeat">${esc(t("applyRepeat"))}</button>${copies.length ? `<button class="secondary" data-act="uncopy">${esc(t("removeCopies"))}</button>` : ""}</div>
-    ${copies.length ? `<div class="hint" dir="ltr">${copies.join(", ")}</div><label class="check"><input type="checkbox" data-f="syncCopies" ${it.syncCopies !== false ? "checked" : ""}> ${esc(t("editAllCopies"))}</label>` : ""}
-    <label class="check merge"><input type="checkbox" data-f="merge" ${it.merge ? "checked" : ""}> ${esc(t("mergeIntoPage"))}</label>
-    <div class="hint">${esc(t("mergeHint"))}</div></div>`;
+    <div class="inl"><label class="check"><input type="checkbox" data-f="keepRatio" ${it.keepRatio !== false ? "checked" : ""}> ${esc(t("keepRatio"))}</label>
+    ${it.libId ? `<label class="check"><input type="checkbox" data-f="lockSize" ${locked ? "checked" : ""}> ${esc(t("lockSize"))}</label>` : ""}</div>
+    ${rep ? `<div class="sub">${esc(t("repeatOn"))}</div>
+    <div class="inl">${[["none", "repeatNone"], ["all", "repeatAll"], ["sel", "repeatSel"]].map(([k, l]) => `<label class="check"><input type="radio" name="rp" value="${k}" ${mode === k ? "checked" : ""}> ${esc(t(l))}</label>`).join("")}</div>
+    <div class="inl"><input id="pRange" dir="ltr" placeholder="${esc(t("repeatPh"))}" value="${mode === "sel" ? copies.join(",") : ""}" ${mode === "sel" ? "" : "disabled"}><button class="secondary" data-act="repeat">${esc(t("applyRepeat"))}</button></div>` : ""}
+    <label class="check merge" title="${esc(t("mergeHint"))}"><input type="checkbox" data-f="merge" ${it.merge ? "checked" : ""}> ${esc(t("mergeIntoPage"))}</label></div>`;
 }
 
 function parsePages(str, n) {
@@ -162,10 +168,24 @@ function parsePages(str, n) {
   return [...out];
 }
 
+function applyField(f, v) {
+  const tab = C.active(); if (!tab) return;
+  const ann = tab.ann, it = ann.selected;
+  if (it) {
+    ann.update(it.id, { [f]: v }, "p" + f);
+    if (f === "lockSize") {
+      const li = it.libId ? findLib(it.type, it.libId) : null;
+      if (li) { li.lockSize = !!v; if (v) li.defW = it.w; saveLib(); }
+    } else if (f !== "merge" && f !== "syncCopies" && f !== "keepRatio") setDefault(it.type, { [f]: v });
+    else if (f === "keepRatio") setDefault(it.type, { [f]: v });
+  } else if (ann.tool !== "select") setDefault(ann.tool, { [f]: v });
+}
+
 function onPropInput(e) {
   const tab = C.active(); if (!tab) return;
   const el = e.target, ann = tab.ann;
   if (el.id === "pComment") { const it = ann.selected; if (it) ann.update(it.id, { comment: el.value }, "cm" + it.id); return; }
+  if (el.name === "rp") { const r = $("pRange"); if (r) { r.disabled = el.value !== "sel"; if (el.value === "sel") r.focus(); } return; }
   const f = el.dataset.f; if (!f) return;
   let v;
   if (el.type === "checkbox") v = el.dataset.inv ? !el.checked : el.checked;
@@ -173,17 +193,19 @@ function onPropInput(e) {
   else v = el.value;
   if (el.tagName === "INPUT" && el.type === "range") { const o = el.nextElementSibling; if (o) o.textContent = Math.round(+el.value * 10) / 10; }
   if (e.type === "input" && (el.type === "checkbox" || el.tagName === "SELECT")) return; // those fire "change"
-  const it = ann.selected;
-  if (it) {
-    ann.update(it.id, { [f]: v }, "p" + f);
-    if (f !== "merge" && f !== "syncCopies") setDefault(it.type, { [f]: v });
-    if (f === "merge" || f === "syncCopies" || f === "keepRatio") renderProps();
-  } else if (ann.tool !== "select") setDefault(ann.tool, { [f]: v });
+  applyField(f, v);
 }
 
 function onPropClick(e) {
   const tab = C.active(); if (!tab) return;
   const ann = tab.ann, it = ann.selected;
+  const dr = e.target.closest("[data-drop]");
+  if (dr) {
+    if (Eye.activeButton() === dr) { Eye.stop(); return; }
+    const inp = dr.previousElementSibling, f = dr.dataset.drop;
+    Eye.start(dr, (hex) => { if (inp) inp.value = hex.toLowerCase(); applyField(f, hex.toLowerCase()); });
+    return;
+  }
   const tg = e.target.closest("[data-tg]");
   if (tg) {
     const f = tg.dataset.tg, cur = it ? !!it[f] : !!defaults(ann.tool)[f];
@@ -201,14 +223,10 @@ function onPropClick(e) {
       ann.update(it.id, { replies: [...(it.replies || []), { text: txt, date: new Date().toISOString() }] });
       renderProps(); renderComments(); break;
     }
-    case "lock": {
-      const group = findLib(it.type, it.libId);
-      if (group) { group.defW = it.w; saveLib(); C.toast(t("lockSizeDone")); renderStamps(); }
-      break;
-    }
     case "repeat": {
-      const mode = document.querySelector('input[name="rp"]:checked')?.value;
+      const mode = document.querySelector('input[name="rp"]:checked')?.value || "none";
       const n = tab.pdf.numPages;
+      if (mode === "none") { ann.removeCopies(it.id); break; }
       const pages = mode === "all" ? Array.from({ length: n }, (_, i) => i + 1) : parsePages($("pRange").value, n);
       const k = ann.repeat(it.id, pages);
       C.toast(t("repeatDone", { n: k })); renderProps(); break;
@@ -280,6 +298,15 @@ function askText(title, label, value) {
   });
 }
 
+function confirmBox(title, msg) {
+  return new Promise((res) => {
+    C.openModal(title, esc(msg), [
+      { label: t("cancel"), run: () => { C.closeModal(); res(false); } },
+      { label: t("deleteIt"), cls: "primary", run: () => { C.closeModal(); res(true); } },
+    ], () => res(false));
+  });
+}
+
 async function onStampClick(e) {
   const tab = C.active();
   const k = e.target.closest("[data-kind]");
@@ -291,8 +318,8 @@ async function onStampClick(e) {
     switch (b.dataset.lib) {
       case "newGroup": { const n = await askText(t("newGroup"), t("groupName"), ""); if (n) { const g = { id: uid(), name: n, items: [] }; L.groups.push(g); L.cur = g.id; saveLib(); renderStamps(); } break; }
       case "renameGroup": { const g = curGroup(); const n = await askText(t("renameGroup"), t("groupName"), g.name || t("defaultGroup")); if (n) { g.name = n; saveLib(); renderStamps(); } break; }
-      case "delGroup": { if (L.groups.length > 1) { L.groups = L.groups.filter((g) => g !== curGroup()); L.cur = L.groups[0].id; saveLib(); renderStamps(); } else { curGroup().items = []; saveLib(); renderStamps(); } break; }
-      case "delItem": { const g = curGroup(); g.items = g.items.filter((i) => i.id !== b.dataset.item); saveLib(); renderStamps(); break; }
+      case "delGroup": { if (!(await confirmBox(t("deleteGroup"), t("confirmDelGroup", { n: curGroup().name || t("defaultGroup") })))) break; if (L.groups.length > 1) { L.groups = L.groups.filter((g) => g !== curGroup()); L.cur = L.groups[0].id; saveLib(); renderStamps(); } else { curGroup().items = []; saveLib(); renderStamps(); } break; }
+      case "delItem": { const g = curGroup(); const it0 = g.items.find((i) => i.id === b.dataset.item); if (!(await confirmBox(t("deleteItem"), t("confirmDelItem", { n: it0?.name || "" })))) break; g.items = g.items.filter((i) => i.id !== b.dataset.item); saveLib(); renderStamps(); break; }
       case "add": openCreate(); break;
     }
     return;
@@ -302,7 +329,7 @@ async function onStampClick(e) {
     const item = curGroup().items.find((i) => i.id === it.dataset.item); if (!item) return;
     if (C.mode() !== "annotate") C.run("modeAnnotate");
     const imgId = tab.ann.addImage(item.png);
-    tab.ann.setTool(libKind, { id: item.id, name: item.name, imgId, w: item.w, h: item.h, defW: item.defW });
+    tab.ann.setTool(libKind, { id: item.id, name: item.name, imgId, w: item.w, h: item.h, defW: item.defW, lockSize: item.lockSize });
     C.toast(t("useItem"));
     renderStamps();
   }
@@ -320,8 +347,10 @@ function openCreate() {
     <div class="tabs-mini" id="crTabs"><button data-s="image" class="active">${esc(t("srcImage"))}</button><button data-s="text">${esc(t("srcText"))}</button><button data-s="draw">${esc(t("srcDraw"))}</button></div>
     <div class="form-row"><label>${esc(t("itemName"))}</label><input type="text" id="crName" dir="auto"></div>
     <div id="crImage" class="cr-pane">
-      <div class="cr-line"><button class="secondary" id="crPick">${icon("image")}<span>${esc(t("chooseImage"))}</span></button><input type="file" id="crFile" accept="image/*" hidden></div>
+      <div class="cr-line"><button class="secondary" id="crPick">${icon("image")}<span>${esc(t("chooseImage"))}</span></button><input type="file" id="crFile" accept="image/*,.pdf,application/pdf" hidden>
+        <label id="crPageL" hidden>${esc(t("pdfPage"))} <input type="number" id="crPage" min="1" value="1" class="narrow"></label></div>
       <label class="check"><input type="checkbox" id="crBg" checked> ${esc(t("removeBg"))}</label>
+      <label class="check"><input type="checkbox" id="crEdge" checked> ${esc(t("edgeOnly"))}</label>
       <div class="cr-line"><label>${esc(t("bgTolerance"))}</label><input type="range" id="crTol" min="2" max="100" value="30"><button class="secondary" id="crAuto">${esc(t("bgAuto"))}</button></div>
       <div class="hint">${esc(t("bgPick"))}</div>
       <div class="checker cr-prev"><canvas id="crCanvas" width="10" height="10"></canvas></div></div>
@@ -353,29 +382,31 @@ function openCreate() {
   const cv = q("crCanvas");
   const refreshImage = () => {
     if (!srcCanvas) return;
-    const out = q("crBg").checked ? removeBackground(srcCanvas, bg, +q("crTol").value) : srcCanvas;
+    const out = q("crBg").checked ? removeBackground(srcCanvas, bg, +q("crTol").value, q("crEdge").checked) : srcCanvas;
     cv.width = out.width; cv.height = out.height;
     cv.getContext("2d").drawImage(out, 0, 0);
     cv.style.maxWidth = "100%"; cv.style.maxHeight = "220px";
   };
   q("crPick").addEventListener("click", () => q("crFile").click());
-  q("crFile").addEventListener("change", async () => {
+  const loadFile = async () => {
     const f = q("crFile").files[0]; if (!f) return;
-    const url = URL.createObjectURL(f);
-    const img = new Image();
-    await new Promise((r) => { img.onload = r; img.src = url; });
-    const k = Math.min(1, 1400 / Math.max(img.naturalWidth, img.naturalHeight));
-    srcCanvas = document.createElement("canvas");
-    srcCanvas.width = Math.round(img.naturalWidth * k); srcCanvas.height = Math.round(img.naturalHeight * k);
-    srcCanvas.getContext("2d").drawImage(img, 0, 0, srcCanvas.width, srcCanvas.height);
-    URL.revokeObjectURL(url);
-    bg = guessBackground(srcCanvas);
+    try {
+      const r = await fileToCanvas(f, +q("crPage").value || 1);
+      srcCanvas = r.canvas;
+      q("crPageL").hidden = !r.pdf;
+      if (r.pdf) q("crPage").max = r.pages;
+      bg = guessBackground(srcCanvas);
+      q("crBg").checked = !!bg;
+    } catch (e) { console.warn(e); C.toast(t("imgFail")); return; }
     if (!q("crName").value) q("crName").value = f.name.replace(/\.[^.]+$/, "");
     refreshImage();
-  });
+  };
+  q("crFile").addEventListener("change", loadFile);
+  q("crPage").addEventListener("change", loadFile);
+  q("crEdge").addEventListener("change", refreshImage);
   q("crBg").addEventListener("change", refreshImage);
   q("crTol").addEventListener("input", refreshImage);
-  q("crAuto").addEventListener("click", () => { if (srcCanvas) { bg = guessBackground(srcCanvas); refreshImage(); } });
+  q("crAuto").addEventListener("click", () => { if (srcCanvas) { bg = guessBackground(srcCanvas) || [255, 255, 255]; q("crBg").checked = true; refreshImage(); } });
   cv.addEventListener("click", (e) => {
     if (!srcCanvas) return;
     const r = cv.getBoundingClientRect();
@@ -418,4 +449,22 @@ function openCreate() {
     if (!saveLib()) { curGroup().items.pop(); C.toast(t("libSaveFail")); return; }
     C.closeModal(); renderStamps(); C.toast(t("itemAdded"));
   }
+}
+
+/** "Insert image" tool: choose a picture, then click on the page to place it. */
+export function pickImage() {
+  const tab = C.active(); if (!tab) return;
+  const inp = document.createElement("input");
+  inp.type = "file"; inp.accept = "image/*";
+  inp.addEventListener("change", async () => {
+    const f = inp.files[0]; if (!f) return;
+    try {
+      const { canvas } = await fileToCanvas(f);
+      const png = canvas.toDataURL("image/png");
+      const imgId = tab.ann.addImage(png);
+      tab.ann.setTool("image", { id: null, name: f.name, imgId, w: canvas.width, h: canvas.height });
+      C.toast(t("useItem"));
+    } catch (e) { console.warn(e); C.toast(t("imgFail")); }
+  });
+  inp.click();
 }

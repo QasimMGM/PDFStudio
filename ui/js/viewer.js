@@ -391,12 +391,17 @@ export class DocView {
    */
   #onCopy(e) {
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) return;
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const range = sel.getRangeAt(0);
     const parts = [];
     for (const p of this.pages) {
       if (!p.textDivs || !p.model || !sel.containsNode(p.div, true)) continue;
-      const chosen = new Set();
-      p.textDivs.forEach((span, i) => { if (sel.containsNode(span, true) && p.items[i].str) chosen.add(i); });
+      const chosen = new Map();   // item index -> [from, to) in characters of that item
+      p.textDivs.forEach((span, i) => {
+        if (!p.items[i]?.str || !range.intersectsNode(span)) return;
+        const off = selectedOffsets(range, span);
+        if (off) chosen.set(i, off);
+      });
       if (chosen.size) parts.push(textForItems(p.model, chosen));
     }
     if (!parts.length) return;
@@ -462,4 +467,24 @@ export class DocView {
     this.el.remove();
     try { this.pdf.destroy(); } catch {}
   }
+}
+
+/** Which characters of a text-layer span lie inside the selection range: [from, to) in code points. */
+function selectedOffsets(range, span) {
+  const full = span.textContent;
+  let base = 0, from = -1, to = -1;
+  const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+  let tn;
+  while ((tn = walker.nextNode())) {
+    const len = tn.nodeValue.length;
+    if (range.intersectsNode(tn)) {
+      const s0 = range.comparePoint(tn, 0) >= 0 ? 0 : (tn === range.startContainer ? range.startOffset : 0);
+      const e0 = range.comparePoint(tn, len) <= 0 ? len : (tn === range.endContainer ? range.endOffset : len);
+      if (e0 > s0) { if (from < 0) from = base + s0; to = base + e0; }
+    }
+    base += len;
+  }
+  if (from < 0) return null;
+  const cp = (n) => [...full.slice(0, n)].length;
+  return [cp(from), cp(to)];
 }

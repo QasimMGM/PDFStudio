@@ -25,7 +25,7 @@ const DEFAULT_SHORTCUTS = {
   toggleSidebar: "Ctrl+KeyB", toggleProps: "Ctrl+KeyI", focusMode: "F11",
   toggleTheme: "Ctrl+Shift+KeyL", switchLanguage: "", settings: "Ctrl+Comma", about: "",
   toolSelect: "KeyV", toolHighlight: "KeyH", toolUnderline: "KeyU", toolStrike: "KeyS", toolNote: "KeyN", toolText: "KeyT", toolPen: "KeyP",
-  toolRect: "KeyR", toolEllipse: "KeyE", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG",
+  toolRect: "KeyR", toolEllipse: "KeyE", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG", toolImage: "KeyI",
   undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
   modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4",
 };
@@ -644,6 +644,7 @@ const CMD_ICON = { open: "folder", find: "search", settings: "settings", rotateV
 function toolCmd(tool) {
   if (!active) return;
   if (mode !== "annotate") setMode("annotate");
+  if (tool === "image") { AUI.pickImage(); return; }
   if (tool === "stamp" || tool === "signature") { AUI.showLibrary(tool); active.ann.setTool(tool, active.ann.toolArg && active.ann.tool === tool ? active.ann.toolArg : null); }
   else active.ann.setTool(tool);
 }

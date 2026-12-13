@@ -164,7 +164,8 @@ function gs(ctx, op, extra = {}) {
 }
 
 async function buildItem(it, map, embed, ctx, doc) {
-  const op = it.opacity ?? 1;
+  const op = it.type === "textbox" ? 1 : (it.opacity ?? 1);
+  const fOp = it.fillOpacity ?? it.opacity ?? 1, sOp = it.strokeOpacity ?? it.opacity ?? 1;
   const M = (x, y) => map(x, y);
   const res = {};
   const withGs = (extra) => { res.ExtGState = { GS: gs(ctx, op, extra) }; return "/GS gs\n"; };
@@ -228,7 +229,7 @@ async function buildItem(it, map, embed, ctx, doc) {
       extra = { DA: PDFString.of("/Helv 12 Tf 0 g"), CA: op };
       break;
     }
-    case "stamp": case "signature": {
+    case "stamp": case "signature": case "image": {
       subtype = "Stamp";
       await imageItem(await embed(it.imgId), it.x, it.y, it.w, it.h);
       extra = { Name: "PDFStudio", CA: op };
@@ -247,14 +248,15 @@ async function buildItem(it, map, embed, ctx, doc) {
       subtype = it.type === "rect" ? "Square" : "Circle";
       const { x, y, w, h } = it;
       const corners = [M(x, y), M(x + w, y), M(x, y + h), M(x + w, y + h)];
-      c = "q\n" + withGs();
+      res.ExtGState = { GS: ctx.obj({ Type: "ExtGState", ca: fOp, CA: sOp }) };
+      c = "q\n/GS gs\n";
       if (it.fillOn) c += rgbOp(it.fill) + "\n";
       if (it.strokeW > 0) c += strokeStyle(it.strokeW, it.stroke);
       c += it.type === "rect" ? shapeRect(x, y, w, h, M) : shapeEllipse(x, y, w, h, M);
       c += it.fillOn && it.strokeW > 0 ? "B\n" : it.fillOn ? "f\n" : it.strokeW > 0 ? "S\n" : "n\n";
       c += "Q\n";
       rect = boxOf(corners, it.strokeW / 2 + 0.5);
-      extra = { C: hex(it.stroke), CA: op, BS: { W: it.strokeW, S: "S" } };
+      extra = { C: hex(it.stroke), CA: it.fillOn ? fOp : sOp, BS: { W: it.strokeW, S: "S" } };
       if (it.fillOn) extra.IC = hex(it.fill);
       break;
     }

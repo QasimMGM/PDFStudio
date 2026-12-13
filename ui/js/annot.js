@@ -21,14 +21,15 @@ export const DEF = {
   strike: { color: "#E53935", opacity: 1, strokeW: 1.5 },
   note: { color: "#FFC107", opacity: 1 },
   textbox: { font: "Segoe UI", size: 14, color: "#111111", bold: false, italic: false, align: "auto",
-    fillOn: false, fill: "#FFFFFF", stroke: "#0F6E6E", strokeW: 0, opacity: 1 },
+    fillOn: false, fill: "#FFFFFF", stroke: "#0F6E6E", strokeW: 0, fillOpacity: 1, strokeOpacity: 1 },
   ink: { stroke: "#E53935", strokeW: 2.5, opacity: 1 },
-  rect: { fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, opacity: 1 },
-  ellipse: { fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, opacity: 1 },
+  rect: { fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, fillOpacity: 1, strokeOpacity: 1 },
+  ellipse: { fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, fillOpacity: 1, strokeOpacity: 1 },
   line: { stroke: "#E53935", strokeW: 2, opacity: 1 },
   arrow: { stroke: "#E53935", strokeW: 2, opacity: 1 },
   stamp: { opacity: 1, keepRatio: true },
   signature: { opacity: 1, keepRatio: true },
+  image: { opacity: 1, keepRatio: true },
 };
 
 /** Which property controls each kind of element offers. */
@@ -37,20 +38,24 @@ export const FIELDS = {
   underline: ["color", "strokeW", "opacity"],
   strike: ["color", "strokeW", "opacity"],
   note: ["color", "opacity"],
-  textbox: ["text", "fill", "stroke", "strokeW", "opacity"],
+  textbox: ["text", "fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
   ink: ["stroke", "strokeW", "opacity"],
-  rect: ["fill", "stroke", "strokeW", "opacity"],
-  ellipse: ["fill", "stroke", "strokeW", "opacity"],
+  rect: ["fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
+  ellipse: ["fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
   line: ["stroke", "strokeW", "opacity"],
   arrow: ["stroke", "strokeW", "opacity"],
-  stamp: ["opacity"], signature: ["opacity"],
+  stamp: ["opacity"], signature: ["opacity"], image: ["opacity"],
 };
 export const MARKUP = new Set(["highlight", "underline", "strike"]);
-export const BOXED = new Set(["textbox", "rect", "ellipse", "stamp", "signature"]);
-const DRAG_TOOLS = new Set(["note", "textbox", "ink", "rect", "ellipse", "line", "arrow", "stamp", "signature"]);
-const REVERT_AFTER = new Set(["note", "textbox", "stamp", "signature"]);
+export const BOXED = new Set(["textbox", "rect", "ellipse", "stamp", "signature", "image"]);
+export const PIC = new Set(["stamp", "signature", "image"]);
+export const rgba = (hex, a) => { const n = parseInt((hex || "#000000").slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
+const DRAG_TOOLS = new Set(["note", "textbox", "ink", "rect", "ellipse", "line", "arrow", "stamp", "signature", "image"]);
+const REVERT_AFTER = new Set(["note", "textbox", "stamp", "signature", "image"]);
 export const NOTE_SIZE = 22;
 
+const SPLIT = new Set(["rect", "ellipse", "textbox"]);
+const fo_ = (it) => it.fillOpacity ?? it.opacity ?? 1, so_ = (it) => it.strokeOpacity ?? it.opacity ?? 1;
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
 export function bboxOf(it) {
@@ -104,8 +109,8 @@ export function textboxDiv(it) {
     `overflow-wrap:anywhere;unicode-bidi:plaintext;line-height:1.4;margin:0;outline:none;` +
     `font-family:${fam};font-size:${it.size}px;font-weight:${it.bold ? 700 : 400};font-style:${it.italic ? "italic" : "normal"};` +
     `color:${it.color};text-align:${it.align === "auto" ? "start" : it.align};` +
-    `background:${it.fillOn ? it.fill : "transparent"};` +
-    (it.strokeW > 0 ? `border:${it.strokeW}px solid ${it.stroke};` : "");
+    `background:${it.fillOn ? rgba(it.fill, it.fillOpacity ?? it.opacity ?? 1) : "transparent"};` +
+    (it.strokeW > 0 ? `border:${it.strokeW}px solid ${rgba(it.stroke, it.strokeOpacity ?? it.opacity ?? 1)};` : "");
   d.textContent = it.text || "";
   return d;
 }
@@ -264,7 +269,7 @@ export class Annots {
   // ---------------------------------------------------------------- drawing items
   build(it) {
     const g = mk("g", { "data-id": it.id, class: "ann ann-" + it.type });
-    if (it.opacity != null && it.type !== "highlight") g.setAttribute("opacity", it.opacity);
+    if (it.opacity != null && it.type !== "highlight" && !SPLIT.has(it.type)) g.setAttribute("opacity", it.opacity);
     switch (it.type) {
       case "highlight":
         g.style.mixBlendMode = "multiply";
@@ -293,11 +298,11 @@ export class Annots {
         g.append(mk("path", { d: inkPathD(it.points), fill: "none", stroke: it.stroke, "stroke-width": it.strokeW, "stroke-linecap": "round", "stroke-linejoin": "round" }));
         break;
       case "rect":
-        g.append(mk("rect", { x: it.x, y: it.y, width: it.w, height: it.h, fill: it.fillOn ? it.fill : "none", stroke: it.strokeW > 0 ? it.stroke : "none", "stroke-width": it.strokeW, "pointer-events": it.fillOn ? "all" : "visiblePainted" }));
+        g.append(mk("rect", { x: it.x, y: it.y, width: it.w, height: it.h, fill: it.fillOn ? it.fill : "none", "fill-opacity": fo_(it), stroke: it.strokeW > 0 ? it.stroke : "none", "stroke-opacity": so_(it), "stroke-width": it.strokeW, "pointer-events": it.fillOn ? "all" : "visiblePainted" }));
         if (!it.fillOn) g.append(mk("rect", { x: it.x, y: it.y, width: it.w, height: it.h, fill: "none", stroke: "transparent", "stroke-width": Math.max(8, it.strokeW), "pointer-events": "stroke" }));
         break;
       case "ellipse":
-        g.append(mk("ellipse", { cx: it.x + it.w / 2, cy: it.y + it.h / 2, rx: it.w / 2, ry: it.h / 2, fill: it.fillOn ? it.fill : "none", stroke: it.strokeW > 0 ? it.stroke : "none", "stroke-width": it.strokeW }));
+        g.append(mk("ellipse", { cx: it.x + it.w / 2, cy: it.y + it.h / 2, rx: it.w / 2, ry: it.h / 2, fill: it.fillOn ? it.fill : "none", "fill-opacity": fo_(it), stroke: it.strokeW > 0 ? it.stroke : "none", "stroke-opacity": so_(it), "stroke-width": it.strokeW }));
         if (!it.fillOn) g.append(mk("ellipse", { cx: it.x + it.w / 2, cy: it.y + it.h / 2, rx: it.w / 2, ry: it.h / 2, fill: "none", stroke: "transparent", "stroke-width": Math.max(8, it.strokeW), "pointer-events": "stroke" }));
         break;
       case "line": case "arrow": {
@@ -309,7 +314,7 @@ export class Annots {
         } else g.append(mk("line", { x1: it.x1, y1: it.y1, x2: it.x2, y2: it.y2, stroke: it.stroke, "stroke-width": it.strokeW, "stroke-linecap": "butt", "pointer-events": "none" }));
         break;
       }
-      case "stamp": case "signature":
+      case "stamp": case "signature": case "image":
         g.append(mk("image", { x: it.x, y: it.y, width: it.w, height: it.h, href: this.imgs.get(it.imgId) || "", preserveAspectRatio: "none" }));
         break;
     }
@@ -420,7 +425,7 @@ export class Annots {
     this.pushUndo();
     const orig = clone(it);
     const ratio = orig.w && orig.h ? orig.w / orig.h : 1;
-    const keep = (it.type === "stamp" || it.type === "signature") && it.keepRatio !== false;
+    const keep = PIC.has(it.type) && it.keepRatio !== false;
     const move = (ev) => {
       let [x, y] = this.#pt(num, ev);
       if (hname === "p1") { it.x1 = x; it.y1 = y; }
@@ -444,6 +449,7 @@ export class Annots {
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
       this.#propagate(it);
+      this.host.onResized?.(it);
       this.changed(); this.host.onSelect();
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
@@ -517,7 +523,7 @@ export class Annots {
       case "note":
         it = { type: "note", x: g.x0 - 3, y: g.y0 - 3, ...d, comment: "" };
         break;
-      case "stamp": case "signature": {
+      case "stamp": case "signature": case "image": {
         const lib = this.toolArg;
         if (!lib) return;
         const iw = lib.defW || Math.min(160, W * 0.28);
@@ -525,6 +531,7 @@ export class Annots {
         let w = iw, h = iw / ratio, x = g.x0 - w / 2, y = g.y0 - h / 2;
         if (g.dragged && bw > 10) { w = bw; h = bw / ratio; x = bx; y = by; }
         it = { type: tool, x, y, w, h, imgId: lib.imgId, libId: lib.id, name: lib.name, ...d };
+        if (lib.lockSize) it.lockSize = true;
         break;
       }
     }
