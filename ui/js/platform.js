@@ -49,6 +49,57 @@ export async function startupFiles() {
   } catch { return []; }
 }
 
+const WIN_KEY = "pdfstudio.window";
+function readWinState() {
+  try { return JSON.parse(localStorage.getItem(WIN_KEY)) || {}; } catch { return {}; }
+}
+function writeWinState(s) {
+  try { localStorage.setItem(WIN_KEY, JSON.stringify(s)); } catch { /* ignore */ }
+}
+
+/**
+ * The window starts hidden (tauri.conf.json: visible=false). Put it back the way the
+ * user left it (size, maximized), then show it, so nothing flashes on screen.
+ * Always ends by showing the window, even if something above fails.
+ */
+export async function restoreWindow() {
+  if (!isTauri) return;
+  const w = T.window.getCurrentWindow();
+  try {
+    const s = readWinState();
+    const LS = T.dpi && T.dpi.LogicalSize;
+    if (LS && s.w >= 600 && s.h >= 400 && s.w < 10000 && s.h < 10000) {
+      try { await w.setSize(new LS(Math.round(s.w), Math.round(s.h))); } catch (e) { console.warn(e); }
+      try { await w.center(); } catch (e) { console.warn(e); }
+    }
+    if (s.max) { try { await w.maximize(); } catch (e) { console.warn(e); } }
+  } catch (e) { console.warn(e); }
+  try { await w.show(); } catch (e) { console.warn(e); }
+}
+
+/** Remember the window size and whether it is maximized. */
+export async function watchWindow() {
+  if (!isTauri) return;
+  const w = T.window.getCurrentWindow();
+  let timer = null;
+  const save = async () => {
+    try {
+      const max = await w.isMaximized();
+      const s = readWinState();
+      s.max = !!max;
+      if (!max && !(await w.isMinimized())) {
+        const f = await w.scaleFactor();
+        const sz = await w.innerSize();
+        if (sz.width > 0 && sz.height > 0) { s.w = Math.round(sz.width / f); s.h = Math.round(sz.height / f); }
+      }
+      writeWinState(s);
+    } catch (e) { console.warn(e); }
+  };
+  const later = () => { clearTimeout(timer); timer = setTimeout(save, 350); };
+  try { await w.onResized(later); } catch (e) { console.warn(e); }
+  try { await w.onCloseRequested(() => { save(); }); } catch { /* ignore */ }
+}
+
 export async function setWindowTitle(title) {
   document.title = title;
   if (!isTauri) return;

@@ -107,6 +107,18 @@ fn startup_files() -> Vec<String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // The window starts hidden and the UI shows it once it has restored the saved
+            // size. If the UI never does (a script error), show it anyway after 6 seconds.
+            use tauri::Manager;
+            if let Some(win) = app.get_webview_window("main") {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(6));
+                    let _ = win.show();
+                });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             read_file,
             write_file,

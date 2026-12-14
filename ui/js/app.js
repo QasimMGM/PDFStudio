@@ -280,7 +280,8 @@ function showWelcome() {
 }
 
 function updateTitle() {
-  platform.setWindowTitle(active ? `${active.name} — ${APP.name}` : APP.name);
+  const app = `${APP.name} v${APP.version}`;
+  platform.setWindowTitle(active ? `${active.name} — ${app}` : app);
 }
 
 // ===================================================================== thumbnails
@@ -664,7 +665,7 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
     let path = null;
     if (!flat && !as && tab.ref.path) path = tab.ref.path;
     else {
-      path = await platform.savePdfDialog(flat ? base + " (flat).pdf" : tab.name);
+      path = await platform.savePdfDialog(flat ? (tab.ref.path || tab.name) : tab.name);
       if (!path) return;
     }
     const out = await buildPdf(tab.baseBytes, tab.ann.items, tab.ann.imgs, { flattenAll: flat });
@@ -940,11 +941,12 @@ $("welcomeOpen").addEventListener("click", openDialog);
 $("btnPalette").addEventListener("click", openPalette);
 $("btnSettings").addEventListener("click", () => openSettings());
 $("btnHelp").addEventListener("click", () => openHelp());
-$("brandVer").textContent = "v" + APP.version;
 platform.onFileDrop((refs) => { if (refs.length) openRefs(refs); }, (on) => { $("dropOverlay").hidden = !on; });
 
 // ===================================================================== start
 (async function start() {
+  platform.watchWindow();
+  platform.restoreWindow();
   AUI.init({
     settings, saveSettings, toast, active: () => active, mode: () => mode, openModal, closeModal, run,
     shortcutLabel: (id) => comboLabel(shortcutOf(id)),

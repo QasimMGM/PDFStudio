@@ -1,15 +1,23 @@
 ; PDFStudio installer hooks.
 ; Default install folder: C:\Program Files\QasimMGM\PDFStudio
-; (the installer's own default is "Program Files\PDFStudio"; this moves it under the QasimMGM folder)
+; The installer's own default is "Program Files\PDFStudio". The folder page reads $INSTDIR
+; before PREINSTALL runs, so the fix has to happen when the installer window is created
+; (.onGUIInit, through the Modern UI custom-function hook), i.e. before any page is shown.
 
-; Used when this file is read after the installer sets its default folder.
-InstallDir "$PROGRAMFILES64\QasimMGM\PDFStudio"
+Function PDFStudioFixInstDir
+  ; Only replace the installer's default; a folder chosen earlier or passed with /D is kept.
+  StrCmp $INSTDIR "$PROGRAMFILES64\PDFStudio" 0 +2
+    StrCpy $INSTDIR "$PROGRAMFILES64\QasimMGM\PDFStudio"
+FunctionEnd
+
+!ifndef MUI_CUSTOMFUNCTION_GUIINIT
+  !define MUI_CUSTOMFUNCTION_GUIINIT PDFStudioFixInstDir
+!endif
 
 !macro NSIS_HOOK_PREINSTALL
-  ; If the folder is still the installer's default, use the QasimMGM one.
-  ${If} $INSTDIR == "$PROGRAMFILES64\PDFStudio"
+  ; Safety net in case the folder page was skipped (silent install).
+  StrCmp $INSTDIR "$PROGRAMFILES64\PDFStudio" 0 +2
     StrCpy $INSTDIR "$PROGRAMFILES64\QasimMGM\PDFStudio"
-  ${EndIf}
   SetOutPath $INSTDIR
 !macroend
 
