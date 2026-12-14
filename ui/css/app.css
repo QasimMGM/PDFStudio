@@ -387,3 +387,36 @@ body.focus #tabbar, body.focus #modebar, body.focus #toolstrip, body.focus #side
 .about a, .help-body a { color: var(--accent); cursor: pointer; text-decoration: underline; }
 .about .upd { margin-top: 10px; min-height: 22px; font-size: 13px; }
 .tabs-mini button.active { background: var(--panel); color: var(--text); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+
+/* ---- Edit mode ---- */
+@font-face { font-family: "Arimo"; src: url(../fonts/Arimo-400-normal.ttf); font-weight: 400; font-style: normal; }
+@font-face { font-family: "Arimo"; src: url(../fonts/Arimo-700-normal.ttf); font-weight: 700; font-style: normal; }
+@font-face { font-family: "Arimo"; src: url(../fonts/Arimo-400-italic.ttf); font-weight: 400; font-style: italic; }
+@font-face { font-family: "Arimo"; src: url(../fonts/Arimo-700-italic.ttf); font-weight: 700; font-style: italic; }
+@font-face { font-family: "Tinos"; src: url(../fonts/Tinos-400-normal.ttf); font-weight: 400; font-style: normal; }
+@font-face { font-family: "Tinos"; src: url(../fonts/Tinos-700-normal.ttf); font-weight: 700; font-style: normal; }
+@font-face { font-family: "Tinos"; src: url(../fonts/Tinos-400-italic.ttf); font-weight: 400; font-style: italic; }
+@font-face { font-family: "Tinos"; src: url(../fonts/Tinos-700-italic.ttf); font-weight: 700; font-style: italic; }
+@font-face { font-family: "Cousine"; src: url(../fonts/Cousine-400-normal.ttf); font-weight: 400; font-style: normal; }
+@font-face { font-family: "Cousine"; src: url(../fonts/Cousine-700-normal.ttf); font-weight: 700; font-style: normal; }
+@font-face { font-family: "Cousine"; src: url(../fonts/Cousine-400-italic.ttf); font-weight: 400; font-style: italic; }
+@font-face { font-family: "Cousine"; src: url(../fonts/Cousine-700-italic.ttf); font-weight: 700; font-style: italic; }
+@font-face { font-family: "NotoSansArabic"; src: url(../fonts/NotoSansArabic-400-normal.ttf); font-weight: 400; }
+@font-face { font-family: "NotoSansArabic"; src: url(../fonts/NotoSansArabic-700-normal.ttf); font-weight: 700; }
+@font-face { font-family: "NotoNaskhArabic"; src: url(../fonts/NotoNaskhArabic-400-normal.ttf); font-weight: 400; }
+@font-face { font-family: "NotoNaskhArabic"; src: url(../fonts/NotoNaskhArabic-700-normal.ttf); font-weight: 700; }
+@font-face { font-family: "Amiri"; src: url(../fonts/Amiri-400-normal.ttf); font-weight: 400; }
+@font-face { font-family: "Amiri"; src: url(../fonts/Amiri-700-normal.ttf); font-weight: 700; }
+
+.edit-layer { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
+.edit-box { position: absolute; left: 50%; top: 50%; transform-origin: center; pointer-events: none; }
+.edit-layer.on .eseg { pointer-events: auto; cursor: text; }
+.eseg { position: absolute; box-sizing: border-box; border-radius: 2px; overflow: visible; }
+.edit-layer.on .eseg:hover { outline: 1.5px dashed var(--accent); outline-offset: 0; background-color: color-mix(in srgb, var(--accent) 10%, transparent); }
+.edit-layer.on .eseg.edited:hover { background-color: inherit; }
+.eseg.sel { outline: 1.5px solid var(--accent); }
+.eseg.editing { outline: 2px solid var(--accent); z-index: 3; }
+.etxt { pointer-events: none; }
+.etxt-edit { pointer-events: auto; outline: none; min-width: 4px; caret-color: var(--accent); user-select: text; -webkit-user-select: text; cursor: text; }
+.edit-hint { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; margin-inline-start: 10px; }
+.pf select { max-width: 100%; }

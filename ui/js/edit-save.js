@@ -1,0 +1,230 @@
+// PDFStudio — applies text edits to a PDF with pdf-lib.
+// For every edit: (1) the original text is cut out of the page's drawing instructions,
+// (2) the new text is written as real text with the right font, direction and shaping.
+// When the original cannot be cut out (text inside an odd structure), the old text is
+// covered with the page's background colour instead and the edit is reported as "covered".
+
+import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
+import { stripText, mul } from "./content-edit.js";
+import { shapeLine, lineOps, fontFile, FAMILIES, paraDir } from "./textwrite.js";
+
+const { PDFName, PDFArray, PDFDict, PDFRawStream, PDFStream, PDFRef, decodePDFRawStream } = PL;
+
+const L1 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return s; };
+const fromL1 = (s) => { const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u; };
+const hexRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(h || "") || [0, "000000"]; const n = parseInt(m[1], 16); return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
+const n3 = (v) => String(Math.round(v * 1000) / 1000);
+
+function decodeStream(doc, obj) {
+  const st = obj instanceof PDFRef ? doc.context.lookup(obj) : obj;
+  if (st instanceof PDFRawStream) return decodePDFRawStream(st).decode();
+  if (st instanceof PDFStream) return st.getContents();
+  return new Uint8Array(0);
+}
+
+/** All of a page's content as one latin1 string. */
+function pageContent(doc, page) {
+  const c = page.node.Contents();
+  if (!c) return "";
+  const list = c instanceof PDFArray ? c.asArray() : [c];
+  return list.map((r) => L1(decodeStream(doc, r))).join("\n");
+}
+
+/** Strip regions from a form XObject (recursively). Returns replacement stream or null. */
+function stripForm(doc, formRef, regions, ctm, removedAll, depth, parentRes) {
+  if (depth > 4) return null;
+  const form = doc.context.lookup(formRef);
+  if (!(form instanceof PDFStream) || !form.dict) return null;
+  const sub = form.dict.get(PDFName.of("Subtype"));
+  if (!sub || sub.toString() !== "/Form") return null;
+  const mArr = form.dict.lookup(PDFName.of("Matrix"));
+  const m = mArr instanceof PDFArray ? mArr.asArray().map((x) => x.asNumber()) : [1, 0, 0, 1, 0, 0];
+  const base = mul(m, ctm);
+  const src = L1(decodeStream(doc, formRef));
+  const r = stripText(src, regions, { baseCtm: base });
+  let text = r.out, changed = r.removed.size > 0;
+  for (const [id, n] of r.removed) removedAll.set(id, (removedAll.get(id) || 0) + n);
+  const res = form.dict.lookup(PDFName.of("Resources")) || parentRes;
+  const xo = res instanceof PDFDict ? res.lookup(PDFName.of("XObject")) : null;
+  if (xo instanceof PDFDict) {
+    const newXo = xo.clone(doc.context); let xoChanged = false;
+    for (const f of r.forms) {
+      const ref = xo.get(PDFName.of(f.name));
+      if (!ref) continue;
+      const rep = stripForm(doc, ref, regions, f.ctm, removedAll, depth + 1, res);
+      if (rep) { newXo.set(PDFName.of(f.name), doc.context.register(rep)); xoChanged = true; }
+    }
+    if (xoChanged) { changed = true; }
+    if (changed) {
+      const dict = form.dict.clone(doc.context);
+      dict.delete(PDFName.of("Filter")); dict.delete(PDFName.of("DecodeParms")); dict.delete(PDFName.of("Length"));
+      if (xoChanged) {
+        const nr = res.clone(doc.context); nr.set(PDFName.of("XObject"), newXo); dict.set(PDFName.of("Resources"), nr);
+      }
+      return doc.context.flateStream(fromL1(text), Object.fromEntries([...dict.entries()].map(([k, v]) => [k.decodeText?.() ?? k.asString().slice(1), v])));
+    }
+    return null;
+  }
+  if (!changed) return null;
+  const dict = form.dict.clone(doc.context);
+  dict.delete(PDFName.of("Filter")); dict.delete(PDFName.of("DecodeParms")); dict.delete(PDFName.of("Length"));
+  return doc.context.flateStream(fromL1(text), Object.fromEntries([...dict.entries()].map(([k, v]) => [k.decodeText?.() ?? k.asString().slice(1), v])));
+}
+
+const u16 = (cp) => cp > 0xffff
+  ? (0xd800 + ((cp - 0x10000) >> 10)).toString(16).padStart(4, "0") + (0xdc00 + ((cp - 0x10000) & 0x3ff)).toString(16).padStart(4, "0")
+  : cp.toString(16).padStart(4, "0");
+
+/** glyph id -> text, from the font's own tables (cmap + glyph names such as "uni0645.fina"). */
+function baseUnicodeMap(fk) {
+  const map = new Map();
+  try {
+    for (const cp of fk.characterSet) {
+      const g = fk.glyphForCodePoint(cp);
+      if (g && g.id && !map.has(g.id)) map.set(g.id, [cp]);
+    }
+  } catch { /* ignore */ }
+  for (let id = 1; id < fk.numGlyphs; id++) {
+    if (map.has(id)) continue;
+    let name = "";
+    try { name = fk.getGlyph(id).name || ""; } catch { continue; }
+    const base = name.split(".")[0];
+    const cps = [];
+    for (const part of base.split("_")) {
+      const m = /^uni([0-9A-Fa-f]{4,})$/.exec(part) || /^u([0-9A-Fa-f]{4,6})$/.exec(part);
+      if (m) { for (let k = 0; k + 4 <= m[1].length; k += 4) cps.push(parseInt(m[1].slice(k, k + 4), 16)); }
+    }
+    if (cps.length) map.set(id, cps);
+  }
+  return map;
+}
+
+/** Replace the font's glyph→Unicode table with a clean one (blocks of ≤100, spaced) that every reader parses. */
+function patchToUnicode(doc, font) {
+  const map = baseUnicodeMap(font.fk);
+  for (const [id, cps] of font.uni) map.set(id, cps);   // glyphs we really wrote: exact text from the shaper
+  for (const id of font.blank) if (!font.uni.has(id)) map.set(id, [0x200b]);   // pure shape pieces carry no text (zero-width mark)
+  const lines = [...map.entries()].sort((a, b) => a[0] - b[0])
+    .map(([id, cps]) => `<${id.toString(16).padStart(4, "0").toUpperCase()}> <${cps.map(u16).join("").toUpperCase()}>`);
+  let cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n";
+  for (let i = 0; i < lines.length; i += 100) {
+    const part = lines.slice(i, i + 100);
+    cmap += `${part.length} beginbfchar\n${part.join("\n")}\nendbfchar\n`;
+  }
+  cmap += "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
+  const dict = doc.context.lookup(font.pdf.ref);
+  if (dict && dict.set) dict.set(PDFName.of("ToUnicode"), doc.context.register(doc.context.flateStream(fromL1(cmap))));
+}
+
+/** Write the real advance width of every glyph, so readers measure (select, copy, search) our text correctly. */
+function patchWidths(doc, font) {
+  const fk = font.fk, upm = fk.unitsPerEm || 1000;
+  const w = [];
+  for (let id = 0; id < fk.numGlyphs; id++) {
+    let a = 0;
+    try { a = fk.getGlyph(id).advanceWidth || 0; } catch { /* ignore */ }
+    if (font.adv.has(id)) a = font.adv.get(id);
+    w.push(Math.round((a * 1000) / upm));
+  }
+  const dict = doc.context.lookup(font.pdf.ref);
+  const desc = dict && dict.lookup(PDFName.of("DescendantFonts"));
+  const cid = desc && desc.lookup(0);
+  if (cid && cid.set) {
+    cid.set(PDFName.of("W"), doc.context.obj([0, w]));
+    cid.set(PDFName.of("DW"), doc.context.obj(0));
+  }
+}
+
+/**
+ * edits: [{id, page, text, dir, x0, x1, baseline, size, color, bold, italic, ar, lat, align, regions:[{id?,x0,y0,x1,y1,items}], bg}]
+ * loadFont(file) -> Promise<Uint8Array>   (reads one of the bundled font files)
+ * Returns a report: [{id, removed:boolean, covered:boolean}]
+ */
+export async function applyEdits(doc, edits, loadFont, fontkit) {
+  doc.registerFontkit(fontkit);
+  const pages = doc.getPages();
+  const fontCache = new Map();
+  const getFont = async (file) => {
+    if (!fontCache.has(file)) {
+      const bytes = await loadFont(file);
+      const fk = fontkit.create(bytes);
+      const pdf = await doc.embedFont(bytes, { subset: false });
+      await pdf.embed();                       // write the font now so its glyph→text map can be replaced
+      fontCache.set(file, { fk, pdf, name: "PSE" + fontCache.size, uni: new Map(), adv: new Map(), blank: new Set() });
+    }
+    return fontCache.get(file);
+  };
+  const report = [];
+  const byPage = new Map();
+  for (const e of edits) { if (!byPage.has(e.page)) byPage.set(e.page, []); byPage.get(e.page).push(e); }
+
+  for (const [pn, list] of byPage) {
+    const page = pages[pn - 1]; if (!page) continue;
+    const regions = [];
+    list.forEach((e) => (e.regions || []).forEach((r, i) => regions.push({ ...r, id: e.id + ":" + i })));
+    const src = pageContent(doc, page);
+    const r = stripText(src, regions);
+    const removedAll = new Map(r.removed);
+    // text drawn through form XObjects
+    const res = page.node.Resources();
+    const xo = res ? res.lookup(PDFName.of("XObject")) : null;
+    let newRes = null;
+    if (xo instanceof PDFDict && r.forms.length) {
+      const newXo = xo.clone(doc.context); let any = false;
+      for (const f of r.forms) {
+        const ref = xo.get(PDFName.of(f.name)); if (!ref) continue;
+        const rep = stripForm(doc, ref, regions, f.ctm, removedAll, 1, res);
+        if (rep) { newXo.set(PDFName.of(f.name), doc.context.register(rep)); any = true; }
+      }
+      if (any) { newRes = res.clone(doc.context); newRes.set(PDFName.of("XObject"), newXo); }
+    }
+    if (newRes) page.node.set(PDFName.of("Resources"), newRes);
+
+    let ops = "";
+    for (const e of list) {
+      const got = (e.regions || []).some((_, i) => removedAll.get(e.id + ":" + i));
+      const covered = !got;
+      report.push({ id: e.id, removed: got, covered });
+      if (covered && e.regions && e.regions.length) {
+        // could not cut the old text out: paint over it with the background colour
+        const bb = e.box || [e.x0, e.baseline - e.size * 0.3, e.x1, e.baseline + e.size];
+        ops += `q ${hexRgb(e.bg || "#ffffff").map(n3).join(" ")} rg ${n3(bb[0] - 1)} ${n3(bb[1] - 1)} ${n3(bb[2] - bb[0] + 2)} ${n3(bb[3] - bb[1] + 2)} re f Q\n`;
+      }
+    }
+    for (const e of list) {
+      if (!e.text || !e.text.trim()) continue;
+      const base = e.dir || paraDir(e.text);
+      const bold = !!e.bold, italic = !!e.italic;
+      const arF = await getFont(fontFile(FAMILIES.ar[e.ar || "sans"], bold, false));
+      const latF = await getFont(fontFile(FAMILIES.lat[e.lat || "sans"], bold, italic));
+      const fk = (role) => (role === "ar" ? arF : latF).fk;
+      const shaped = shapeLine(e.text, base, e.size, fk);
+      for (const run of shaped.runs) {
+        const f = run.role === "ar" ? arF : latF;
+        run.glyphs.forEach((g, i) => {
+          if (g.codePoints && g.codePoints.length) f.uni.set(g.id, g.codePoints); else f.blank.add(g.id);
+          // the shaper may change a glyph's advance (marks: 0, joined letters: shifted): readers should measure the same
+          { const q = run.positions[i]; f.adv.set(g.id, q.xAdvance > 0 ? q.xAdvance - (q.xOffset || 0) : 0); }
+        });
+      }
+      let x = e.x0;
+      const align = e.align || (base === "rtl" ? "end" : "start");
+      if (align === "end") x = e.x1 - shaped.width;
+      else if (align === "center") x = (e.x0 + e.x1) / 2 - shaped.width / 2;
+      const rgb = hexRgb(e.color);
+      ops += lineOps(shaped, x, e.baseline, e.size, rgb, (role) => (role === "ar" ? arF : latF).name);
+      page.node.setFontDictionary(PDFName.of(arF.name), arF.pdf.ref);
+      page.node.setFontDictionary(PDFName.of(latF.name), latF.pdf.ref);
+    }
+
+    // rebuild the page content: q <original, text removed> Q <new text>
+    const ctx = doc.context;
+    const q = ctx.register(ctx.flateStream(fromL1("q\n")));
+    const orig = ctx.register(ctx.flateStream(fromL1(r.out)));
+    const Q = ctx.register(ctx.flateStream(fromL1("\nQ\n")));
+    const add = ctx.register(ctx.flateStream(fromL1(ops)));
+    page.node.set(PDFName.of("Contents"), ctx.obj([q, orig, Q, add]));
+  }
+  for (const f of fontCache.values()) { patchToUnicode(doc, f); patchWidths(doc, f); }
+  return report;
+}

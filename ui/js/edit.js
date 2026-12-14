@@ -1,0 +1,398 @@
+// PDFStudio — Edit mode: change the text that is already in a PDF.
+//
+// Click a line of text → it becomes editable in place (same font, size, colour, direction).
+// Nothing in the file changes until you save: the edits live in `TextEdits.edits`, the page
+// shows the new text over a cover of the page colour, and edit-save.js does the real work
+// (cuts the old text out of the page, writes the new text with correct Arabic shaping).
+
+import { PX } from "./viewer.js";
+import { buildModel } from "./textmodel.js";
+import { describeFont, paraDir, AR_NAMES, LAT_NAMES } from "./textwrite.js";
+
+const CSS_LAT = { sans: "Arimo", serif: "Tinos", mono: "Cousine" };
+const CSS_AR = { sans: "NotoSansArabic", naskh: "NotoNaskhArabic", amiri: "Amiri" };
+const hex2 = (n) => n.toString(16).padStart(2, "0");
+const toHex = (r, g, b) => "#" + hex2(r) + hex2(g) + hex2(b);
+
+/** Most common colour in a canvas region = page colour; far-from-it pixels = text colour. */
+function sampleColors(canvas, fx0, fy0, fx1, fy1) {
+  const out = { bg: "#ffffff", color: "#000000" };
+  try {
+    const W = canvas.width, H = canvas.height;
+    const x0 = Math.max(0, Math.floor(fx0 * W)), y0 = Math.max(0, Math.floor(fy0 * H));
+    const x1 = Math.min(W, Math.ceil(fx1 * W)), y1 = Math.min(H, Math.ceil(fy1 * H));
+    if (x1 - x0 < 2 || y1 - y0 < 2) return out;
+    const d = canvas.getContext("2d").getImageData(x0, y0, x1 - x0, y1 - y0).data;
+    const buckets = new Map();
+    for (let i = 0; i < d.length; i += 4) {
+      const k = (d[i] >> 3) << 10 | (d[i + 1] >> 3) << 5 | (d[i + 2] >> 3);
+      const b = buckets.get(k) || { n: 0, r: 0, g: 0, b: 0 };
+      b.n++; b.r += d[i]; b.g += d[i + 1]; b.b += d[i + 2];
+      buckets.set(k, b);
+    }
+    let best = null;
+    for (const b of buckets.values()) if (!best || b.n > best.n) best = b;
+    const br = Math.round(best.r / best.n), bg = Math.round(best.g / best.n), bb = Math.round(best.b / best.n);
+    out.bg = toHex(br, bg, bb);
+    const far = [];
+    let maxD = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const dist = Math.abs(d[i] - br) + Math.abs(d[i + 1] - bg) + Math.abs(d[i + 2] - bb);
+      if (dist > 60) { far.push([dist, d[i], d[i + 1], d[i + 2]]); if (dist > maxD) maxD = dist; }
+    }
+    if (far.length) {
+      let r = 0, g = 0, b = 0, n = 0;
+      for (const [dist, rr, gg, bl] of far) if (dist >= maxD * 0.75) { r += rr; g += gg; b += bl; n++; }
+      out.color = toHex(Math.round(r / n), Math.round(g / n), Math.round(b / n));
+    } else {
+      // text on a dark page: the text is lighter than the page
+      out.color = (br + bg + bb) / 3 < 128 ? "#ffffff" : "#000000";
+    }
+  } catch { /* canvas not readable: keep defaults */ }
+  return out;
+}
+
+let measureCtx = null;
+function ascentRatio(family, bold, italic) {
+  try {
+    measureCtx = measureCtx || document.createElement("canvas").getContext("2d");
+    measureCtx.font = `${italic ? "italic " : ""}${bold ? "bold " : ""}100px "${family}"`;
+    const m = measureCtx.measureText("Hg");
+    if (m.fontBoundingBoxAscent) return { a: m.fontBoundingBoxAscent / 100, d: m.fontBoundingBoxDescent / 100 };
+  } catch { /* ignore */ }
+  return { a: 0.95, d: 0.3 };
+}
+
+export class TextEdits {
+  constructor(view, host) {
+    this.view = view; this.host = host;
+    this.layers = new Map();        // page number -> {p, layer, box, segs}
+    this.edits = new Map();         // segment key -> edit record
+    this.active = false;
+    this.cur = null;                // record being edited / selected
+    this.dirty = false;
+    this.undoStack = []; this.redoStack = [];
+    this.editor = null;             // {el, seg}
+    this.ro = new ResizeObserver(() => this.layers.forEach((o, n) => this.layout(n)));
+    this.warned = false;
+  }
+
+  // ------------------------------------------------------------ history
+  #snap() { return JSON.stringify([...this.edits.values()]); }
+  #push() { this.undoStack.push(this.#snap()); this.redoStack = []; if (this.undoStack.length > 100) this.undoStack.shift(); }
+  #restore(s) {
+    this.edits = new Map(JSON.parse(s).map((e) => [e.key, e]));
+    if (this.cur && !this.edits.has(this.cur.key)) this.cur = null;
+    this.dirty = true;
+    this.layers.forEach((o, n) => this.renderPage(n));
+    this.host.onChange(); this.host.onSelect();
+  }
+  canUndo() { return this.undoStack.length > 0; }
+  canRedo() { return this.redoStack.length > 0; }
+  undo() { this.#commitEditor(); if (!this.undoStack.length) return; this.redoStack.push(this.#snap()); this.#restore(this.undoStack.pop()); }
+  redo() { this.#commitEditor(); if (!this.redoStack.length) return; this.undoStack.push(this.#snap()); this.#restore(this.redoStack.pop()); }
+  list() { this.#commitEditor(); return [...this.edits.values()]; }
+  count() { return this.edits.size; }
+
+  // ------------------------------------------------------------ pages
+  setActive(on) {
+    if (!on) this.#commitEditor();
+    this.active = on;
+    this.layers.forEach((o) => o.layer.classList.toggle("on", on));
+    if (!on) this.cur = null;
+    if (on) this.view.pages.forEach((p) => { if (this.layers.has(p.num)) this.#ensureSegments(p.num); });
+  }
+
+  attach(p) {
+    let o = this.layers.get(p.num);
+    if (!o) {
+      const layer = document.createElement("div");
+      layer.className = "edit-layer";
+      const box = document.createElement("div");
+      box.className = "edit-box";
+      layer.append(box);
+      p.div.append(layer);
+      o = { p, layer, box, segs: null };
+      this.layers.set(p.num, o);
+      box.addEventListener("pointerdown", (e) => this.#onDown(e, p.num));
+      this.ro.observe(p.div);
+    } else if (!p.div.contains(o.layer)) p.div.append(o.layer);
+    o.layer.classList.toggle("on", this.active);
+    this.layout(p.num);
+    if (this.active) this.#ensureSegments(p.num);
+    else this.renderPage(p.num);
+  }
+
+  layout(num) {
+    const o = this.layers.get(num); if (!o) return;
+    const p = o.p, s = this.view.scale;
+    o.box.style.width = p.baseW * s + "px";
+    o.box.style.height = p.baseH * s + "px";
+    o.box.style.transform = `translate(-50%,-50%) rotate(${this.view.rotation}deg)`;
+    this.renderPage(num);
+  }
+
+  get #k() { return PX * this.view.scale; }   // CSS pixels per PDF point
+
+  /** Find the editable text lines of a page (once). */
+  async #ensureSegments(num) {
+    const o = this.layers.get(num); if (!o || o.segs) return;
+    o.segs = [];                                   // mark as started
+    try {
+      const model = await this.view.modelOf(num);
+      const p = o.p;
+      const page = await this.view.pdf.getPage(num);
+      if (page.rotate % 360 !== 0) {
+        if (!this.warned) { this.warned = true; this.host.toast("editRotated"); }
+        return;
+      }
+      const vp = page.getViewport({ scale: 1 });
+      const items = p.items;
+      const segs = [];
+      for (const L of model.lines) {
+        if (L.angle !== 0) continue;
+        const gl = L.idxs.map((i) => items[i]).filter(Boolean).sort((a, b) => a.transform[4] - b.transform[4]);
+        const size0 = Math.hypot(gl[0]?.transform[2] || 0, gl[0]?.transform[3] || 0) || 10;
+        let group = [], prevEnd = null;
+        const flush = () => { if (group.some((it) => it.str.trim())) segs.push(group); group = []; prevEnd = null; };
+        for (const it of gl) {
+          const vis = it.str.trim() && it.width > 0;
+          if (vis && prevEnd !== null && it.transform[4] - prevEnd > size0 * 1.6) flush();
+          group.push(it);
+          if (vis) prevEnd = Math.max(prevEnd ?? -1e9, it.transform[4] + it.width);
+        }
+        flush();
+      }
+      o.segs = [];
+      for (const g of segs) {
+        const vis = g.filter((it) => it.str.trim() && it.width > 0);
+        if (!vis.length) continue;
+        const x0 = Math.min(...vis.map((it) => it.transform[4]));
+        const x1 = Math.max(...vis.map((it) => it.transform[4] + it.width));
+        const lead = vis.slice().sort((a, b) => b.str.length - a.str.length)[0];
+        const base = lead.transform[5];
+        const size = Math.hypot(lead.transform[2], lead.transform[3]) || 10;
+        const m = buildModel(g);
+        const text = m.text.replace(/\n+$/g, "").replace(/\n/g, " ");
+        if (!text.trim()) continue;
+        const key = `${num}:${Math.round(x0)}:${Math.round(base)}`;
+        const c1 = vp.convertToViewportPoint(x0, base - size * 0.25), c2 = vp.convertToViewportPoint(x1, base + size * 0.85);
+        o.segs.push({
+          key, num, x0, x1, base, size, text, fontName: lead.fontName,
+          items: g.map((it) => ({ x: it.transform[4], w: it.width })),
+          D: { x0: Math.min(c1[0], c2[0]), y0: Math.min(c1[1], c2[1]), x1: Math.max(c1[0], c2[0]), y1: Math.max(c1[1], c2[1]) },
+          fx: [Math.min(c1[0], c2[0]) / vp.width, Math.min(c1[1], c2[1]) / vp.height, Math.max(c1[0], c2[0]) / vp.width, Math.max(c1[1], c2[1]) / vp.height],
+          styles: p.tc?.styles?.[lead.fontName] || {},
+        });
+      }
+    } catch (e) { console.warn(e); o.segs = []; }
+    this.renderPage(num);
+  }
+
+  /** Draw the lines of a page: hover boxes for untouched ones, cover + new text for edited ones. */
+  renderPage(num) {
+    const o = this.layers.get(num); if (!o) return;
+    const k = this.#k;
+    const keep = this.editor && this.editor.seg.num === num ? this.editor.el : null;
+    [...o.box.children].forEach((c) => { if (c !== keep && !(keep && c.contains(keep))) c.remove(); });
+    for (const s of o.segs || []) {
+      const e = this.edits.get(s.key);
+      if (this.editor && this.editor.seg.key === s.key) continue;
+      const el = document.createElement("div");
+      el.className = "eseg" + (e ? " edited" : "") + (this.cur && this.cur.key === s.key ? " sel" : "");
+      el.dataset.key = s.key;
+      const pad = 1.5;
+      el.style.left = (s.D.x0 - pad) * k + "px"; el.style.top = (s.D.y0 - pad) * k + "px";
+      el.style.width = (s.D.x1 - s.D.x0 + 2 * pad) * k + "px"; el.style.height = (s.D.y1 - s.D.y0 + 2 * pad) * k + "px";
+      if (e) { el.style.background = e.bg; this.#paintText(el, s, e); }
+      o.box.append(el);
+    }
+  }
+
+  #fontStack(e) {
+    return `"${CSS_LAT[e.lat]}","${CSS_AR[e.ar]}",sans-serif`;
+  }
+
+  /** Style a text element like the final result (same bundled fonts). */
+  #styleText(el, s, e) {
+    const k = this.#k;
+    const fam = e.dir === "rtl" ? `"${CSS_AR[e.ar]}","${CSS_LAT[e.lat]}"` : `"${CSS_LAT[e.lat]}","${CSS_AR[e.ar]}"`;
+    const asc = ascentRatio(e.dir === "rtl" ? CSS_AR[e.ar] : CSS_LAT[e.lat], e.bold, e.italic);
+    const px = e.size * k;
+    const pad = 1.5 * k;
+    el.style.position = "absolute";
+    el.style.fontFamily = fam + ",sans-serif";
+    el.style.fontSize = px + "px";
+    el.style.fontWeight = e.bold ? "700" : "400";
+    el.style.fontStyle = e.italic ? "italic" : "normal";
+    el.style.color = e.color;
+    el.style.lineHeight = px * (asc.a + asc.d) + "px";
+    el.style.whiteSpace = "pre";
+    el.dir = e.dir;
+    el.style.top = ((s.D.y1 - s.D.y0) * 0 + (this.#baselineY(s) - s.D.y0 + 1.5) * k - px * asc.a) + "px";
+    const align = e.align || (e.dir === "rtl" ? "end" : "start");
+    el.style.left = el.style.right = "auto"; el.style.transform = "";
+    const W = (s.D.x1 - s.D.x0 + 3) * k;
+    if (align === "end") el.style.right = pad - 0 + "px";
+    else if (align === "center") { el.style.left = W / 2 + "px"; el.style.transform = "translateX(-50%)"; }
+    else el.style.left = pad + "px";
+    el.style.minWidth = "0";
+  }
+  #baselineY(s) {   // baseline of the line on screen (page points, from the top)
+    return s.D.y1 - 0.25 * s.size;
+  }
+  #paintText(box, s, e) {
+    const t = document.createElement("div");
+    t.className = "etxt";
+    t.textContent = e.text;
+    this.#styleText(t, s, e);
+    box.append(t);
+  }
+
+  // ------------------------------------------------------------ editing
+  async #newRecord(s) {
+    const o = this.layers.get(s.num);
+    const page = await this.view.pdf.getPage(s.num);
+    let fobj = null;
+    try { if (page.commonObjs.has(s.fontName)) fobj = page.commonObjs.get(s.fontName); } catch { /* not loaded */ }
+    const css = (s.styles && s.styles.fontFamily) || "";
+    const d = describeFont(fobj?.name || "", {
+      bold: fobj ? !!(fobj.bold || fobj.black) : undefined, italic: fobj ? !!fobj.italic : undefined,
+      mono: fobj?.isMonospace || /monospace/.test(css), serif: fobj?.isSerifFont || /\bserif\b/.test(css) && !/sans/.test(css),
+    });
+    let col = { bg: "#ffffff", color: "#000000" };
+    const canvas = o.p.div.querySelector("canvas");
+    if (canvas && this.view.rotation === 0) col = sampleColors(canvas, ...s.fx);
+    return {
+      key: s.key, page: s.num, orig: s.text, text: s.text,
+      dir: paraDir(s.text), align: null,
+      x0: s.x0, x1: s.x1, baseline: s.base, size: Math.round(s.size * 100) / 100,
+      color: col.color, bg: col.bg, bold: d.bold, italic: d.italic, ar: d.ar, lat: d.lat,
+      detected: d.name || (fobj ? "?" : ""), detectedSize: Math.round(s.size * 10) / 10,
+      regions: [{ x0: s.x0 - 2, x1: s.x1 + 2, y0: s.base - s.size * 0.35, y1: s.base + s.size * 0.35, items: s.items }],
+    };
+  }
+
+  #onDown(e, num) {
+    if (!this.active) return;
+    const el = e.target.closest(".eseg");
+    if (!el) return;
+    if (this.editor && this.editor.el.contains(e.target)) return;   // clicking inside the open editor
+    const s = (this.layers.get(num).segs || []).find((x) => x.key === el.dataset.key);
+    if (!s) return;
+    e.preventDefault(); e.stopPropagation();
+    this.#beginEdit(s);
+  }
+
+  async #beginEdit(s) {
+    this.#commitEditor();
+    let rec = this.edits.get(s.key);
+    const existed = !!rec;
+    if (!rec) rec = await this.#newRecord(s);
+    this.cur = rec;
+    const o = this.layers.get(s.num);
+    this.renderPage(s.num);
+    const old = o.box.querySelector(`.eseg[data-key="${CSS.escape(s.key)}"]`); if (old) old.remove();
+    const k = this.#k;
+    const el = document.createElement("div");
+    el.className = "eseg editing";
+    el.dataset.key = s.key;
+    const pad = 1.5;
+    el.style.left = (s.D.x0 - pad) * k + "px"; el.style.top = (s.D.y0 - pad) * k + "px";
+    el.style.width = (s.D.x1 - s.D.x0 + 2 * pad) * k + "px"; el.style.height = (s.D.y1 - s.D.y0 + 2 * pad) * k + "px";
+    el.style.background = rec.bg;
+    const ed = document.createElement("div");
+    ed.className = "etxt etxt-edit";
+    ed.contentEditable = "plaintext-only";
+    if (ed.contentEditable !== "plaintext-only") ed.contentEditable = "true";
+    ed.spellcheck = false;
+    ed.textContent = rec.text;
+    this.#styleText(ed, s, rec);
+    el.append(ed);
+    o.box.append(el);
+    this.editor = { el, ed, seg: s, rec, existed, before: rec.text };
+    ed.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); this.#commitEditor(); }
+      else if (ev.key === "Escape") { ev.preventDefault(); this.#cancelEditor(); }
+      ev.stopPropagation();
+    });
+    ed.addEventListener("paste", (ev) => {
+      ev.preventDefault();
+      const txt = (ev.clipboardData || window.clipboardData).getData("text").replace(/[\r\n]+/g, " ");
+      document.execCommand("insertText", false, txt);
+    });
+    ed.addEventListener("blur", () => setTimeout(() => { if (this.editor && this.editor.ed === ed && !ed.matches(":focus")) this.#commitEditor(); }, 120));
+    ed.focus();
+    const r = document.createRange(); r.selectNodeContents(ed);
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    this.host.onSelect();
+  }
+
+  #cancelEditor() {
+    const ed = this.editor; if (!ed) return;
+    this.editor = null;
+    ed.el.remove();
+    this.renderPage(ed.seg.num); this.host.onSelect();
+  }
+
+  #commitEditor() {
+    const ed = this.editor; if (!ed) return;
+    this.editor = null;
+    const text = ed.ed.innerText.replace(/[\r\n]+/g, " ");
+    const rec = ed.rec;
+    ed.el.remove();
+    const changed = text !== ed.before;
+    if (changed || ed.existed) {
+      if (changed) {
+        this.#push();
+        rec.text = text;
+        if (!ed.existed || true) rec.dir = rec.dirLocked ? rec.dir : paraDir(text || rec.orig);
+        if (text === rec.orig && !this.#propsChanged(rec)) this.edits.delete(rec.key); else this.edits.set(rec.key, rec);
+        this.dirty = true; this.host.onChange();
+      }
+    }
+    this.renderPage(ed.seg.num); this.host.onSelect();
+  }
+  #propsChanged(rec) { return !!rec.touched; }
+
+  /** Change a property (font, size, colour…) of the line being edited. */
+  setProp(patch) {
+    const ed = this.editor;
+    const rec = this.cur; if (!rec) return;
+    if (ed && ed.rec === rec) {
+      // keep what has been typed so far
+      const typed = ed.ed.innerText.replace(/[\r\n]+/g, " ");
+      Object.assign(rec, patch);
+      rec.touched = true; if ("dir" in patch) rec.dirLocked = true;
+      this.#styleText(ed.ed, ed.seg, rec);
+      ed.el.style.background = rec.bg;
+      ed.ed.textContent = typed;
+      this.edits.set(rec.key, rec);
+      if (!this.edits.has(rec.key)) this.edits.set(rec.key, rec);
+      this.dirty = true; this.host.onChange();
+      return;
+    }
+    this.#push();
+    Object.assign(rec, patch); rec.touched = true; if ("dir" in patch) rec.dirLocked = true;
+    this.edits.set(rec.key, rec);
+    this.dirty = true;
+    this.renderPage(rec.page); this.host.onChange();
+  }
+
+  /** Put the original text back. */
+  revert() {
+    const rec = this.cur; if (!rec) return;
+    this.#cancelEditor();
+    if (!this.edits.has(rec.key)) return;
+    this.#push(); this.edits.delete(rec.key); this.cur = null; this.dirty = true;
+    this.renderPage(rec.page); this.host.onChange(); this.host.onSelect();
+  }
+
+  /** Remove the text of the line completely. */
+  deleteText() {
+    const rec = this.cur; if (!rec) return;
+    if (this.editor) { this.editor.ed.textContent = ""; this.#commitEditor(); }
+    else { this.#push(); rec.text = ""; this.edits.set(rec.key, rec); this.dirty = true; this.renderPage(rec.page); this.host.onChange(); }
+    this.host.onSelect();
+  }
+}

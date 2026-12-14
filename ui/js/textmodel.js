@@ -136,6 +136,8 @@ export function buildModel(items) {
       const s = g.it.str;
       // zero-width "spaces" that pdf.js adds after repositioned diacritics are not real spaces
       if (/^\s+$/.test(s) && g.w < L.h * 0.15) continue;
+      // a blank item that stretches across a whole gap is pdf.js bridging a jump: the gap check below adds the space
+      if (/^\s+$/.test(s) && g.w > L.h * 0.6) continue;
       // diacritics (shadda, tanween, damma…) drawn as their own glyph: attach to their letter later
       // (pdf.js sometimes glues a space to the mark: " ً")
       if (L.angle === 0 && /^\s*\p{M}+\s*$/u.test(s)) { g.markStr = s; marks.push(g); continue; }
@@ -145,11 +147,12 @@ export function buildModel(items) {
         if (gap > g.h * 0.22 && last && last.c !== " " && s[0] !== " ") vis.push({ c: " ", src: null });
       }
       // a multi-character RTL item is already in logical order inside pdf.js → make it visual
-      const chars = [...s].map((c, off) => ({ c, src: [g.idx, off], marks: null }));
-      if (g.it.dir === "rtl" && chars.length > 1) chars.reverse();
+      const chars = [...s].map((c, off) => ({ c, src: [g.idx, off], marks: null })).filter((o) => o.c !== "\u200b");
+      if (g.it.dir === "rtl" && chars.length > 1 && !/^[\p{N}\s]+$/u.test(s)) chars.reverse();   // digit runs are always drawn left-to-right
       vis.push(...chars);
       if (chars.length === 1 && chars[0].c !== " ") bases.push([chars[0], g.x, g.x + g.w, g.idx]);
-      prevEnd = prevEnd === null ? g.x + g.w : Math.max(prevEnd, g.x + g.w);
+      // pdf.js adds blank "space" items that can stretch over a whole gap: they must not hide real gaps
+      if (s.trim()) prevEnd = prevEnd === null ? g.x + g.w : Math.max(prevEnd, g.x + g.w);
     }
     for (const m of marks) {
       const cx = m.x + Math.max(m.w, 0.01) / 2;
@@ -183,7 +186,7 @@ export function buildModel(items) {
       if (ch.marks) ch.marks.forEach(emit);
     }
     // collapse double spaces created by gap detection
-    outLines.push({ start, end: text.length });
+    outLines.push({ start, end: text.length, idxs: L.glyphs.map((g) => g.idx), angle: L.angle, y: L.y, h: L.h });
     text += "\n"; src.push(null);
   }
   return { text, src, lines: outLines };
