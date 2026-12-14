@@ -97,7 +97,6 @@ export async function watchWindow() {
   };
   const later = () => { clearTimeout(timer); timer = setTimeout(save, 350); };
   try { await w.onResized(later); } catch (e) { console.warn(e); }
-  try { await w.onCloseRequested(() => { save(); }); } catch { /* ignore */ }
 }
 
 export async function setWindowTitle(title) {

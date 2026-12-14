@@ -1,6 +1,6 @@
 [package]
 name = "pdfstudio"
-version = "0.2.3"
+version = "0.2.4"
 description = "PDFStudio - PDF reader and editor"
 authors = ["QasimMGM"]
 edition = "2021"
