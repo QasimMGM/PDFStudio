@@ -115,9 +115,11 @@ fn font_dirs() -> Vec<PathBuf> {
     v
 }
 
-pub fn list_installed() -> Vec<FontFace> {
+pub fn list_installed() -> Vec<FontFace> { list_in(&font_dirs()) }
+
+pub fn list_in(dirs: &[PathBuf]) -> Vec<FontFace> {
     let mut all = Vec::new();
-    for d in font_dirs() {
+    for d in dirs.iter().cloned() {
         let rd = match std::fs::read_dir(&d) { Ok(r) => r, Err(_) => continue };
         for e in rd.flatten() {
             let p = e.path();
@@ -131,3 +133,100 @@ pub fn list_installed() -> Vec<FontFace> {
 
 /// Faces of a font file the user picked by hand.
 pub fn list_file(path: &str) -> Vec<FontFace> { parse_file(Path::new(path)) }
+
+// ---------------------------------------------------------------------------------------------
+// Finding the installed font that looks most like a font found inside a PDF.
+// Every glyph gets a small fingerprint (its box and width, relative to the em). For each glyph of
+// the PDF's font we look for the closest glyph in a candidate font; two copies of the same font give
+// a perfect score, similar fonts a high one. Only the glyph headers are read, so it is quick.
+
+type Desc = [f32; 5];
+
+fn describe(data: &[u8], index: u32, cap: u16) -> Vec<Desc> {
+    let face = match ttf_parser::Face::parse(data, index) { Ok(f) => f, Err(_) => return Vec::new() };
+    let upem = face.units_per_em() as f32;
+    if upem <= 0.0 { return Vec::new(); }
+    let n = face.number_of_glyphs().min(cap);
+    let mut out = Vec::new();
+    for g in 1..n {
+        let id = ttf_parser::GlyphId(g);
+        if let Some(b) = face.glyph_bounding_box(id) {
+            let adv = face.glyph_hor_advance(id).unwrap_or(0) as f32;
+            out.push([b.x_min as f32 / upem, b.y_min as f32 / upem, b.x_max as f32 / upem, b.y_max as f32 / upem, adv / upem]);
+        }
+    }
+    out
+}
+
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct Match {
+    pub family: String,
+    pub style: String,
+    pub score: f32,
+}
+
+fn build_index(dirs: &[PathBuf]) -> Vec<(FontFace, Vec<Desc>)> {
+    let mut v = Vec::new();
+    for f in list_in(dirs) {
+        let len = std::fs::metadata(&f.path).map(|m| m.len()).unwrap_or(0);
+        if len == 0 || len > 25 * 1024 * 1024 { continue; }
+        if let Ok(data) = std::fs::read(&f.path) {
+            let d = describe(&data, f.index, 8000);
+            if d.len() >= 30 { v.push((f, d)); }
+        }
+    }
+    v
+}
+
+static INDEX: std::sync::OnceLock<Vec<(FontFace, Vec<Desc>)>> = std::sync::OnceLock::new();
+
+/// Read the fingerprints of all installed fonts (once; later calls return at once).
+pub fn warm() { INDEX.get_or_init(|| build_index(&font_dirs())); }
+
+fn score_against(sample: &[Desc], cand: &[Desc]) -> f32 {
+    let mut total = 0.0;
+    for s in sample {
+        let mut best = f32::MAX;
+        for c in cand {
+            let d = (s[0] - c[0]).abs() + (s[1] - c[1]).abs() + (s[2] - c[2]).abs() + (s[3] - c[3]).abs() + (s[4] - c[4]).abs();
+            if d < best { best = d; if d < 0.0005 { break; } }
+        }
+        total += 1.0 / (1.0 + 20.0 * best);
+    }
+    total / sample.len() as f32
+}
+
+fn rank(index: &[(FontFace, Vec<Desc>)], embedded: &[u8]) -> Vec<Match> {
+    let all = describe(embedded, 0, 8000);
+    if all.len() < 8 { return Vec::new(); }
+    let step = (all.len() as f32 / 150.0).max(1.0);
+    let sample: Vec<Desc> = (0..all.len().min(150)).map(|i| all[((i as f32) * step) as usize]).collect();
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8);
+    let chunk = (index.len() / threads).max(1);
+    let mut scores: Vec<(usize, f32)> = Vec::new();
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = index.chunks(chunk).enumerate().map(|(ci, part)| {
+            let sample = &sample;
+            sc.spawn(move || part.iter().enumerate().map(|(i, (_, d))| (ci * chunk + i, score_against(sample, d))).collect::<Vec<_>>())
+        }).collect();
+        for h in hs { if let Ok(v) = h.join() { scores.extend(v); } }
+    });
+    scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut out: Vec<Match> = Vec::new();
+    for (i, s) in scores {
+        let f = &index[i].0;
+        if out.iter().any(|m| m.family == f.family) { continue; }
+        out.push(Match { family: f.family.clone(), style: f.style.clone(), score: s });
+        if out.len() >= 5 { break; }
+    }
+    out
+}
+
+/// Best matches among the installed fonts for a font file taken from a PDF.
+pub fn match_embedded(embedded: &[u8]) -> Vec<Match> {
+    warm();
+    rank(INDEX.get().map(|v| v.as_slice()).unwrap_or(&[]), embedded)
+}
+
+/// Same, over the fonts of given folders (used by tests).
+pub fn match_in(dirs: &[PathBuf], embedded: &[u8]) -> Vec<Match> { rank(&build_index(dirs), embedded) }

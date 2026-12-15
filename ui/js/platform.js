@@ -174,3 +174,15 @@ export async function pickFontFile() {
   const path = Array.isArray(res) ? res[0] : res;
   try { return await T.core.invoke("font_file_faces", { path }); } catch (e) { console.warn(e); return []; }
 }
+
+/** Start reading the shape fingerprints of installed fonts in the background. */
+export async function warmFonts() {
+  if (!isTauri) return;
+  try { await T.core.invoke("warm_fonts"); } catch (e) { console.warn(e); }
+}
+
+/** Which installed fonts look most like this font file: [{family, style, score 0..1}] best first. */
+export async function matchFontByShape(bytes) {
+  if (!isTauri || !bytes || !bytes.length) return [];
+  try { return await T.core.invoke("match_font", bytes); } catch (e) { console.warn(e); return []; }
+}

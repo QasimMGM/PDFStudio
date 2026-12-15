@@ -117,6 +117,22 @@ fn font_file_faces(path: String) -> Vec<fonts::FontFace> {
     fonts::list_file(&path)
 }
 
+/// Start reading the fingerprints of installed fonts in the background.
+#[tauri::command]
+async fn warm_fonts() {
+    let _ = tauri::async_runtime::spawn_blocking(fonts::warm).await;
+}
+
+/// Which installed fonts look most like the font file taken from a PDF (raw bytes in the request body).
+#[tauri::command]
+async fn match_font(request: tauri::ipc::Request<'_>) -> Result<Vec<fonts::Match>, String> {
+    let data = match request.body() {
+        tauri::ipc::InvokeBody::Raw(d) => d.clone(),
+        _ => return Err("expected raw bytes".to_string()),
+    };
+    tauri::async_runtime::spawn_blocking(move || fonts::match_embedded(&data)).await.map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -139,7 +155,9 @@ fn main() {
             file_info,
             startup_files,
             list_fonts,
-            font_file_faces
+            font_file_faces,
+            warm_fonts,
+            match_font
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDFStudio");

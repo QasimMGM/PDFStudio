@@ -275,7 +275,7 @@ export class TextEdits {
     const canvas = o.p.div.querySelector("canvas");
     if (canvas && this.view.rotation === 0) col = sampleColors(canvas, ...s.fx);
     // the same font installed in Windows (or one the user chose for it before) is used for the role of this line's text
-    const m = FS.matchPdfFont(fobj?.name || "");
+    const m = await FS.matchFont(fobj?.name || "", fobj?.data);
     const hasAr = [...s.text].some((c) => isArabicCp(c.codePointAt(0)));
     const ar = m.ar || (m.sys && hasAr ? m.sys : d.ar), lat = m.lat || (m.sys && !hasAr ? m.sys : d.lat);
     return {

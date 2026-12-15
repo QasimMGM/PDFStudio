@@ -25,6 +25,7 @@ export function loadDocument(bytes, onPassword) {
     iccUrl: VENDOR + "iccs/",
     isEvalSupported: false,
     enableXfa: false,
+    fontExtraProperties: true,      // lets Edit mode read the PDF's own font file to find the same font in Windows
   });
   if (onPassword) task.onPassword = onPassword;
   return task;

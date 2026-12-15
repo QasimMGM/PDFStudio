@@ -40,7 +40,7 @@ export function setInstalledFaces(list) {
 export function initFonts() {
   if (!started) {
     for (const f of jget(USER_KEY, [])) userFaces.set(f.key, f);
-    started = platform.listSystemFonts().then(setInstalledFaces);
+    started = platform.listSystemFonts().then((l) => { setInstalledFaces(l); platform.warmFonts(); });
   }
   return started;
 }
@@ -85,13 +85,32 @@ export function matchInstalled(rawName) {
   return hit ? "fam:" + hit : null;
 }
 
-/** What to use for a PDF font name: {ar?, lat?, sys?} — the user's earlier choices win. */
-export function matchPdfFont(rawName) {
+const shapeCache = new Map();         // original font name -> Promise<family key | null>
+const MIN_SHAPE = 0.15;               // below this nothing really resembles the font: keep the built-in guess
+
+/**
+ * What to use for the font of a line: {ar?, lat?, sys?}.
+ *  1. a font the user chose earlier for this font name (ar / lat)
+ *  2. the installed font with the same name
+ *  3. otherwise the installed font whose letter shapes are closest to the font inside the PDF
+ */
+export async function matchFont(rawName, fontData) {
   const out = {};
   const mine = jget(MAP_KEY, {})[baseOf(rawName)];
   if (mine) { if (mine.ar && keyKnown(mine.ar)) out.ar = mine.ar; if (mine.lat && keyKnown(mine.lat)) out.lat = mine.lat; }
   const s = matchInstalled(rawName);
   if (s) out.sys = s;
+  else if (fontData && fontData.length && platform.isTauri) {
+    const ck = baseOf(rawName) || String(rawName);
+    if (!shapeCache.has(ck)) {
+      shapeCache.set(ck, platform.matchFontByShape(fontData).then((r) => {
+        const top = (r || []).find((m) => byFamily.has(m.family));
+        return top && top.score >= MIN_SHAPE ? "fam:" + top.family : null;
+      }));
+    }
+    const k = await shapeCache.get(ck);
+    if (k) out.sys = k;
+  }
   return out;
 }
 export function rememberFor(rawName, role, key) {

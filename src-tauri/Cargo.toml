@@ -1,6 +1,6 @@
 [package]
 name = "pdfstudio"
-version = "0.3.2"
+version = "0.3.4"
 description = "PDFStudio - PDF reader and editor"
 authors = ["QasimMGM"]
 edition = "2021"
@@ -13,6 +13,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ttf-parser = "0.25"
 
 [profile.release]
 opt-level = "s"
