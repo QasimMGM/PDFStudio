@@ -11,20 +11,29 @@ import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 const SKIP_PRODUCERS = /skia|chrom|pdfstudio|pdf-lib|cairo/i;
 const isAr = (u) => (u >= 0x600 && u <= 0x6ff) || (u >= 0x750 && u <= 0x77f) || (u >= 0xfb50 && u <= 0xfdff) || (u >= 0xfe70 && u <= 0xfeff);
 
-/** Reverse every multi-letter Arabic entry inside bfchar blocks. Returns the new CMap text or null. */
+/** Reverse one destination such as "06440627" (two or more Arabic letters). Returns the new hex or null. */
+function revDst(dst) {
+  if (dst.length < 8 || dst.length % 4) return null;
+  const units = dst.match(/.{4}/g).map((h) => parseInt(h, 16));
+  if (!units.every(isAr)) return null;
+  return units.reverse().map((u) => u.toString(16).padStart(4, "0").toUpperCase()).join("");
+}
+
+/**
+ * Reverse every multi-letter Arabic entry of a ToUnicode map. Covers the three ways such a map is written:
+ *   <src> <dst>                      (bfchar)
+ *   <lo> <hi> <dst>                  (bfrange)
+ *   <lo> <hi> [<dst> <dst> …]        (bfrange with a list — what Word writes)
+ * Returns the new text or null when nothing changed.
+ */
 export function reverseLigatureEntries(text) {
   let changed = false;
-  const out = text.replace(/beginbfchar([\s\S]*?)endbfchar/g, (whole, body) => {
-    const nb = body.replace(/<([0-9A-Fa-f]{4})>(\s*)<([0-9A-Fa-f]{8,})>/g, (m, src, sp, dst) => {
-      if (dst.length % 4) return m;
-      const units = dst.match(/.{4}/g).map((h) => parseInt(h, 16));
-      if (units.length < 2 || !units.every(isAr)) return m;
-      // marks-only entries (shadda + fatha…) are kept as authored by the same rule: reversed too
-      changed = true;
-      return `<${src}>${sp}<${units.reverse().map((u) => u.toString(16).padStart(4, "0").toUpperCase()).join("")}>`;
-    });
-    return "beginbfchar" + nb + "endbfchar";
-  });
+  const fix = (hex) => { const r = revDst(hex); if (r) { changed = true; return r; } return hex; };
+  let out = text.replace(/beginbfchar([\s\S]*?)endbfchar/g, (w, body) =>
+    "beginbfchar" + body.replace(/(<[0-9A-Fa-f]{4}>\s*)<([0-9A-Fa-f]{8,})>/g, (m, src, dst) => src + "<" + fix(dst) + ">") + "endbfchar");
+  out = out.replace(/beginbfrange([\s\S]*?)endbfrange/g, (w, body) =>
+    "beginbfrange" + body.replace(/\[([^\]]*)\]/g, (m, inner) => "[" + inner.replace(/<([0-9A-Fa-f]{8,})>/g, (mm, d) => "<" + fix(d) + ">") + "]")
+      .replace(/(<[0-9A-Fa-f]{4}>\s*<[0-9A-Fa-f]{4}>\s*)<([0-9A-Fa-f]{8,})>/g, (m, src, dst) => src + "<" + fix(dst) + ">") + "endbfrange");
   return changed ? out : null;
 }
 

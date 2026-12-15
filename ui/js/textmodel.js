@@ -121,17 +121,34 @@ export function buildModel(items) {
     line.glyphs.push(g);
   }
 
+  // Word draws some Arabic letters raised or lowered (joins done by vertical offsets): such a letter is a lone,
+  // narrow item whose baseline is far from the line. Put it back into the line it hangs from.
+  const narrow = (g) => [...g.it.str.trim()].length <= 2 && g.w < g.h * 0.6;
+  for (const L of lines.slice()) {
+    if (L.glyphs.length > 2 || !L.glyphs.every(narrow) || L.angle !== 0) continue;
+    let best = null, bd = Infinity;
+    for (const M of lines) {
+      if (M === L || M.angle !== 0 || M.glyphs.length < 3) continue;
+      const dy = Math.abs(M.y - L.y);
+      if (dy >= L.h * 0.95 || dy >= bd) continue;
+      const x0 = Math.min(...M.glyphs.map((g) => g.x)) - 2, x1 = Math.max(...M.glyphs.map((g) => g.x + g.w)) + 2;
+      if (L.glyphs.every((g) => g.x >= x0 && g.x <= x1)) { best = M; bd = dy; }
+    }
+    if (best) { best.glyphs.push(...L.glyphs); lines.splice(lines.indexOf(L), 1); }
+  }
+
   let text = "";
   const src = [];
   const outLines = [];
   for (const L of lines) {
-    if (L.angle === 0) L.glyphs.sort((p, q) => p.x - q.x);
+    // left to right by right edge (a zero-width letter sits at the edge of the word it joins; the wider item is further left)
+    if (L.angle === 0) L.glyphs.sort((p, q) => (p.x + p.w) - (q.x + q.w) || q.w - p.w || p.idx - q.idx);
     else L.glyphs.sort((p, q) => p.idx - q.idx);
     // visual char sequence for the line
     const vis = [];
     const bases = [];   // [entry, x0, x1] of real letters, for attaching marks
     const marks = [];
-    let prevEnd = null;
+    let prevEnd = null, prevFloater = false;
     for (const g of L.glyphs) {
       const s = g.it.str;
       // zero-width "spaces" that pdf.js adds after repositioned diacritics are not real spaces
@@ -141,7 +158,8 @@ export function buildModel(items) {
       // diacritics (shadda, tanween, damma…) drawn as their own glyph: attach to their letter later
       // (pdf.js sometimes glues a space to the mark: " ً")
       if (L.angle === 0 && /^\s*\p{M}+\s*$/u.test(s)) { g.markStr = s; marks.push(g); continue; }
-      if (L.angle === 0 && prevEnd !== null) {
+      const floater = narrow(g);
+      if (L.angle === 0 && prevEnd !== null && !floater && !prevFloater) {
         const gap = g.x - prevEnd;
         const last = vis[vis.length - 1];
         if (gap > g.h * 0.22 && last && last.c !== " " && s[0] !== " ") vis.push({ c: " ", src: null });
@@ -153,6 +171,7 @@ export function buildModel(items) {
       if (chars.length === 1 && chars[0].c !== " ") bases.push([chars[0], g.x, g.x + g.w, g.idx]);
       // pdf.js adds blank "space" items that can stretch over a whole gap: they must not hide real gaps
       if (s.trim()) prevEnd = prevEnd === null ? g.x + g.w : Math.max(prevEnd, g.x + g.w);
+      prevFloater = floater;
     }
     for (const m of marks) {
       const cx = m.x + Math.max(m.w, 0.01) / 2;

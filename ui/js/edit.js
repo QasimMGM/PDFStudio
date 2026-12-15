@@ -186,7 +186,7 @@ export class TextEdits {
         const c1 = vp.convertToViewportPoint(x0, base - size * 0.25), c2 = vp.convertToViewportPoint(x1, base + size * 0.85);
         o.segs.push({
           key, num, x0, x1, base, size, text, fontName: lead.fontName,
-          items: g.map((it) => ({ x: it.transform[4], w: it.width })),
+          items: g.map((it) => ({ x: it.transform[4], w: it.width, y: it.transform[5] })),
           D: { x0: Math.min(c1[0], c2[0]), y0: Math.min(c1[1], c2[1]), x1: Math.max(c1[0], c2[0]), y1: Math.max(c1[1], c2[1]) },
           fx: [Math.min(c1[0], c2[0]) / vp.width, Math.min(c1[1], c2[1]) / vp.height, Math.max(c1[0], c2[0]) / vp.width, Math.max(c1[1], c2[1]) / vp.height],
           styles: p.tc?.styles?.[lead.fontName] || {},
@@ -284,8 +284,23 @@ export class TextEdits {
       x0: s.x0, x1: s.x1, baseline: s.base, size: Math.round(s.size * 100) / 100,
       color: col.color, bg: col.bg, bold: d.bold, italic: d.italic, ar, lat,
       detected: d.name || (fobj ? "?" : ""), detectedSize: Math.round(s.size * 10) / 10,
-      regions: [{ x0: s.x0 - Math.max(5, s.size * 0.5), x1: s.x1 + Math.max(5, s.size * 0.5), y0: s.base - s.size * 0.35, y1: s.base + s.size * 0.35, items: s.items }],
+      regions: this.#regionsOf(s),
     };
+  }
+
+  /** Where the old text must be cut out: one band per baseline (raised/lowered letters have their own). */
+  #regionsOf(s) {
+    const m = Math.max(5, s.size * 0.5);
+    const bands = [];
+    for (const it of s.items) {
+      let b = bands.find((q) => Math.abs(q.y - it.y) < 1.5);
+      if (!b) { b = { y: it.y, items: [] }; bands.push(b); }
+      b.items.push(it);
+    }
+    return bands.map((b) => {
+      const lead = Math.abs(b.y - s.base) < 1.5, h = s.size * (lead ? 0.35 : 0.25);
+      return { x0: Math.min(...b.items.map((i) => i.x)) - m, x1: Math.max(...b.items.map((i) => i.x + i.w)) + m, y0: b.y - h, y1: b.y + h, items: b.items };
+    });
   }
 
   #onDown(e, num) {
