@@ -102,7 +102,7 @@ export class TextEdits {
 
   // ------------------------------------------------------------ pages
   setActive(on) {
-    if (!on) this.#commitEditor();
+    if (!on) { this.#commitEditor(); this.setAdding(false); }
     this.active = on;
     if (on) FS.initFonts();
     this.layers.forEach((o) => o.layer.classList.toggle("on", on));
@@ -125,6 +125,7 @@ export class TextEdits {
       this.ro.observe(p.div);
     } else if (!p.div.contains(o.layer)) p.div.append(o.layer);
     o.layer.classList.toggle("on", this.active);
+    o.layer.classList.toggle("adding", this.#adding);
     this.layout(p.num);
     if (this.active) this.#ensureSegments(p.num);
     else this.renderPage(p.num);
@@ -154,6 +155,7 @@ export class TextEdits {
         return;
       }
       const vp = page.getViewport({ scale: 1 });
+      o.vp = vp;
       const items = p.items;
       const segs = [];
       for (const L of model.lines) {
@@ -202,7 +204,7 @@ export class TextEdits {
     const k = this.#k;
     const keep = this.editor && this.editor.seg.num === num ? this.editor.el : null;
     [...o.box.children].forEach((c) => { if (c !== keep && !(keep && c.contains(keep))) c.remove(); });
-    for (const s of o.segs || []) {
+    for (const s of [...(o.segs || []), ...this.#newSegs(num)]) {
       const e = this.edits.get(s.key);
       if (this.editor && this.editor.seg.key === s.key) continue;
       const el = document.createElement("div");
@@ -213,7 +215,88 @@ export class TextEdits {
       el.style.width = (s.D.x1 - s.D.x0 + 2 * pad) * k + "px"; el.style.height = (s.D.y1 - s.D.y0 + 2 * pad) * k + "px";
       if (e) { el.style.background = e.bg; this.#paintText(el, s, e); }
       o.box.append(el);
+      if (e && e.isNew) this.#fitNew(el, s, e, o);
     }
+  }
+
+  // ------------------------------------------------------------ new text (the "add text" tool)
+  /** Box of a new text on screen, from its anchor (the click) and measured width w (page points). */
+  #dOf(rec, o, w) {
+    const x0 = rec.dir === "rtl" ? rec.x1 - w : rec.x0, x1 = x0 + w;
+    const vp = o.vp;
+    const c1 = vp.convertToViewportPoint(x0, rec.baseline - rec.size * 0.25), c2 = vp.convertToViewportPoint(x1, rec.baseline + rec.size * 0.85);
+    return { x0: Math.min(c1[0], c2[0]), y0: Math.min(c1[1], c2[1]), x1: Math.max(c1[0], c2[0]), y1: Math.max(c1[1], c2[1]) };
+  }
+  #newSegs(num) {
+    const o = this.layers.get(num); if (!o || !o.vp) return [];
+    const out = [];
+    for (const rec of this.edits.values()) {
+      if (!rec.isNew || rec.page !== num) continue;
+      out.push({ key: rec.key, num, x0: rec.x0, x1: rec.x1, base: rec.baseline, size: rec.size, text: rec.text, isNew: true, styles: {}, items: [], D: this.#dOf(rec, o, rec.w || rec.size * 4) });
+    }
+    return out;
+  }
+  /** After the text is drawn: make the hover box exactly as wide as the text. */
+  #fitNew(el, s, e, o) {
+    const t = el.querySelector(".etxt"); if (!t) return;
+    const w = Math.max(t.scrollWidth / this.#k, e.size * 0.6);
+    if (Math.abs(w - (e.w || 0)) > 0.3) e.w = w;
+    s.D = this.#dOf(e, o, e.w);
+    const k = this.#k, pad = 1.5;
+    el.style.left = (s.D.x0 - pad) * k + "px"; el.style.width = (s.D.x1 - s.D.x0 + 2 * pad) * k + "px";
+  }
+
+  get adding() { return this.#adding; }
+  #adding = false;
+  setAdding(on) {
+    if (on && !this.active) return;
+    if (on === this.#adding) return;
+    this.#commitEditor();
+    this.#adding = on;
+    this.layers.forEach((o) => o.layer.classList.toggle("adding", on));
+    if (on) { this.cur = null; this.layers.forEach((o, n) => this.renderPage(n)); }
+    if (this.#onKey) { document.removeEventListener("keydown", this.#onKey, true); this.#onKey = null; }
+    if (on) {
+      this.#onKey = (ev) => { if (ev.key === "Escape" && !this.editor) { ev.preventDefault(); this.setAdding(false); this.host.onSelect(); } };
+      document.addEventListener("keydown", this.#onKey, true);
+    }
+    this.host.onSelect();
+  }
+  #onKey = null;
+  toggleAdding() { this.setAdding(!this.#adding); }
+
+  /** The line of text nearest to a point (page points on screen): its font, size and colour are copied. */
+  #nearest(num, dx, dy) {
+    const o = this.layers.get(num); let best = null, bd = Infinity;
+    for (const s of o.segs || []) {
+      const cx = Math.max(s.D.x0, Math.min(dx, s.D.x1)), cy = Math.max(s.D.y0, Math.min(dy, s.D.y1));
+      const d = Math.hypot(cx - dx, (cy - dy) * 1.5);
+      if (d < bd) { bd = d; best = s; }
+    }
+    return best;
+  }
+
+  async #addAt(num, ev) {
+    const o = this.layers.get(num);
+    if (!o || !o.vp) return;
+    if (this.view.rotation % 360 !== 0) { this.host.toast("editRotated"); return; }
+    const r = o.box.getBoundingClientRect(), k = this.#k;
+    const dx = (ev.clientX - r.left) / k, dy = (ev.clientY - r.top) / k;
+    if (dx < 0 || dy < 0 || dx > o.vp.width || dy > o.vp.height) return;
+    this.#commitEditor();
+    const near = this.#nearest(num, dx, dy);
+    let base;
+    if (near) base = await this.#newRecord(near);
+    else base = { size: 12, color: "#000000", bold: false, italic: false, ar: "naskh", lat: "sans", detected: "", detectedSize: 12, dir: document.documentElement.dir === "rtl" ? "rtl" : "ltr" };
+    const [px, py] = o.vp.convertToPdfPoint(dx, dy);
+    const dir = near ? paraDir(near.text) : base.dir;
+    const rec = {
+      ...base, key: `new:${num}:${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, page: num, isNew: true,
+      orig: "", text: "", dir, dirLocked: true, align: null, x0: px, x1: px, baseline: py - base.size * 0.3,
+      bg: "transparent", regions: [], w: base.size * 4,
+    };
+    const seg = { key: rec.key, num, x0: rec.x0, x1: rec.x1, base: rec.baseline, size: rec.size, text: "", isNew: true, styles: {}, items: [], D: this.#dOf(rec, o, rec.w) };
+    this.#beginEdit(seg, rec);
   }
 
   /** On-screen fonts for a record: Arabic and Latin, in the order the text direction needs. */
@@ -305,18 +388,20 @@ export class TextEdits {
 
   #onDown(e, num) {
     if (!this.active) return;
+    if (e.button === 2) { if (this.#adding) { e.preventDefault(); this.setAdding(false); } return; }
+    if (this.editor && this.editor.el.contains(e.target)) return;   // clicking inside the open editor
+    if (this.#adding) { e.preventDefault(); e.stopPropagation(); this.#addAt(num, e); return; }
     const el = e.target.closest(".eseg");
     if (!el) return;
-    if (this.editor && this.editor.el.contains(e.target)) return;   // clicking inside the open editor
-    const s = (this.layers.get(num).segs || []).find((x) => x.key === el.dataset.key);
+    const s = [...(this.layers.get(num).segs || []), ...this.#newSegs(num)].find((x) => x.key === el.dataset.key);
     if (!s) return;
     e.preventDefault(); e.stopPropagation();
     this.#beginEdit(s);
   }
 
-  async #beginEdit(s) {
+  async #beginEdit(s, preset) {
     this.#commitEditor();
-    let rec = this.edits.get(s.key);
+    let rec = preset || this.edits.get(s.key);
     const existed = !!rec;
     if (!rec) rec = await this.#newRecord(s);
     this.cur = rec;
@@ -370,6 +455,7 @@ export class TextEdits {
     this.editor = null;
     const text = ed.ed.innerText.replace(/[\r\n]+/g, " ");
     const rec = ed.rec;
+    const widthPt = ed.ed.scrollWidth / this.#k;      // measured while the editor is still on the page
     ed.el.remove();
     const changed = text !== ed.before;
     if (changed || ed.existed) {
@@ -377,7 +463,8 @@ export class TextEdits {
         this.#push();
         rec.text = text;
         if (!ed.existed || true) rec.dir = rec.dirLocked ? rec.dir : paraDir(text || rec.orig);
-        if (text === rec.orig && !this.#propsChanged(rec)) this.edits.delete(rec.key); else this.edits.set(rec.key, rec);
+        if (rec.isNew) { if (text.trim()) { rec.w = Math.max(widthPt, rec.size * 0.6); this.edits.set(rec.key, rec); } else { this.edits.delete(rec.key); if (this.cur === rec) this.cur = null; } }
+        else if (text === rec.orig && !this.#propsChanged(rec)) this.edits.delete(rec.key); else this.edits.set(rec.key, rec);
         this.dirty = true; this.host.onChange();
       }
     }

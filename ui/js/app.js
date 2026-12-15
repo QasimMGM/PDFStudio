@@ -31,6 +31,7 @@ const DEFAULT_SHORTCUTS = {
   toolSelect: "KeyV", toolHighlight: "KeyH", toolUnderline: "KeyU", toolStrike: "KeyS", toolNote: "KeyN", toolText: "KeyT", toolPen: "KeyP",
   toolRect: "KeyR", toolEllipse: "KeyE", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG", toolImage: "KeyI",
   undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
+  toolAddText: "KeyT",
   modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4",
 };
 // extra keys that do the same job (not shown in the settings list)
@@ -649,15 +650,17 @@ const COMMANDS = {
   switchLanguage: () => { settings.lang = settings.lang === "ar" ? "en" : "ar"; saveSettings(); applyLanguage(); },
   settings: () => openSettings(),
   about: () => openAbout(),
+  toolAddText: () => { if (active && mode === "edit") { active.edits.toggleAdding(); } },
   ...Object.fromEntries(Object.entries(AUI.TOOL_CMD).map(([tool, id]) => [id, () => toolCmd(tool)])),
   undo: () => (mode === "edit" ? active?.edits.undo() : active?.ann.undo()), redo: () => (mode === "edit" ? active?.edits.redo() : active?.ann.redo()),
   save: () => saveTab(active, {}), saveAs: () => saveTab(active, { as: true }), saveFlat: () => saveTab(active, { flat: true }),
   deleteSel: () => active?.ann.removeSelected(), duplicateSel: () => active?.ann.selected && active.ann.duplicate(active.ann.sel),
   modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"),
 };
+const EDIT_ONLY = new Set(["toolAddText"]);
 const ANNOT_ONLY = new Set([...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
-const NATIVE_IN_FIELD = new Set([...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
-const NEEDS_DOC = new Set(["save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
+const NATIVE_IN_FIELD = new Set(["toolAddText", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
+const NEEDS_DOC = new Set(["toolAddText", "save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
 const CMD_ICON = { open: "folder", find: "search", settings: "settings", rotateView: "rotate", toggleTheme: "sun", switchLanguage: "globe", about: "info", focusMode: "focus", zoomIn: "plus", zoomOut: "minus", toggleSidebar: "sidebar" };
 
 function toolCmd(tool) {
@@ -753,6 +756,7 @@ document.addEventListener("keydown", (e) => {
   for (const id of Object.keys(DEFAULT_SHORTCUTS)) {
     if (shortcutOf(id) !== combo && !(ALIASES[id] || []).includes(combo)) continue;
     if (inField && (NATIVE_IN_FIELD.has(id) || !/^(Ctrl|Alt)\+|^F\d+$/.test(combo))) return;
+    if (EDIT_ONLY.has(id) && (mode !== "edit" || !active)) continue;
     if (ANNOT_ONLY.has(id) && (mode !== "annotate" || !active) && !(mode === "edit" && active && (id === "undo" || id === "redo"))) continue;
     if (NEEDS_DOC.has(id) && !active) return;
     e.preventDefault();

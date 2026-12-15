@@ -14,6 +14,12 @@ export function init(ctx) {
   $("propsBody").addEventListener("input", onProp);
   $("propsBody").addEventListener("change", onProp);
   $("propsBody").addEventListener("click", onClick);
+  const pb = $("propsBody");
+  pb.addEventListener("focusin", (e) => { const b = e.target.closest(".fcombo"); if (b && e.target.matches(".fc-in")) fcOpen(b, true); });
+  pb.addEventListener("focusout", (e) => { const b = e.target.closest(".fcombo"); if (b && !(e.relatedTarget && b.contains(e.relatedTarget))) setTimeout(() => { if (b.isConnected) fcClose(b); }, 0); });
+  pb.addEventListener("input", (e) => { const b = e.target.closest(".fcombo"); if (b && e.target.matches(".fc-in")) { b.querySelector(".fc-list").hidden = false; fcFilter(b); e.stopPropagation(); } }, true);
+  pb.addEventListener("keydown", onFcKey);
+  pb.addEventListener("pointerdown", (e) => { const i = e.target.closest(".fc-item"); if (i) { e.preventDefault(); fcPick(i.closest(".fcombo"), i.dataset.v); } });
   // keep the text editor focused while a button in the panel is pressed
   $("propsBody").addEventListener("pointerdown", (e) => { if (C.mode() === "edit" && e.target.closest("button")) e.preventDefault(); });
 }
@@ -30,7 +36,9 @@ export function renderToolstrip(el) {
   const tip = (id) => t(id) + (C.shortcutLabel(id) ? `  (${C.shortcutLabel(id)})` : "");
   el.innerHTML = `<div class="tools">
       <button class="tool" data-act="undo" title="${esc(tip("undo"))}">${icon("undo")}</button>
-      <button class="tool" data-act="redo" title="${esc(tip("redo"))}">${icon("redo")}</button></div>
+      <button class="tool" data-act="redo" title="${esc(tip("redo"))}">${icon("redo")}</button>
+      <span class="sep"></span>
+      <button class="tool" data-act="toolAddText" title="${esc(tip("toolAddText"))}">${icon("textbox")}</button></div>
      <span class="notice edit-hint">${icon("edit")}<span>${esc(t("editHint"))}</span></span>
      <span class="grow"></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>
      <button class="secondary" data-act="save">${icon("save")}<span>${esc(t("save"))}</span></button>
@@ -46,24 +54,69 @@ export function refreshToolstrip() {
   const u = el.querySelector('[data-act="undo"]'), r = el.querySelector('[data-act="redo"]');
   if (u) u.disabled = !tab.edits.canUndo();
   if (r) r.disabled = !tab.edits.canRedo();
+  const ad = el.querySelector('[data-act="toolAddText"]'); if (ad) ad.classList.toggle("active", tab.edits.adding);
+  const hint = el.querySelector(".edit-hint span"); if (hint) hint.textContent = t(tab.edits.adding ? "editAddHint" : "editHint");
   const d = $("dirtyMark"); if (d) d.hidden = !(tab.edits.dirty || tab.ann.dirty);
 }
 
 const sel = (f, opts, v) => `<select data-f="${f}">${Object.entries(opts).map(([k, n]) => `<option value="${k}"${k === v ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>`;
 
-/** Font menu: built-in fonts, fonts the user picked, installed Windows fonts, and "choose a file". */
+/** Font box with search: type to narrow the list of fonts as you type. */
 function fontSel(role, names, cur) {
-  const op = (v, n) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(n)}</option>`;
+  const item = (v, n, g) => `<div class="fc-item${v === cur ? " cur" : ""}" data-v="${esc(v)}" data-s="${esc(n.toLowerCase())}">${esc(n)}</div>`;
+  const group = (label, items) => items.length ? `<div class="fc-grp" data-g="1">${esc(label)}</div>${items.join("")}` : "";
   const mine = FS.myFontFiles(), fams = FS.installedFamilies();
-  let h = `<optgroup label="${esc(t("editFontsBundled"))}">${Object.entries(names).map(([k, n]) => op(k, n)).join("")}</optgroup>`;
-  if (mine.length) h += `<optgroup label="${esc(t("editFontsMine"))}">${mine.map((f) => op(f.key, f.family + (f.style && !/^regular$/i.test(f.style) ? " " + f.style : ""))).join("")}</optgroup>`;
-  if (FS.isExt(cur) && !mine.some((f) => f.key === cur) && !fams.includes(cur.slice(4))) h = op(cur, FS.labelOf(cur)) + h;
-  if (fams.length) h += `<optgroup label="${esc(t("editFontsInstalled"))}">${fams.map((f) => op("fam:" + f, f)).join("")}</optgroup>`;
-  h += `<option value="__file">${esc(t("editFontFile"))}</option>`;
-  return `<select data-f="${role}" data-font="1">${h}</select>`;
+  const mineN = mine.map((f) => [f.key, f.family + (f.style && !/^regular$/i.test(f.style) ? " " + f.style : "")]);
+  let label = names[cur] || (FS.isExt(cur) ? (mineN.find((x) => x[0] === cur)?.[1] || FS.labelOf(cur)) : cur);
+  let html = group(t("editFontsBundled"), Object.entries(names).map(([k, n]) => item(k, n)));
+  html += group(t("editFontsMine"), mineN.map(([k, n]) => item(k, n)));
+  if (FS.isExt(cur) && cur.startsWith("fam:") && !fams.includes(cur.slice(4))) html = group(t("editFontsMine"), [item(cur, label)]) + html;
+  html += group(t("editFontsInstalled"), fams.map((f) => item("fam:" + f, f)));
+  html += `<div class="fc-item fc-file" data-v="__file" data-keep="1">${esc(t("editFontFile"))}</div>`;
+  return `<div class="fcombo" data-role="${role}" data-cur="${esc(cur)}" data-label="${esc(label)}">
+    <input class="fc-in" type="text" dir="ltr" spellcheck="false" autocomplete="off" value="${esc(label)}" placeholder="${esc(t("editFontSearch"))}">
+    <div class="fc-list" hidden>${html}</div></div>`;
 }
 
-export function renderProps() {
+function fcFilter(box) {
+  const q = box.querySelector(".fc-in").value.trim().toLowerCase();
+  const items = [...box.querySelectorAll(".fc-item")];
+  items.forEach((i) => { i.hidden = !(i.dataset.keep || !q || i.dataset.s.includes(q)); i.classList.remove("hl"); });
+  box.querySelectorAll(".fc-grp").forEach((g) => { let n = g.nextElementSibling, any = false; while (n && !n.classList.contains("fc-grp")) { if (!n.hidden && !n.dataset.keep) any = true; n = n.nextElementSibling; } g.hidden = !any; });
+  const first = items.find((i) => !i.hidden && !i.dataset.keep); if (first && q) first.classList.add("hl");
+}
+function fcOpen(box, all) {
+  const list = box.querySelector(".fc-list"); list.hidden = false;
+  if (all) { box.querySelector(".fc-in").select(); box.querySelector(".fc-in").value = box.dataset.label; box.querySelectorAll(".fc-item,.fc-grp").forEach((i) => (i.hidden = false)); box.querySelectorAll(".fc-item").forEach((i) => i.classList.remove("hl")); }
+  const cur = list.querySelector(".fc-item.cur"); if (cur) cur.scrollIntoView({ block: "center" });
+}
+function fcClose(box) { box.querySelector(".fc-list").hidden = true; box.querySelector(".fc-in").value = box.dataset.label; }
+function fcPick(box, v) {
+  const tab = C.active(); if (!tab || C.mode() !== "edit") return;
+  box.querySelector(".fc-list").hidden = true;
+  onFontChoice({ dataset: { f: box.dataset.role }, value: v }, tab);
+}
+function onFcKey(ev) {
+  const box = ev.target.closest(".fcombo"); if (!box || !ev.target.matches(".fc-in")) return;
+  const vis = [...box.querySelectorAll(".fc-item")].filter((i) => !i.hidden);
+  const cur = vis.findIndex((i) => i.classList.contains("hl"));
+  if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+    ev.preventDefault();
+    if (box.querySelector(".fc-list").hidden) fcOpen(box, false);
+    const n = vis.length ? (cur + (ev.key === "ArrowDown" ? 1 : -1) + vis.length) % vis.length : -1;
+    vis.forEach((i) => i.classList.remove("hl")); if (n >= 0) { vis[n].classList.add("hl"); vis[n].scrollIntoView({ block: "nearest" }); }
+  } else if (ev.key === "Enter") {
+    ev.preventDefault();
+    const pick = vis[cur] || vis.find((i) => !i.dataset.keep);
+    if (pick) fcPick(box, pick.dataset.v);
+  } else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); fcClose(box); ev.target.blur(); }
+  ev.stopPropagation();
+}
+
+export function renderProps(force) {
+  // do not rebuild the panel under the user's hands while they type in the font search box
+  const ae = document.activeElement;
+  if (!force && ae && ae.classList && ae.classList.contains("fc-in")) return;
   const body = $("propsBody"); const tab = C.active();
   if (!tab) { body.innerHTML = `<div class="empty-note">${esc(t("noDoc"))}</div>`; return; }
   const e = tab.edits.cur;
@@ -106,13 +159,14 @@ async function onFontChoice(el, tab) {
   let v = el.value;
   if (v === "__file") {
     const key = await FS.chooseFontFile();
-    if (!key) { renderProps(); return; }
+    if (!key) { renderProps(true); return; }
     v = key;
   }
   const rec = tab.edits.cur;
   tab.edits.setProp({ [f]: v });
   if (rec && rec.detected) FS.rememberFor(rec.detected, f, v);   // next time the same original font gets this font
-  renderProps();
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  renderProps(true);
 }
 
 function onProp(ev) {

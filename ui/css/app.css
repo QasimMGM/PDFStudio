@@ -411,6 +411,8 @@ body.focus #tabbar, body.focus #modebar, body.focus #toolstrip, body.focus #side
 .edit-layer { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
 .edit-box { position: absolute; left: 50%; top: 50%; transform-origin: center; pointer-events: none; }
 .edit-layer.on .eseg { pointer-events: auto; cursor: text; }
+.edit-layer.on.adding .edit-box { pointer-events: auto; cursor: crosshair; }
+.edit-layer.on.adding .eseg { cursor: crosshair; }
 .eseg { position: absolute; box-sizing: border-box; border-radius: 2px; overflow: visible; }
 .edit-layer.on .eseg:hover { outline: 1.5px dashed var(--accent); outline-offset: 0; background-color: color-mix(in srgb, var(--accent) 10%, transparent); }
 .edit-layer.on .eseg.edited:hover { background-color: inherit; }

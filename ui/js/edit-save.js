@@ -203,7 +203,8 @@ export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12
     let ops = "";
     for (const e of list) {
       const got = (e.regions || []).some((_, i) => removedAll.get(e.id + ":" + i));
-      const covered = !got;
+      const hasOld = !!(e.regions && e.regions.length);       // a new text has nothing to remove
+      const covered = hasOld && !got;
       report.push({ id: e.id, removed: got, covered });
       if (covered && e.regions && e.regions.length) {
         // could not cut the old text out: paint over it with the background colour
