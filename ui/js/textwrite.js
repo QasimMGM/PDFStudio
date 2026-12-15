@@ -40,7 +40,7 @@ export function describeFont(rawName = "", flags = {}) {
   if (flags.serif === true && lat === "sans" && !/sans|arial|helvet/.test(low)) lat = "serif";
   let ar = "sans";
   if (/amiri|times|traditional|scheherazade|lateef|serif|simplified|book|roman/.test(low) && !/sans/.test(low)) ar = "amiri";
-  else if (/naskh|arabic typesetting|geeza|tahoma/.test(low)) ar = "naskh";
+  else if (/naskh|arabic typesetting|geeza|tahoma|lotus|lateef|ruqaa/.test(low)) ar = "naskh";
   else if (/cairo|tajawal|sans|arial|segoe|calibri|helvetica|plex|dubai|almarai|kufi/.test(low)) ar = "sans";
   else if (lat === "serif") ar = "amiri";
   return { name: n, bold, italic, lat, ar };

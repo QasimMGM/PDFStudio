@@ -12,6 +12,7 @@ import { Annots } from "./annot.js";
 import * as AUI from "./annot-ui.js";
 import "./strings-edit.js";
 import { TextEdits } from "./edit.js";
+import { repairForReading } from "./repair.js";
 import * as EUI from "./edit-ui.js";
 import { hasOurMarker, isEncrypted, extractOurs, buildPdf } from "./annot-save.js";
 
@@ -40,7 +41,7 @@ const ALIASES = {
 };
 const SKEY = "pdfstudio.settings";
 const settings = Object.assign({
-  lang: "ar", theme: "light", zoom: "fit-width", view: "continuous", spreadRtl: true,
+  lang: "ar", theme: "light", zoom: "fit-width", view: "continuous", spreadRtl: true, fixLigatures: true,
   shortcuts: {}, sidePanel: "thumbs", sideCollapsed: false, propsCollapsed: false, recent: [],
 }, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch { return {}; } })());
 function saveSettings() { try { localStorage.setItem(SKEY, JSON.stringify(settings)); } catch { /* ignore */ } }
@@ -151,7 +152,10 @@ async function openOne(ref) {
   }
   const baseBytes = ours ? ours.base : bytes;
 
-  const task = loadDocument(baseBytes.slice(), async (update, reason) => {
+  // Arabic ligature letters can come out reversed ("في" → "يف"): read a repaired copy, keep the original for saving
+  let viewBytes = baseBytes;
+  if (settings.fixLigatures !== false) { try { viewBytes = (await repairForReading(baseBytes)) || baseBytes; } catch (e) { console.warn(e); } }
+  const task = loadDocument(viewBytes.slice(), async (update, reason) => {
     const pw = await askPassword(ref.name, reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD);
     if (pw === null) task.destroy(); else update(pw);
   });
@@ -843,7 +847,10 @@ function openSettings(tabName = "general") {
     <div class="form-row"><label for="setView">${esc(t("defaultView"))}</label>
       <select id="setView">${opt("continuous", settings.view, t("viewContinuous"))}${opt("single", settings.view, t("viewSingle"))}${opt("spread", settings.view, t("viewSpread"))}</select></div>
     <div class="form-row"><label for="setSpread">${esc(t("spreadOrder"))}</label>
-      <select id="setSpread">${opt("rtl", settings.spreadRtl ? "rtl" : "ltr", t("spreadRtl"))}${opt("ltr", settings.spreadRtl ? "rtl" : "ltr", t("spreadLtr"))}</select></div>`;
+      <select id="setSpread">${opt("rtl", settings.spreadRtl ? "rtl" : "ltr", t("spreadRtl"))}${opt("ltr", settings.spreadRtl ? "rtl" : "ltr", t("spreadLtr"))}</select></div>
+    <div class="form-row"><label for="setLig">${esc(t("fixLigatures"))}</label>
+      <select id="setLig">${opt("1", settings.fixLigatures !== false ? "1" : "0", t("on"))}${opt("0", settings.fixLigatures !== false ? "1" : "0", t("off"))}</select></div>
+    <p style="margin:0;color:var(--muted);font-size:12px">${esc(t("fixLigaturesHint"))}</p>`;
   const shortcuts = `
     <p style="margin:0 0 10px;color:var(--muted);font-size:13px;line-height:1.6">${esc(t("shortcutHint"))}</p>
     <div id="scList">${Object.keys(DEFAULT_SHORTCUTS).map((id) => `
@@ -868,6 +875,7 @@ function openSettings(tabName = "general") {
     $("setTheme").addEventListener("change", (e) => { settings.theme = e.target.value; saveSettings(); applyTheme(); });
     $("setZoom").addEventListener("change", (e) => { const v = e.target.value; settings.zoom = v.startsWith("fit") ? v : +v; saveSettings(); });
     $("setView").addEventListener("change", (e) => { settings.view = e.target.value; saveSettings(); });
+    $("setLig").addEventListener("change", (e) => { settings.fixLigatures = e.target.value === "1"; saveSettings(); });
     $("setSpread").addEventListener("change", (e) => {
       settings.spreadRtl = e.target.value === "rtl"; saveSettings();
       tabs.forEach((x) => x.view.setSpreadRtl(settings.spreadRtl));

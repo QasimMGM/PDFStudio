@@ -269,7 +269,7 @@ export class TextEdits {
       x0: s.x0, x1: s.x1, baseline: s.base, size: Math.round(s.size * 100) / 100,
       color: col.color, bg: col.bg, bold: d.bold, italic: d.italic, ar: d.ar, lat: d.lat,
       detected: d.name || (fobj ? "?" : ""), detectedSize: Math.round(s.size * 10) / 10,
-      regions: [{ x0: s.x0 - 2, x1: s.x1 + 2, y0: s.base - s.size * 0.35, y1: s.base + s.size * 0.35, items: s.items }],
+      regions: [{ x0: s.x0 - Math.max(5, s.size * 0.5), x1: s.x1 + Math.max(5, s.size * 0.5), y0: s.base - s.size * 0.35, y1: s.base + s.size * 0.35, items: s.items }],
     };
   }
 
