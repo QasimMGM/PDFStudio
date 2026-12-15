@@ -319,7 +319,7 @@ body.focus #tabbar, body.focus #modebar, body.focus #toolstrip, body.focus #side
 .pf input[type=range] { width: 100px; accent-color: var(--accent); }
 .pf output { width: 28px; text-align: end; color: var(--muted); font-size: 12px; }
 .pf select, .pf input.narrow { height: 28px; border: 1px solid var(--border-2, var(--border)); border-radius: 6px; background: var(--panel); color: var(--text); max-width: 130px; }
-.pf input.narrow { width: 52px; padding: 0 4px; }
+.pf input.narrow { width: 84px; padding: 0 4px 0 8px; text-align: center; direction: ltr; font-family: "Arimo", "Segoe UI", system-ui, sans-serif; font-variant-numeric: lining-nums; }
 .tg { width: 26px; height: 26px; border: 1px solid var(--border-2, var(--border)); border-radius: 6px; background: var(--panel); color: var(--text); padding: 0; }
 .tg.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 #propsBody textarea, #propsBody input#pReply, #propsBody input#pRange { width: 100%; box-sizing: border-box; border: 1px solid var(--border-2, var(--border)); border-radius: 6px; background: var(--panel); color: var(--text); padding: 6px 8px; font: inherit; }
@@ -420,3 +420,15 @@ body.focus #tabbar, body.focus #modebar, body.focus #toolstrip, body.focus #side
 .etxt-edit { pointer-events: auto; outline: none; min-width: 4px; caret-color: var(--accent); user-select: text; -webkit-user-select: text; cursor: text; }
 .edit-hint { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12.5px; margin-inline-start: 10px; }
 .pf select { max-width: 100%; }
+
+/* searchable font box (Edit mode) */
+.fcombo { position: relative; width: 150px; }
+.fcombo .fc-in { width: 100%; box-sizing: border-box; height: 28px; padding: 0 8px; border: 1px solid var(--border-2, var(--border)); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; }
+.fcombo .fc-in:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.fcombo .fc-list { position: absolute; z-index: 30; top: 30px; inset-inline-start: 0; width: 220px; max-height: 260px; overflow: auto; background: var(--panel); border: 1px solid var(--border-2, var(--border)); border-radius: 8px; box-shadow: var(--pop-shadow); padding: 4px; }
+.fcombo .fc-list[hidden], .fcombo [hidden] { display: none; }
+.fc-grp { padding: 6px 8px 2px; font-size: 11px; color: var(--muted); }
+.fc-item { padding: 5px 8px; border-radius: 5px; font-size: 13px; cursor: pointer; direction: ltr; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fc-item:hover, .fc-item.hl { background: var(--accent-soft); }
+.fc-item.cur { font-weight: 600; color: var(--accent); }
+.fc-file { margin-top: 4px; border-top: 1px solid var(--border); border-radius: 0 0 5px 5px; direction: inherit; text-align: start; }

@@ -184,12 +184,12 @@ export async function resolveFont(role, key, bold, italic, hint = "") {
   if (isExt(key)) {
     try {
       const face = faceFor(key, bold, italic, hint);
-      if (face) { const bytes = await faceBytes(face); return { id: key + "|" + face.path + "|" + face.index, bytes, ext: true, label: labelOf(key) }; }
+      if (face) { const bytes = await faceBytes(face); return { id: key + "|" + face.path + "|" + face.index, bytes, ext: true, label: labelOf(key), has: { bold: !!face.bold, italic: !!face.italic } }; }
     } catch (e) { console.warn(e); }
     return { ...(await resolveFont(role, DEFAULT_KEY[role], bold, italic)), note: labelOf(key) };
   }
   const file = fontFile(FAMILIES[role][key] || FAMILIES[role][DEFAULT_KEY[role]], bold, role === "lat" && italic);
-  return { id: file, bytes: await bundledLoad(file), ext: false };
+  return { id: file, bytes: await bundledLoad(file), ext: false, has: { bold: true, italic: role === "lat" } };
 }
 export const maxEmbedBytes = MAX_EMBED;
 
@@ -210,7 +210,8 @@ export function preview(role, key, bold, italic, hint = "") {
     loading.set(id, faceBytes(face).then((b) => { const ff = new FontFace(name, b.slice().buffer); return ff.load(); })
       .then((ff) => { document.fonts.add(ff); ping(); }).catch((e) => console.warn(e)));
   }
-  return { family: cssNames.get(id) + '","' + bundled.family, bold: false, italic: false };
+  // the family may lack a bold / italic face: let the browser slant or thicken the regular one
+  return { family: cssNames.get(id) + '","' + bundled.family, bold: !!bold && !face.bold, italic: !!italic && !face.italic };
 }
 
 // ------------------------------------------------------------------ choosing a file by hand

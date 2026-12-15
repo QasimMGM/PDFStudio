@@ -167,7 +167,10 @@ export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12
       let spec = await resolveFont(role, key, bold, italic, hint);
       if (spec.note) notes.add(spec.note);
       if (!allowed(spec)) { notes.add(spec.label || key); spec = await resolveFont(role, role === "ar" ? "sans" : "sans", bold, italic, ""); }
-      choice.set(ck, await embed(spec));
+      const ent = await embed(spec);
+      // a missing bold / italic face is imitated: slanted text matrix, thickened outline
+      const has = spec.has || { bold: true, italic: true };
+      choice.set(ck, Object.assign(Object.create(ent), { sb: !!bold && !has.bold, si: !!italic && !has.italic }));
     }
     return choice.get(ck);
   };
@@ -229,7 +232,7 @@ export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12
       if (align === "end") x = e.x1 - shaped.width;
       else if (align === "center") x = (e.x0 + e.x1) / 2 - shaped.width / 2;
       const rgb = hexRgb(e.color);
-      ops += lineOps(shaped, x, e.baseline, e.size, rgb, (role) => (role === "ar" ? arF : latF).name);
+      ops += lineOps(shaped, x, e.baseline, e.size, rgb, (role) => (role === "ar" ? arF : latF).name, (role) => (role === "ar" ? arF : latF));
       page.node.setFontDictionary(PDFName.of(arF.name), arF.pdf.ref);
       page.node.setFontDictionary(PDFName.of(latF.name), latF.pdf.ref);
     }

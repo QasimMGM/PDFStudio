@@ -134,12 +134,16 @@ const utf16hex = (s) => "FEFF" + [...s].map((c) => { const cp = c.codePointAt(0)
  * Content-stream text for a shaped line.
  * xStart: left edge of the line, y: baseline, fontName(role) -> resource name, rgb: [r,g,b] 0..1.
  */
-export function lineOps(shaped, xStart, y, size, rgb, fontName) {
-  let s = "q\n" + rgb.map(n3).join(" ") + " rg\n";
+export function lineOps(shaped, xStart, y, size, rgb, fontName, styleOf) {
+  const col = rgb.map(n3).join(" ");
+  let s = "q\n" + col + " rg\n" + col + " RG\n";
   let x = xStart;
   for (const r of shaped.runs) {
     if (r.glyphs.length) {
+      const st = (styleOf && styleOf(r.role)) || {};
+      const shear = st.si ? 0.2126 : 0;                    // 12° slant when the font has no italic
       s += `/Span <</ActualText <${utf16hex(r.logical)}>>> BDC\nBT\n/${fontName(r.role)} ${n3(size)} Tf\n`;
+      if (st.sb) s += `2 Tr\n${n3(size * 0.028)} w\n`;   // fill + thin outline when the font has no bold
       let pen = x;
       const placed = r.glyphs.map((g, i) => {
         const p = r.positions[i];
@@ -150,7 +154,7 @@ export function lineOps(shaped, xStart, y, size, rgb, fontName) {
       // Like browsers do: glyphs are written in reading (logical) order, each at its own place,
       // so right-to-left words come out in the right order when the text is copied.
       if (r.dir === "rtl") placed.reverse();
-      for (const [id, gx, gy] of placed) s += `1 0 0 1 ${n3(gx)} ${n3(gy)} Tm <${hex4(id)}> Tj\n`;
+      for (const [id, gx, gy] of placed) s += `1 0 ${shear} 1 ${n3(gx)} ${n3(gy)} Tm <${hex4(id)}> Tj\n`;
       s += "ET\nEMC\n";
     }
     x += r.width;
