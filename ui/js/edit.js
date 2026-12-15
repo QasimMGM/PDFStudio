@@ -7,10 +7,9 @@
 
 import { PX } from "./viewer.js";
 import { buildModel } from "./textmodel.js";
-import { describeFont, paraDir, AR_NAMES, LAT_NAMES } from "./textwrite.js";
+import { describeFont, paraDir, isArabicCp } from "./textwrite.js";
+import * as FS from "./fontsrc.js";
 
-const CSS_LAT = { sans: "Arimo", serif: "Tinos", mono: "Cousine" };
-const CSS_AR = { sans: "NotoSansArabic", naskh: "NotoNaskhArabic", amiri: "Amiri" };
 const hex2 = (n) => n.toString(16).padStart(2, "0");
 const toHex = (r, g, b) => "#" + hex2(r) + hex2(g) + hex2(b);
 
@@ -75,7 +74,14 @@ export class TextEdits {
     this.editor = null;             // {el, seg}
     this.ro = new ResizeObserver(() => this.layers.forEach((o, n) => this.layout(n)));
     this.warned = false;
+    // fonts finish loading (installed list read, a font file decoded): redraw with the right ones
+    this.offFonts = FS.onFontsChanged(() => {
+      if (!this.active) return;
+      this.layers.forEach((o, n) => this.renderPage(n));
+      if (this.editor && this.cur) this.#styleText(this.editor.ed, this.editor.seg, this.cur);
+    });
   }
+  destroy() { this.offFonts && this.offFonts(); }
 
   // ------------------------------------------------------------ history
   #snap() { return JSON.stringify([...this.edits.values()]); }
@@ -98,6 +104,7 @@ export class TextEdits {
   setActive(on) {
     if (!on) this.#commitEditor();
     this.active = on;
+    if (on) FS.initFonts();
     this.layers.forEach((o) => o.layer.classList.toggle("on", on));
     if (!on) this.cur = null;
     if (on) this.view.pages.forEach((p) => { if (this.layers.has(p.num)) this.#ensureSegments(p.num); });
@@ -209,22 +216,25 @@ export class TextEdits {
     }
   }
 
-  #fontStack(e) {
-    return `"${CSS_LAT[e.lat]}","${CSS_AR[e.ar]}",sans-serif`;
+  /** On-screen fonts for a record: Arabic and Latin, in the order the text direction needs. */
+  #fonts(e) {
+    const a = FS.preview("ar", e.ar, e.bold, e.italic, e.detected), l = FS.preview("lat", e.lat, e.bold, e.italic, e.detected);
+    return { a, l, first: e.dir === "rtl" ? a : l };
   }
 
-  /** Style a text element like the final result (same bundled fonts). */
+  /** Style a text element like the final result (same fonts). */
   #styleText(el, s, e) {
     const k = this.#k;
-    const fam = e.dir === "rtl" ? `"${CSS_AR[e.ar]}","${CSS_LAT[e.lat]}"` : `"${CSS_LAT[e.lat]}","${CSS_AR[e.ar]}"`;
-    const asc = ascentRatio(e.dir === "rtl" ? CSS_AR[e.ar] : CSS_LAT[e.lat], e.bold, e.italic);
+    const f = this.#fonts(e);
+    const fam = e.dir === "rtl" ? `"${f.a.family}","${f.l.family}"` : `"${f.l.family}","${f.a.family}"`;
+    const asc = ascentRatio(f.first.family.split('","')[0], f.first.bold, f.first.italic);
     const px = e.size * k;
     const pad = 1.5 * k;
     el.style.position = "absolute";
     el.style.fontFamily = fam + ",sans-serif";
     el.style.fontSize = px + "px";
-    el.style.fontWeight = e.bold ? "700" : "400";
-    el.style.fontStyle = e.italic ? "italic" : "normal";
+    el.style.fontWeight = f.first.bold ? "700" : "400";
+    el.style.fontStyle = f.first.italic ? "italic" : "normal";
     el.style.color = e.color;
     el.style.lineHeight = px * (asc.a + asc.d) + "px";
     el.style.whiteSpace = "pre";
@@ -251,6 +261,7 @@ export class TextEdits {
 
   // ------------------------------------------------------------ editing
   async #newRecord(s) {
+    await FS.initFonts();            // installed fonts known before the line's font is matched
     const o = this.layers.get(s.num);
     const page = await this.view.pdf.getPage(s.num);
     let fobj = null;
@@ -263,11 +274,15 @@ export class TextEdits {
     let col = { bg: "#ffffff", color: "#000000" };
     const canvas = o.p.div.querySelector("canvas");
     if (canvas && this.view.rotation === 0) col = sampleColors(canvas, ...s.fx);
+    // the same font installed in Windows (or one the user chose for it before) is used for the role of this line's text
+    const m = FS.matchPdfFont(fobj?.name || "");
+    const hasAr = [...s.text].some((c) => isArabicCp(c.codePointAt(0)));
+    const ar = m.ar || (m.sys && hasAr ? m.sys : d.ar), lat = m.lat || (m.sys && !hasAr ? m.sys : d.lat);
     return {
       key: s.key, page: s.num, orig: s.text, text: s.text,
       dir: paraDir(s.text), align: null,
       x0: s.x0, x1: s.x1, baseline: s.base, size: Math.round(s.size * 100) / 100,
-      color: col.color, bg: col.bg, bold: d.bold, italic: d.italic, ar: d.ar, lat: d.lat,
+      color: col.color, bg: col.bg, bold: d.bold, italic: d.italic, ar, lat,
       detected: d.name || (fobj ? "?" : ""), detectedSize: Math.round(s.size * 10) / 10,
       regions: [{ x0: s.x0 - Math.max(5, s.size * 0.5), x1: s.x1 + Math.max(5, s.size * 0.5), y0: s.base - s.size * 0.35, y1: s.base + s.size * 0.35, items: s.items }],
     };

@@ -8,13 +8,7 @@ import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { arrowHead, inkPathD, NOTE_SIZE } from "./annot.js";
 import { rasterTextbox } from "./raster.js";
 import { applyEdits } from "./edit-save.js";
-
-/** Read one of the bundled fonts (ui/fonts). */
-const loadFont = async (file) => {
-  const r = await fetch(new URL("../fonts/" + file, import.meta.url));
-  if (!r.ok) throw new Error("font " + file);
-  return new Uint8Array(await r.arrayBuffer());
-};
+import { resolveFont } from "./fontsrc.js";
 
 const { PDFDocument, PDFName, PDFDict, PDFArray, PDFHexString, PDFString, PDFRef, PDFRawStream, PDFStream, decodePDFRawStream,
   pushGraphicsState, popGraphicsState, drawObject } = PL;
@@ -127,7 +121,7 @@ export async function buildPdf(baseBytes, items, imgs, { flattenAll = false, edi
   const pages = doc.getPages();
   // text edits first: they rewrite the page content, annotations are added on top afterwards
   let editReport = [];
-  if (edits.length) editReport = await applyEdits(doc, edits, loadFont, globalThis.fontkit);
+  if (edits.length) editReport = await applyEdits(doc, edits, resolveFont, globalThis.fontkit);
   const imgCache = new Map();
   const embed = async (id) => {
     if (!imgCache.has(id)) imgCache.set(id, await doc.embedPng(fromB64(imgs.get(id))));

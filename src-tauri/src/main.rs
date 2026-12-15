@@ -2,6 +2,7 @@
 // The UI (ui/) does the rendering with pdf.js; Rust gives it access to files.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod fonts;
 use std::path::PathBuf;
 
 /// Read a whole file and hand it to the UI as raw bytes (ArrayBuffer in JS).
@@ -104,6 +105,18 @@ fn startup_files() -> Vec<String> {
         .collect()
 }
 
+/// Installed TrueType fonts (Windows font folders). Runs on a worker thread so the window never waits.
+#[tauri::command]
+async fn list_fonts() -> Result<Vec<fonts::FontFace>, String> {
+    tauri::async_runtime::spawn_blocking(fonts::list_installed).await.map_err(|e| e.to_string())
+}
+
+/// Faces inside one font file chosen by the user.
+#[tauri::command]
+fn font_file_faces(path: String) -> Vec<fonts::FontFace> {
+    fonts::list_file(&path)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -124,7 +137,9 @@ fn main() {
             write_file,
             open_url,
             file_info,
-            startup_files
+            startup_files,
+            list_fonts,
+            font_file_faces
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDFStudio");

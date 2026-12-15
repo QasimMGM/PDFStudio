@@ -6,7 +6,7 @@
 
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { stripText, mul } from "./content-edit.js";
-import { shapeLine, lineOps, fontFile, FAMILIES, paraDir } from "./textwrite.js";
+import { shapeLine, lineOps, paraDir } from "./textwrite.js";
 
 const { PDFName, PDFArray, PDFDict, PDFRawStream, PDFStream, PDFRef, decodePDFRawStream } = PL;
 
@@ -137,22 +137,39 @@ function patchWidths(doc, font) {
 
 /**
  * edits: [{id, page, text, dir, x0, x1, baseline, size, color, bold, italic, ar, lat, align, regions:[{id?,x0,y0,x1,y1,items}], bg}]
- * loadFont(file) -> Promise<Uint8Array>   (reads one of the bundled font files)
+ * resolveFont(role, key, bold, italic, hint) -> Promise<{id, bytes, ext, note?}>  (see fontsrc.js)
  * Returns a report: [{id, removed:boolean, covered:boolean}]
  */
-export async function applyEdits(doc, edits, loadFont, fontkit) {
+export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12 * 1024 * 1024) {
   doc.registerFontkit(fontkit);
   const pages = doc.getPages();
-  const fontCache = new Map();
-  const getFont = async (file) => {
-    if (!fontCache.has(file)) {
-      const bytes = await loadFont(file);
-      const fk = fontkit.create(bytes);
-      const pdf = await doc.embedFont(bytes, { subset: false });
+  const fontCache = new Map();        // font id -> embedded font
+  const choice = new Map();           // role|key|style -> embedded font
+  const notes = new Set();
+  const embed = async (spec) => {
+    if (!fontCache.has(spec.id)) {
+      const fk = fontkit.create(spec.bytes);
+      const pdf = await doc.embedFont(spec.bytes, { subset: false });
       await pdf.embed();                       // write the font now so its glyph→text map can be replaced
-      fontCache.set(file, { fk, pdf, name: "PSE" + fontCache.size, uni: new Map(), adv: new Map(), blank: new Set() });
+      fontCache.set(spec.id, { fk, pdf, name: "PSE" + fontCache.size, uni: new Map(), adv: new Map(), blank: new Set() });
     }
-    return fontCache.get(file);
+    return fontCache.get(spec.id);
+  };
+  // a font may only be written into the file when its licence allows embedding and it is not huge
+  const allowed = (spec) => {
+    if (!spec.ext) return true;
+    if (spec.bytes.length > maxBytes) return false;
+    try { const t = fontkit.create(spec.bytes)["OS/2"]; return !(t && (t.fsType & 0x0002)); } catch { return false; }
+  };
+  const getFont = async (role, key, bold, italic, hint) => {
+    const ck = [role, key, bold, italic, hint].join("|");
+    if (!choice.has(ck)) {
+      let spec = await resolveFont(role, key, bold, italic, hint);
+      if (spec.note) notes.add(spec.note);
+      if (!allowed(spec)) { notes.add(spec.label || key); spec = await resolveFont(role, role === "ar" ? "sans" : "sans", bold, italic, ""); }
+      choice.set(ck, await embed(spec));
+    }
+    return choice.get(ck);
   };
   const report = [];
   const byPage = new Map();
@@ -195,8 +212,8 @@ export async function applyEdits(doc, edits, loadFont, fontkit) {
       if (!e.text || !e.text.trim()) continue;
       const base = e.dir || paraDir(e.text);
       const bold = !!e.bold, italic = !!e.italic;
-      const arF = await getFont(fontFile(FAMILIES.ar[e.ar || "sans"], bold, false));
-      const latF = await getFont(fontFile(FAMILIES.lat[e.lat || "sans"], bold, italic));
+      const arF = await getFont("ar", e.ar || "sans", bold, false, e.detected);
+      const latF = await getFont("lat", e.lat || "sans", bold, italic, e.detected);
       const fk = (role) => (role === "ar" ? arF : latF).fk;
       const shaped = shapeLine(e.text, base, e.size, fk);
       for (const run of shaped.runs) {
@@ -226,5 +243,6 @@ export async function applyEdits(doc, edits, loadFont, fontkit) {
     page.node.set(PDFName.of("Contents"), ctx.obj([q, orig, Q, add]));
   }
   for (const f of fontCache.values()) { patchToUnicode(doc, f); patchWidths(doc, f); }
+  report.fallbacks = [...notes];
   return report;
 }

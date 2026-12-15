@@ -3,6 +3,7 @@
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { AR_NAMES, LAT_NAMES } from "./textwrite.js";
+import * as FS from "./fontsrc.js";
 
 let C = null;
 const $ = (id) => document.getElementById(id);
@@ -50,6 +51,18 @@ export function refreshToolstrip() {
 
 const sel = (f, opts, v) => `<select data-f="${f}">${Object.entries(opts).map(([k, n]) => `<option value="${k}"${k === v ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>`;
 
+/** Font menu: built-in fonts, fonts the user picked, installed Windows fonts, and "choose a file". */
+function fontSel(role, names, cur) {
+  const op = (v, n) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(n)}</option>`;
+  const mine = FS.myFontFiles(), fams = FS.installedFamilies();
+  let h = `<optgroup label="${esc(t("editFontsBundled"))}">${Object.entries(names).map(([k, n]) => op(k, n)).join("")}</optgroup>`;
+  if (mine.length) h += `<optgroup label="${esc(t("editFontsMine"))}">${mine.map((f) => op(f.key, f.family + (f.style && !/^regular$/i.test(f.style) ? " " + f.style : ""))).join("")}</optgroup>`;
+  if (FS.isExt(cur) && !mine.some((f) => f.key === cur) && !fams.includes(cur.slice(4))) h = op(cur, FS.labelOf(cur)) + h;
+  if (fams.length) h += `<optgroup label="${esc(t("editFontsInstalled"))}">${fams.map((f) => op("fam:" + f, f)).join("")}</optgroup>`;
+  h += `<option value="__file">${esc(t("editFontFile"))}</option>`;
+  return `<select data-f="${role}" data-font="1">${h}</select>`;
+}
+
 export function renderProps() {
   const body = $("propsBody"); const tab = C.active();
   if (!tab) { body.innerHTML = `<div class="empty-note">${esc(t("noDoc"))}</div>`; return; }
@@ -70,8 +83,8 @@ export function renderProps() {
       <div class="hint">${esc(t("editOrigText"))}: <span dir="auto">${esc(e.orig.length > 60 ? e.orig.slice(0, 60) + "…" : e.orig)}</span></div>
     </div>
     <div class="prop-group"><h3>${esc(t("editFontsSection"))}</h3>
-      ${row(t("editArFont"), sel("ar", AR_NAMES, e.ar))}
-      ${row(t("editLatFont"), sel("lat", LAT_NAMES, e.lat))}
+      ${row(t("editArFont"), fontSel("ar", AR_NAMES, e.ar))}
+      ${row(t("editLatFont"), fontSel("lat", LAT_NAMES, e.lat))}
     </div>
     <div class="prop-group"><h3>${esc(t("editTextSection"))}</h3>
       ${row(t("editSize"), `<input type="number" data-f="size" data-k="num" min="2" max="300" step="0.5" value="${e.size}" class="narrow">`)}
@@ -88,9 +101,24 @@ export function renderProps() {
     </div>`;
 }
 
+async function onFontChoice(el, tab) {
+  const f = el.dataset.f;
+  let v = el.value;
+  if (v === "__file") {
+    const key = await FS.chooseFontFile();
+    if (!key) { renderProps(); return; }
+    v = key;
+  }
+  const rec = tab.edits.cur;
+  tab.edits.setProp({ [f]: v });
+  if (rec && rec.detected) FS.rememberFor(rec.detected, f, v);   // next time the same original font gets this font
+  renderProps();
+}
+
 function onProp(ev) {
   const el = ev.target.closest("[data-f]"); const tab = C.active();
   if (!el || !tab || C.mode() !== "edit") return;
+  if (el.dataset.font) { onFontChoice(el, tab); return; }
   const f = el.dataset.f;
   let v = el.value;
   if (el.dataset.k === "num") { v = parseFloat(v); if (!(v > 0)) return; }

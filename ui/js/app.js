@@ -262,6 +262,7 @@ function closeTab(tab, force) {
     return;
   }
   tab.ann?.destroy();
+  tab.edits?.destroy();
   const i = tabs.indexOf(tab);
   tab.search.cancel();
   tab.thumbsEl?.remove();
@@ -682,6 +683,7 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
     const edits = tab.edits.list();
     const out = await buildPdf(tab.baseBytes, tab.ann.items, tab.ann.imgs, { flattenAll: flat, edits });
     const covered = (out.editReport || []).filter((r) => r.covered).length;
+    const fb = (out.editReport && out.editReport.fallbacks) || [];
     const where = await platform.writeBytes(path, out);
     if (flat) { toast(t("flatDone")); return; }
     tab.ann.dirty = false; tab.edits.dirty = false;
@@ -691,6 +693,7 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
     renderTabs(); AUI.refreshToolstrip(); EUI.refreshToolstrip();
     toast(t("saved", { f: where.split(/[\\/]/).pop() }));
     if (covered) setTimeout(() => toast(t("editCovered", { n: covered })), 1800);
+    if (fb.length) setTimeout(() => toast(t("editFontFallback", { f: fb.join("، ") })), covered ? 4200 : 1800);
   } catch (e) { console.error(e); toast(t("saveFailed", { e: e.message || e })); }
 }
 

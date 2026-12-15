@@ -158,3 +158,19 @@ export async function writeBytes(path, bytes) {
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   return path;
 }
+
+// ------------------------------------------------------------------ fonts
+/** Installed TrueType fonts: [{family, style, full, ps, path, index, bold, italic}] (empty in a browser). */
+export async function listSystemFonts() {
+  if (!isTauri) return [];
+  try { return await T.core.invoke("list_fonts"); } catch (e) { console.warn(e); return []; }
+}
+
+/** Ask for a font file. Returns [{...face}] read from it (path-based), or null if cancelled. */
+export async function pickFontFile() {
+  if (!isTauri) return null;
+  const res = await T.dialog.open({ multiple: false, directory: false, filters: [{ name: "TrueType", extensions: ["ttf", "ttc", "TTF", "TTC"] }] });
+  if (!res) return null;
+  const path = Array.isArray(res) ? res[0] : res;
+  try { return await T.core.invoke("font_file_faces", { path }); } catch (e) { console.warn(e); return []; }
+}
