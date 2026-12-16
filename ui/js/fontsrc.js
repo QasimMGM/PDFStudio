@@ -11,7 +11,7 @@
 import { FAMILIES, fontFile } from "./textwrite.js";
 import * as platform from "./platform.js";
 
-const MAP_KEY = "pdfstudio.fontmap", USER_KEY = "pdfstudio.userfonts";
+const MAP_KEY = "pdfstudio.fontmap", USER_KEY = "pdfstudio.userfonts", DIRS_KEY = "pdfstudio.fontdirs";
 const MAX_EMBED = 12 * 1024 * 1024;
 
 let faces = [];                       // installed faces
@@ -40,11 +40,29 @@ export function setInstalledFaces(list) {
 export function initFonts() {
   if (!started) {
     for (const f of jget(USER_KEY, [])) userFaces.set(f.key, f);
-    started = platform.listSystemFonts().then((l) => { setInstalledFaces(l); platform.warmFonts(); });
+    started = platform.listSystemFonts(fontDirs()).then((l) => { setInstalledFaces(l); platform.warmFonts(); });
   }
   return started;
 }
-export const installedFamilies = () => [...byFamily.keys()];
+export const installedFamilies = () => [...byFamily.entries()].filter(([, l]) => l.some((f) => !f.extra)).map(([k]) => k);
+/** Families that come only from the user's extra font folders. */
+export const folderFamilies = () => [...byFamily.entries()].filter(([, l]) => l.every((f) => f.extra)).map(([k]) => k);
+export const fontDirs = () => jget(DIRS_KEY, []);
+export const folderFaceCount = () => faces.filter((f) => f.extra).length;
+/** Change the extra font folders: re-reads the fonts and forgets earlier shape matches. */
+export async function setFontDirs(dirs) {
+  jset(DIRS_KEY, dirs);
+  shapeCache.clear();
+  const l = await platform.listSystemFonts(dirs);
+  setInstalledFaces(l);
+  platform.warmFonts();
+  return folderFaceCount();
+}
+export async function addFontDir() {
+  const d = await platform.pickFolder(); if (!d) return null;
+  const cur = fontDirs(); if (!cur.includes(d)) cur.push(d);
+  return setFontDirs(cur);
+}
 export const myFontFiles = () => [...userFaces.values()];
 
 // ------------------------------------------------------------------ matching

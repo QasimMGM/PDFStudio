@@ -13,6 +13,7 @@ import * as AUI from "./annot-ui.js";
 import "./strings-edit.js";
 import { TextEdits } from "./edit.js";
 import { repairForReading } from "./repair.js";
+import * as FS from "./fontsrc.js";
 import * as EUI from "./edit-ui.js";
 import { hasOurMarker, isEncrypted, extractOurs, buildPdf } from "./annot-save.js";
 
@@ -864,7 +865,12 @@ function openSettings(tabName = "general") {
       <select id="setSpread">${opt("rtl", settings.spreadRtl ? "rtl" : "ltr", t("spreadRtl"))}${opt("ltr", settings.spreadRtl ? "rtl" : "ltr", t("spreadLtr"))}</select></div>
     <div class="form-row"><label for="setLig">${esc(t("fixLigatures"))}</label>
       <select id="setLig">${opt("1", settings.fixLigatures !== false ? "1" : "0", t("on"))}${opt("0", settings.fixLigatures !== false ? "1" : "0", t("off"))}</select></div>
-    <p style="margin:0;color:var(--muted);font-size:12px">${esc(t("fixLigaturesHint"))}</p>`;
+    <p style="margin:0;color:var(--muted);font-size:12px">${esc(t("fixLigaturesHint"))}</p>
+    <div class="form-row" style="margin-top:8px"><label>${esc(t("fontFolders"))}</label>
+      <button class="secondary" id="fdAdd"${platform.isTauri ? "" : " disabled"}>${esc(t("addFolder"))}</button></div>
+    <div id="fdList">${FS.fontDirs().length ? FS.fontDirs().map((d, i) => `<div class="sc-row"><span dir="ltr" style="overflow-wrap:anywhere;font-size:12px">${esc(d)}</span><button class="secondary" data-fd="${i}">${esc(t("removeFolder"))}</button></div>`).join("") : `<div style="color:var(--muted);font-size:12px">${esc(platform.isTauri ? t("fontFoldersNone") : t("fontFoldersDesktop"))}</div>`}</div>
+    ${FS.fontDirs().length ? `<p style="margin:6px 0 0;color:var(--muted);font-size:12px">${esc(t("fontFoldersCount", { n: FS.folderFaceCount() }))}</p>` : ""}
+    <p style="margin:6px 0 0;color:var(--muted);font-size:12px">${esc(t("fontFoldersHint"))}</p>`;
   const shortcuts = `
     <p style="margin:0 0 10px;color:var(--muted);font-size:13px;line-height:1.6">${esc(t("shortcutHint"))}</p>
     <div id="scList">${Object.keys(DEFAULT_SHORTCUTS).map((id) => `
@@ -889,6 +895,12 @@ function openSettings(tabName = "general") {
     $("setTheme").addEventListener("change", (e) => { settings.theme = e.target.value; saveSettings(); applyTheme(); });
     $("setZoom").addEventListener("change", (e) => { const v = e.target.value; settings.zoom = v.startsWith("fit") ? v : +v; saveSettings(); });
     $("setView").addEventListener("change", (e) => { settings.view = e.target.value; saveSettings(); });
+    $("fdAdd").addEventListener("click", async () => { await FS.addFontDir(); openSettings("general"); });
+    $("fdList").addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-fd]"); if (!b) return;
+      const cur = FS.fontDirs(); cur.splice(+b.dataset.fd, 1);
+      await FS.setFontDirs(cur); openSettings("general");
+    });
     $("setLig").addEventListener("change", (e) => { settings.fixLigatures = e.target.value === "1"; saveSettings(); });
     $("setSpread").addEventListener("change", (e) => {
       settings.spreadRtl = e.target.value === "rtl"; saveSettings();

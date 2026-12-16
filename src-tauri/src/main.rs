@@ -111,6 +111,12 @@ async fn list_fonts() -> Result<Vec<fonts::FontFace>, String> {
     tauri::async_runtime::spawn_blocking(fonts::list_installed).await.map_err(|e| e.to_string())
 }
 
+/// Extra font folders chosen in the settings.
+#[tauri::command]
+fn set_font_dirs(dirs: Vec<String>) {
+    fonts::set_extra_dirs(dirs);
+}
+
 /// Faces inside one font file chosen by the user.
 #[tauri::command]
 fn font_file_faces(path: String) -> Vec<fonts::FontFace> {
@@ -158,7 +164,8 @@ fn main() {
             list_fonts,
             font_file_faces,
             warm_fonts,
-            match_font
+            match_font,
+            set_font_dirs
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDFStudio");

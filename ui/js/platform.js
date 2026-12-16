@@ -161,8 +161,9 @@ export async function writeBytes(path, bytes) {
 
 // ------------------------------------------------------------------ fonts
 /** Installed TrueType fonts: [{family, style, full, ps, path, index, bold, italic}] (empty in a browser). */
-export async function listSystemFonts() {
+export async function listSystemFonts(dirs = []) {
   if (!isTauri) return [];
+  try { await T.core.invoke("set_font_dirs", { dirs }); } catch (e) { console.warn(e); }
   try { return await T.core.invoke("list_fonts"); } catch (e) { console.warn(e); return []; }
 }
 
@@ -185,4 +186,12 @@ export async function warmFonts() {
 export async function matchFontByShape(bytes, ar) {
   if (!isTauri || !bytes || !bytes.length) return [];
   try { return await T.core.invoke("match_font", bytes, { headers: { "x-ar": ar ? "1" : "0" } }); } catch (e) { console.warn(e); return []; }
+}
+
+/** Ask for a folder. Returns its path, or null if cancelled. */
+export async function pickFolder() {
+  if (!isTauri) return null;
+  const res = await T.dialog.open({ multiple: false, directory: true });
+  if (!res) return null;
+  return Array.isArray(res) ? res[0] : res;
 }

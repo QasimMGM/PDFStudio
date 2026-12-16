@@ -15,6 +15,8 @@ pub struct FontFace {
     pub index: u32,
     pub bold: bool,
     pub italic: bool,
+    #[serde(default)]
+    pub extra: bool,
 }
 
 fn u16be(b: &[u8], o: usize) -> Option<u16> { b.get(o..o + 2).map(|x| u16::from_be_bytes([x[0], x[1]])) }
@@ -83,7 +85,7 @@ fn parse_face(f: &mut File, base: u64, path: &str, index: u32) -> Option<FontFac
     Some(FontFace {
         bold: st.contains("bold") || st.contains("black") || st.contains("heavy"),
         italic: st.contains("italic") || st.contains("oblique"),
-        family, style, full, ps: best[6].1.clone(), path: path.to_string(), index,
+        family, style, full, ps: best[6].1.clone(), path: path.to_string(), index, extra: false,
     })
 }
 
@@ -115,19 +117,59 @@ fn font_dirs() -> Vec<PathBuf> {
     v
 }
 
-pub fn list_installed() -> Vec<FontFace> { list_in(&font_dirs()) }
+/// Extra folders chosen by the user (set from the settings page).
+static EXTRA: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub fn set_extra_dirs(dirs: Vec<String>) {
+    let v: Vec<PathBuf> = dirs.into_iter().filter(|d| !d.trim().is_empty()).map(PathBuf::from).collect();
+    if let Ok(mut g) = EXTRA.lock() { *g = v; }
+}
+fn extra_dirs() -> Vec<PathBuf> { EXTRA.lock().map(|g| g.clone()).unwrap_or_default() }
+
+/// Windows fonts + the user's extra folders (searched inside sub-folders too).
+pub fn list_installed() -> Vec<FontFace> {
+    let mut all = list_in(&font_dirs());
+    all.extend(list_extra(&extra_dirs()));
+    sort_faces(&mut all);
+    all
+}
+
+fn sort_faces(all: &mut Vec<FontFace>) {
+    all.sort_by(|a, b| a.family.to_lowercase().cmp(&b.family.to_lowercase()).then(a.style.cmp(&b.style)));
+}
+
+fn walk(dir: &Path, depth: u32, budget: &mut u32, out: &mut Vec<FontFace>, extra: bool) {
+    let rd = match std::fs::read_dir(dir) { Ok(r) => r, Err(_) => return };
+    for e in rd.flatten() {
+        if *budget == 0 { return; }
+        let p = e.path();
+        let ft = match e.file_type() { Ok(t) => t, Err(_) => continue };
+        if ft.is_dir() {
+            if depth > 0 { walk(&p, depth - 1, budget, out, extra); }
+        } else {
+            let ext = p.extension().and_then(|x| x.to_str()).map(|x| x.to_lowercase()).unwrap_or_default();
+            if ext == "ttf" || ext == "ttc" {
+                *budget -= 1;
+                for mut f in parse_file(&p) { f.extra = extra; out.push(f); }
+            }
+        }
+    }
+}
+
+/// Fonts found in folders chosen by the user (up to 6 levels deep, at most 30000 files).
+pub fn list_extra(dirs: &[PathBuf]) -> Vec<FontFace> {
+    let mut out = Vec::new();
+    let mut budget = 30000u32;
+    for d in dirs { walk(d, 6, &mut budget, &mut out, true); }
+    sort_faces(&mut out);
+    out
+}
 
 pub fn list_in(dirs: &[PathBuf]) -> Vec<FontFace> {
     let mut all = Vec::new();
-    for d in dirs.iter().cloned() {
-        let rd = match std::fs::read_dir(&d) { Ok(r) => r, Err(_) => continue };
-        for e in rd.flatten() {
-            let p = e.path();
-            let ext = p.extension().and_then(|x| x.to_str()).map(|x| x.to_lowercase()).unwrap_or_default();
-            if ext == "ttf" || ext == "ttc" { all.extend(parse_file(&p)); }
-        }
-    }
-    all.sort_by(|a, b| a.family.to_lowercase().cmp(&b.family.to_lowercase()).then(a.style.cmp(&b.style)));
+    let mut budget = 30000u32;
+    for d in dirs { walk(d, 0, &mut budget, &mut all, false); }
+    sort_faces(&mut all);
     all
 }
 
@@ -165,9 +207,11 @@ pub struct Match {
     pub score: f32,
 }
 
-fn build_index(dirs: &[PathBuf]) -> Vec<(FontFace, Vec<Desc>, bool)> {
+type Entry = (FontFace, Vec<Desc>, bool);
+
+fn build_index_from(faces: Vec<FontFace>) -> Vec<Entry> {
     let mut v = Vec::new();
-    for f in list_in(dirs) {
+    for f in faces {
         let len = std::fs::metadata(&f.path).map(|m| m.len()).unwrap_or(0);
         if len == 0 || len > 25 * 1024 * 1024 { continue; }
         if let Ok(data) = std::fs::read(&f.path) {
@@ -179,10 +223,25 @@ fn build_index(dirs: &[PathBuf]) -> Vec<(FontFace, Vec<Desc>, bool)> {
     v
 }
 
-static INDEX: std::sync::OnceLock<Vec<(FontFace, Vec<Desc>, bool)>> = std::sync::OnceLock::new();
+fn build_index(dirs: &[PathBuf]) -> Vec<Entry> { build_index_from(list_in(dirs)) }
 
-/// Read the fingerprints of all installed fonts (once; later calls return at once).
-pub fn warm() { INDEX.get_or_init(|| build_index(&font_dirs())); }
+// the index is rebuilt only when the set of folders changes
+static INDEX: std::sync::Mutex<Option<(Vec<PathBuf>, std::sync::Arc<Vec<Entry>>)>> = std::sync::Mutex::new(None);
+
+fn current_index() -> std::sync::Arc<Vec<Entry>> {
+    let extra = extra_dirs();
+    if let Ok(g) = INDEX.lock() {
+        if let Some((k, v)) = g.as_ref() { if *k == extra { return v.clone(); } }
+    }
+    let mut faces = list_in(&font_dirs());
+    faces.extend(list_extra(&extra));
+    let built = std::sync::Arc::new(build_index_from(faces));
+    if let Ok(mut g) = INDEX.lock() { *g = Some((extra, built.clone())); }
+    built
+}
+
+/// Read the fingerprints of all installed fonts (once per set of folders; later calls return at once).
+pub fn warm() { let _ = current_index(); }
 
 fn score_against(sample: &[Desc], cand: &[Desc]) -> f32 {
     let mut total = 0.0;
@@ -229,7 +288,7 @@ fn rank(all_index: &[(FontFace, Vec<Desc>, bool)], embedded: &[u8], arabic: bool
 /// Best matches among the installed fonts for a font file taken from a PDF.
 pub fn match_embedded(embedded: &[u8], arabic: bool) -> Vec<Match> {
     warm();
-    rank(INDEX.get().map(|v| v.as_slice()).unwrap_or(&[]), embedded, arabic)
+    rank(&current_index(), embedded, arabic)
 }
 
 /// Same, over the fonts of given folders (used by tests).

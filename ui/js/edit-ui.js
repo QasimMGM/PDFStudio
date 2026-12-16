@@ -65,12 +65,13 @@ const sel = (f, opts, v) => `<select data-f="${f}">${Object.entries(opts).map(([
 function fontSel(role, names, cur) {
   const item = (v, n, g) => `<div class="fc-item${v === cur ? " cur" : ""}" data-v="${esc(v)}" data-s="${esc(n.toLowerCase())}">${esc(n)}</div>`;
   const group = (label, items) => items.length ? `<div class="fc-grp" data-g="1">${esc(label)}</div>${items.join("")}` : "";
-  const mine = FS.myFontFiles(), fams = FS.installedFamilies();
+  const mine = FS.myFontFiles(), fams = FS.installedFamilies(), ffams = FS.folderFamilies();
   const mineN = mine.map((f) => [f.key, f.family + (f.style && !/^regular$/i.test(f.style) ? " " + f.style : "")]);
   let label = names[cur] || (FS.isExt(cur) ? (mineN.find((x) => x[0] === cur)?.[1] || FS.labelOf(cur)) : cur);
   let html = group(t("editFontsBundled"), Object.entries(names).map(([k, n]) => item(k, n)));
   html += group(t("editFontsMine"), mineN.map(([k, n]) => item(k, n)));
-  if (FS.isExt(cur) && cur.startsWith("fam:") && !fams.includes(cur.slice(4))) html = group(t("editFontsMine"), [item(cur, label)]) + html;
+  if (FS.isExt(cur) && cur.startsWith("fam:") && !fams.includes(cur.slice(4)) && !ffams.includes(cur.slice(4))) html = group(t("editFontsMine"), [item(cur, label)]) + html;
+  html += group(t("editFontsFolders"), ffams.map((f) => item("fam:" + f, f)));
   html += group(t("editFontsInstalled"), fams.map((f) => item("fam:" + f, f)));
   html += `<div class="fc-item fc-file" data-v="__file" data-keep="1">${esc(t("editFontFile"))}</div>`;
   return `<div class="fcombo" data-role="${role}" data-cur="${esc(cur)}" data-label="${esc(label)}">
