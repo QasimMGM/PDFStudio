@@ -123,7 +123,8 @@ export function buildModel(items) {
 
   // Word draws some Arabic letters raised or lowered (joins done by vertical offsets): such a letter is a lone,
   // narrow item whose baseline is far from the line. Put it back into the line it hangs from.
-  const narrow = (g) => [...g.it.str.trim()].length <= 2 && g.w < g.h * 0.6;
+  // Only Arabic LETTERS can be such floaters (never digits, dashes or Latin, which need their spaces).
+  const narrow = (g) => { const st = g.it.str.trim(); return [...st].length <= 2 && g.w < g.h * 0.6 && /^\p{L}+$/u.test(st) && /\p{Script=Arabic}/u.test(st); };
   for (const L of lines.slice()) {
     if (L.glyphs.length > 2 || !L.glyphs.every(narrow) || L.angle !== 0) continue;
     let best = null, bd = Infinity;
