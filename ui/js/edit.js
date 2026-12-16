@@ -188,7 +188,17 @@ export class TextEdits {
         if (!vis.length) continue;
         const x0 = Math.min(...vis.map((it) => it.transform[4]));
         const x1 = Math.max(...vis.map((it) => it.transform[4] + it.width));
-        const lead = vis.slice().sort((a, b) => b.str.length - a.str.length)[0];
+        // which font carries the Arabic letters and which the Latin ones (Word often splits one line over several fonts)
+        const cnt = new Map();
+        for (const it of vis) {
+          const c = cnt.get(it.fontName) || { ar: 0, lat: 0 }; cnt.set(it.fontName, c);
+          for (const ch of it.str) { const cp = ch.codePointAt(0); if (isArabicCp(cp)) c.ar++; else if (/[A-Za-z]/.test(ch)) c.lat++; }
+        }
+        const best = (k) => { let n = null, v = 0; for (const [f, c] of cnt) if (c[k] > v) { v = c[k]; n = f; } return { n, v }; };
+        const bAr = best("ar"), bLat = best("lat");
+        const primary = bAr.v && bAr.v >= bLat.v ? bAr.n : (bLat.v ? bLat.n : null);
+        const pool = primary ? vis.filter((it) => it.fontName === primary) : vis;
+        const lead = pool.slice().sort((a, b) => b.str.length - a.str.length)[0];
         const base = lead.transform[5];
         const size = Math.hypot(lead.transform[2], lead.transform[3]) || 10;
         const m = buildModel(g);
@@ -197,7 +207,7 @@ export class TextEdits {
         const key = `${num}:${Math.round(x0)}:${Math.round(base)}`;
         const c1 = vp.convertToViewportPoint(x0, base - size * 0.25), c2 = vp.convertToViewportPoint(x1, base + size * 0.85);
         o.segs.push({
-          key, num, x0, x1, base, size, text, fontName: lead.fontName,
+          key, num, x0, x1, base, size, text, fontName: lead.fontName, arFont: bAr.n, latFont: bLat.n,
           items: g.map((it) => ({ x: it.transform[4], w: it.width, y: it.transform[5] })),
           D: { x0: Math.min(c1[0], c2[0]), y0: Math.min(c1[1], c2[1]), x1: Math.max(c1[0], c2[0]), y1: Math.max(c1[1], c2[1]) },
           fx: [Math.min(c1[0], c2[0]) / vp.width, Math.min(c1[1], c2[1]) / vp.height, Math.max(c1[0], c2[0]) / vp.width, Math.max(c1[1], c2[1]) / vp.height],
@@ -378,8 +388,20 @@ export class TextEdits {
     if (canvas && this.view.rotation === 0) col = sampleColors(canvas, ...s.fx);
     // the same font installed in Windows (or one the user chose for it before) is used for the role of this line's text
     const hasAr = [...s.text].some((c) => isArabicCp(c.codePointAt(0)));
+    // each role (Arabic / Latin) takes the font that really carries those letters in this line
+    const objOf = (name) => { try { return page.commonObjs.has(name) ? page.commonObjs.get(name) : null; } catch { return null; } };
+    const roleFont = async (name, wantAr) => {
+      const fo = name === s.fontName ? fobj : objOf(name);
+      const dd = describeFont(fo?.name || "", {
+        bold: fo ? !!(fo.bold || fo.black) : undefined, italic: fo ? !!fo.italic : undefined,
+        mono: fo?.isMonospace, serif: fo?.isSerifFont,
+      });
+      return { d: dd, m: await FS.matchFont(fo?.name || "", fo?.data, wantAr) };
+    };
     const m = await FS.matchFont(fobj?.name || "", fobj?.data, hasAr);
-    const ar = m.ar || (m.sys && hasAr ? m.sys : d.ar), lat = m.lat || (m.sys && !hasAr ? m.sys : d.lat);
+    let ar = m.ar || (m.sys && hasAr ? m.sys : d.ar), lat = m.lat || (m.sys && !hasAr ? m.sys : d.lat);
+    if (s.arFont && s.arFont !== s.fontName) { const r = await roleFont(s.arFont, true); ar = r.m.ar || r.m.sys || r.d.ar; }
+    if (s.latFont && s.latFont !== s.fontName) { const r = await roleFont(s.latFont, false); lat = r.m.lat || r.m.sys || r.d.lat; }
     return {
       key: s.key, page: s.num, orig: s.text, text: s.text,
       dir: paraDir(s.text), align: null,
