@@ -90,7 +90,7 @@ export function paraDir(text) {
  * Returns {runs:[{role, text, glyphs, positions, scale, width, logical}], width}
  * with runs in VISUAL order (left to right on the page) and widths in points.
  */
-export function shapeLine(text, base, size, fk) {
+export function shapeLine(text, base, size, fk, wsp = 0) {
   const logical = dirRuns(text, base);
   const shapedRuns = [];
   for (const r of logical) {
@@ -115,6 +115,9 @@ export function shapeLine(text, base, size, fk) {
       // is different (spaces/dashes inside an Arabic run, Arabic-Indic digits inside English), flip it.
       if (lr.direction && lr.direction !== r.dir) { glyphs = glyphs.slice().reverse(); positions = positions.slice().reverse(); }
       const scale = size / f.unitsPerEm;
+      if (wsp) {   // keep the original word spacing: every space gets extra advance
+        positions = positions.map((q, i) => (glyphs[i].codePoints || []).includes(32) || (glyphs[i].codePoints || []).includes(160) ? { ...q, xAdvance: q.xAdvance + wsp * f.unitsPerEm } : q);
+      }
       const width = positions.reduce((s, q) => s + q.xAdvance, 0) * scale;
       return { role: p.role, logical: p.text, glyphs, positions, scale, width, dir: r.dir };
     });

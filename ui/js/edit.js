@@ -201,13 +201,31 @@ export class TextEdits {
         const lead = pool.slice().sort((a, b) => b.str.length - a.str.length)[0];
         const base = lead.transform[5];
         const size = Math.hypot(lead.transform[2], lead.transform[3]) || 10;
+        // wider-than-natural gaps between words (justified lines, added spacing): measured so the edited line keeps them
+        const sorted = vis.slice().sort((a, b) => a.transform[4] - b.transform[4]);
+        const sz = Math.hypot(lead.transform[2], lead.transform[3]) || 10;
+        const gaps = [];
+        let endX = null;
+        for (const it of sorted) {
+          const ix = it.transform[4];
+          if (endX !== null) { const gp = ix - endX; if (gp > sz * 0.1 && gp < sz * 1.5) gaps.push(gp); }
+          endX = Math.max(endX ?? -1e9, ix + it.width);
+        }
+        let wsp = 0;
+        if (gaps.length >= 2) {
+          gaps.sort((a, b) => a - b);
+          const med = gaps[gaps.length >> 1];
+          const natural = /courier|mono|consolas|cousine/i.test(lead.fontName + (p.tc?.styles?.[lead.fontName]?.fontFamily || "")) ? 0.6 : 0.27;
+          const ex = med / sz - natural;
+          if (ex >= 0.12) wsp = Math.min(1, +ex.toFixed(3));
+        }
         const m = buildModel(g);
         const text = m.text.replace(/\n+$/g, "").replace(/\n/g, " ");
         if (!text.trim()) continue;
         const key = `${num}:${Math.round(x0)}:${Math.round(base)}`;
         const c1 = vp.convertToViewportPoint(x0, base - size * 0.25), c2 = vp.convertToViewportPoint(x1, base + size * 0.85);
         o.segs.push({
-          key, num, x0, x1, base, size, text, fontName: lead.fontName, arFont: bAr.n, latFont: bLat.n,
+          key, num, x0, x1, base, size, text, fontName: lead.fontName, arFont: bAr.n, latFont: bLat.n, wsp,
           items: g.map((it) => ({ x: it.transform[4], w: it.width, y: it.transform[5] })),
           D: { x0: Math.min(c1[0], c2[0]), y0: Math.min(c1[1], c2[1]), x1: Math.max(c1[0], c2[0]), y1: Math.max(c1[1], c2[1]) },
           fx: [Math.min(c1[0], c2[0]) / vp.width, Math.min(c1[1], c2[1]) / vp.height, Math.max(c1[0], c2[0]) / vp.width, Math.max(c1[1], c2[1]) / vp.height],
@@ -349,6 +367,7 @@ export class TextEdits {
     el.style.lineHeight = lh + "px";
     el.style.textAlign = (e.align || (e.dir === "rtl" ? "end" : "start")) === "end" ? "right" : (e.align === "center" ? "center" : "left");
     el.style.whiteSpace = "pre";
+    el.style.wordSpacing = e.wsp ? (e.wsp * px) + "px" : "";
     el.dir = e.dir;
     el.style.top = ((s.D.y1 - s.D.y0) * 0 + (this.#baselineY(s) - s.D.y0 + 1.5) * k - ((lh - px * (asc.a + asc.d)) / 2 + px * asc.a)) + "px";
     const align = e.align || (e.dir === "rtl" ? "end" : "start");
@@ -408,7 +427,7 @@ export class TextEdits {
       x0: s.x0, x1: s.x1, baseline: s.base, size: snapSize(s.size),
       color: col.color, bg: col.bg, bold: d.bold, italic: d.italic, ar, lat,
       detected: d.name || (fobj ? "?" : ""), detectedSize: snapSize(s.size),
-      regions: this.#regionsOf(s),
+      regions: this.#regionsOf(s), wsp: s.wsp || 0,
     };
   }
 

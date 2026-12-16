@@ -224,7 +224,7 @@ export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12
       // a new text may hold several lines (Shift+Enter); each is shaped and aligned on its own
       for (const [li, line] of String(e.text).split("\n").entries()) {
         if (!line.trim()) continue;
-        const shaped = shapeLine(line, base, e.size, fk);
+        const shaped = shapeLine(line, base, e.size, fk, e.wsp || 0);
         for (const run of shaped.runs) {
           const f = run.role === "ar" ? arF : latF;
           run.glyphs.forEach((g, i) => {
