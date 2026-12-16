@@ -182,7 +182,7 @@ export async function warmFonts() {
 }
 
 /** Which installed fonts look most like this font file: [{family, style, score 0..1}] best first. */
-export async function matchFontByShape(bytes) {
+export async function matchFontByShape(bytes, ar) {
   if (!isTauri || !bytes || !bytes.length) return [];
-  try { return await T.core.invoke("match_font", bytes); } catch (e) { console.warn(e); return []; }
+  try { return await T.core.invoke("match_font", bytes, { headers: { "x-ar": ar ? "1" : "0" } }); } catch (e) { console.warn(e); return []; }
 }

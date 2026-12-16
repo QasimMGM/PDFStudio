@@ -133,7 +133,7 @@ export function renderProps(force) {
   body.innerHTML = `
     <div class="prop-group"><h3>${esc(t("editLine"))}</h3>
       <div class="hint">${esc(t("editDetected"))}: <b dir="ltr">${esc(e.detected || t("editUnknownFont"))}</b> · ${e.detectedSize} pt</div>
-      <div class="hint">${esc(t("editOrigText"))}: <span dir="auto">${esc(e.orig.length > 60 ? e.orig.slice(0, 60) + "…" : e.orig)}</span></div>
+      ${e.isNew ? "" : `<div class="hint">${esc(t("editOrigText"))}: <span dir="auto">${esc(e.orig.length > 60 ? e.orig.slice(0, 60) + "…" : e.orig)}</span></div>`}
     </div>
     <div class="prop-group"><h3>${esc(t("editFontsSection"))}</h3>
       ${row(t("editArFont"), fontSel("ar", AR_NAMES, e.ar))}
@@ -148,7 +148,7 @@ export function renderProps(force) {
       ${row(t("editAlign"), sel("align", alignOpts, e.align || (e.dir === "rtl" ? "end" : "start")))}
     </div>
     <div class="prop-group">
-      <button class="secondary wide" data-act="editRevert">${esc(t("editRevert"))}</button>
+      ${e.isNew ? "" : `<button class="secondary wide" data-act="editRevert">${esc(t("editRevert"))}</button>`}
       <button class="secondary wide" data-act="editDelete">${esc(t("editDelete"))}</button>
       <div class="hint">${esc(t("editNoteFonts"))}</div>
     </div>`;

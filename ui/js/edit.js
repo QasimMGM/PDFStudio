@@ -7,7 +7,7 @@
 
 import { PX } from "./viewer.js";
 import { buildModel } from "./textmodel.js";
-import { describeFont, paraDir, isArabicCp } from "./textwrite.js";
+import { describeFont, paraDir, isArabicCp, LINE_H } from "./textwrite.js";
 import * as FS from "./fontsrc.js";
 
 const hex2 = (n) => n.toString(16).padStart(2, "0");
@@ -62,6 +62,9 @@ function ascentRatio(family, bold, italic) {
   return { a: 0.95, d: 0.3 };
 }
 
+/** 9.96 → 10, 11.04 → 11: page sizes come from a matrix and carry a tiny rounding error. */
+const snapSize = (v) => { const r = Math.round(v * 2) / 2; return Math.abs(v - r) <= Math.max(0.1, v * 0.01) ? r : Math.round(v * 100) / 100; };
+
 export class TextEdits {
   constructor(view, host) {
     this.view = view; this.host = host;
@@ -75,13 +78,19 @@ export class TextEdits {
     this.ro = new ResizeObserver(() => this.layers.forEach((o, n) => this.layout(n)));
     this.warned = false;
     // fonts finish loading (installed list read, a font file decoded): redraw with the right ones
+    this.docDown = (ev) => {
+      if (!this.active || !this.cur || !this.cur.isNew || this.editor || this.#adding) return;
+      if (ev.target.closest && ev.target.closest(".eseg, .ehandle, #propsBody, #toolstrip, .modal, #palette")) return;
+      this.deselect();
+    };
+    document.addEventListener("pointerdown", this.docDown, true);
     this.offFonts = FS.onFontsChanged(() => {
       if (!this.active) return;
       this.layers.forEach((o, n) => this.renderPage(n));
       if (this.editor && this.cur) this.#styleText(this.editor.ed, this.editor.seg, this.cur);
     });
   }
-  destroy() { this.offFonts && this.offFonts(); }
+  destroy() { this.offFonts && this.offFonts(); document.removeEventListener("pointerdown", this.docDown, true); }
 
   // ------------------------------------------------------------ history
   #snap() { return JSON.stringify([...this.edits.values()]); }
@@ -122,6 +131,7 @@ export class TextEdits {
       o = { p, layer, box, segs: null };
       this.layers.set(p.num, o);
       box.addEventListener("pointerdown", (e) => this.#onDown(e, p.num));
+      box.addEventListener("dblclick", (e) => this.#onDbl(e, p.num));
       this.ro.observe(p.div);
     } else if (!p.div.contains(o.layer)) p.div.append(o.layer);
     o.layer.classList.toggle("on", this.active);
@@ -215,17 +225,20 @@ export class TextEdits {
       el.style.width = (s.D.x1 - s.D.x0 + 2 * pad) * k + "px"; el.style.height = (s.D.y1 - s.D.y0 + 2 * pad) * k + "px";
       if (e) { el.style.background = e.bg; this.#paintText(el, s, e); }
       o.box.append(el);
-      if (e && e.isNew) this.#fitNew(el, s, e, o);
+      if (e && e.isNew) { this.#fitNew(el, s, e, o); if (this.cur && this.cur.key === s.key && !this.editor) this.#addHandles(el, e, num); }
     }
   }
 
   // ------------------------------------------------------------ new text (the "add text" tool)
   /** Box of a new text on screen, from its anchor (the click) and measured width w (page points). */
   #dOf(rec, o, w) {
-    const x0 = rec.dir === "rtl" ? rec.x1 - w : rec.x0, x1 = x0 + w;
+    const align = rec.align || (rec.dir === "rtl" ? "end" : "start");
+    const x0 = align === "end" ? rec.x1 - w : align === "center" ? rec.x0 - w / 2 : rec.x0, x1 = x0 + w;
+    const n = Math.max(1, String(rec.text || "").split("\n").length);
+    const yTop = rec.baseline + rec.size * 0.85, yBot = rec.baseline - (n - 1) * rec.size * LINE_H - rec.size * 0.25;
     const vp = o.vp;
-    const c1 = vp.convertToViewportPoint(x0, rec.baseline - rec.size * 0.25), c2 = vp.convertToViewportPoint(x1, rec.baseline + rec.size * 0.85);
-    return { x0: Math.min(c1[0], c2[0]), y0: Math.min(c1[1], c2[1]), x1: Math.max(c1[0], c2[0]), y1: Math.max(c1[1], c2[1]) };
+    const c1 = vp.convertToViewportPoint(x0, yBot), c2 = vp.convertToViewportPoint(x1, yTop);
+    return { x0: Math.min(c1[0], c2[0]), y0: Math.min(c1[1], c2[1]), x1: Math.max(c1[0], c2[0]), y1: Math.max(c1[1], c2[1]), by: vp.convertToViewportPoint(x0, rec.baseline)[1] };
   }
   #newSegs(num) {
     const o = this.layers.get(num); if (!o || !o.vp) return [];
@@ -233,6 +246,7 @@ export class TextEdits {
     for (const rec of this.edits.values()) {
       if (!rec.isNew || rec.page !== num) continue;
       out.push({ key: rec.key, num, x0: rec.x0, x1: rec.x1, base: rec.baseline, size: rec.size, text: rec.text, isNew: true, styles: {}, items: [], D: this.#dOf(rec, o, rec.w || rec.size * 4) });
+      out[out.length - 1].by = out[out.length - 1].D.by;
     }
     return out;
   }
@@ -241,9 +255,10 @@ export class TextEdits {
     const t = el.querySelector(".etxt"); if (!t) return;
     const w = Math.max(t.scrollWidth / this.#k, e.size * 0.6);
     if (Math.abs(w - (e.w || 0)) > 0.3) e.w = w;
-    s.D = this.#dOf(e, o, e.w);
+    s.D = this.#dOf(e, o, e.w); s.by = s.D.by;
     const k = this.#k, pad = 1.5;
     el.style.left = (s.D.x0 - pad) * k + "px"; el.style.width = (s.D.x1 - s.D.x0 + 2 * pad) * k + "px";
+    el.style.top = (s.D.y0 - pad) * k + "px"; el.style.height = (s.D.y1 - s.D.y0 + 2 * pad) * k + "px";
   }
 
   get adding() { return this.#adding; }
@@ -296,6 +311,7 @@ export class TextEdits {
       bg: "transparent", regions: [], w: base.size * 4,
     };
     const seg = { key: rec.key, num, x0: rec.x0, x1: rec.x1, base: rec.baseline, size: rec.size, text: "", isNew: true, styles: {}, items: [], D: this.#dOf(rec, o, rec.w) };
+    seg.by = seg.D.by;
     this.#beginEdit(seg, rec);
   }
 
@@ -319,10 +335,12 @@ export class TextEdits {
     el.style.fontWeight = f.first.bold ? "700" : "400";
     el.style.fontStyle = f.first.italic ? "italic" : "normal";
     el.style.color = e.color;
-    el.style.lineHeight = px * (asc.a + asc.d) + "px";
+    const lh = e.isNew ? px * LINE_H : px * (asc.a + asc.d);
+    el.style.lineHeight = lh + "px";
+    el.style.textAlign = (e.align || (e.dir === "rtl" ? "end" : "start")) === "end" ? "right" : (e.align === "center" ? "center" : "left");
     el.style.whiteSpace = "pre";
     el.dir = e.dir;
-    el.style.top = ((s.D.y1 - s.D.y0) * 0 + (this.#baselineY(s) - s.D.y0 + 1.5) * k - px * asc.a) + "px";
+    el.style.top = ((s.D.y1 - s.D.y0) * 0 + (this.#baselineY(s) - s.D.y0 + 1.5) * k - ((lh - px * (asc.a + asc.d)) / 2 + px * asc.a)) + "px";
     const align = e.align || (e.dir === "rtl" ? "end" : "start");
     el.style.left = el.style.right = "auto"; el.style.transform = "";
     const W = (s.D.x1 - s.D.x0 + 3) * k;
@@ -332,6 +350,7 @@ export class TextEdits {
     el.style.minWidth = "0";
   }
   #baselineY(s) {   // baseline of the line on screen (page points, from the top)
+    if (s.by !== undefined) return s.by;
     return s.D.y1 - 0.25 * s.size;
   }
   #paintText(box, s, e) {
@@ -358,15 +377,15 @@ export class TextEdits {
     const canvas = o.p.div.querySelector("canvas");
     if (canvas && this.view.rotation === 0) col = sampleColors(canvas, ...s.fx);
     // the same font installed in Windows (or one the user chose for it before) is used for the role of this line's text
-    const m = await FS.matchFont(fobj?.name || "", fobj?.data);
     const hasAr = [...s.text].some((c) => isArabicCp(c.codePointAt(0)));
+    const m = await FS.matchFont(fobj?.name || "", fobj?.data, hasAr);
     const ar = m.ar || (m.sys && hasAr ? m.sys : d.ar), lat = m.lat || (m.sys && !hasAr ? m.sys : d.lat);
     return {
       key: s.key, page: s.num, orig: s.text, text: s.text,
       dir: paraDir(s.text), align: null,
-      x0: s.x0, x1: s.x1, baseline: s.base, size: Math.round(s.size * 100) / 100,
+      x0: s.x0, x1: s.x1, baseline: s.base, size: snapSize(s.size),
       color: col.color, bg: col.bg, bold: d.bold, italic: d.italic, ar, lat,
-      detected: d.name || (fobj ? "?" : ""), detectedSize: Math.round(s.size * 10) / 10,
+      detected: d.name || (fobj ? "?" : ""), detectedSize: snapSize(s.size),
       regions: this.#regionsOf(s),
     };
   }
@@ -390,13 +409,116 @@ export class TextEdits {
     if (!this.active) return;
     if (e.button === 2) { if (this.#adding) { e.preventDefault(); this.setAdding(false); } return; }
     if (this.editor && this.editor.el.contains(e.target)) return;   // clicking inside the open editor
-    if (this.#adding) { e.preventDefault(); e.stopPropagation(); this.#addAt(num, e); return; }
     const el = e.target.closest(".eseg");
-    if (!el) return;
-    const s = [...(this.layers.get(num).segs || []), ...this.#newSegs(num)].find((x) => x.key === el.dataset.key);
+    const s = el ? [...(this.layers.get(num).segs || []), ...this.#newSegs(num)].find((x) => x.key === el.dataset.key) : null;
+    if (s && s.isNew && e.button === 0) {                           // a new text: select it, drag to move
+      e.preventDefault(); e.stopPropagation();
+      this.#commitEditor();
+      const rec = this.edits.get(s.key); if (!rec) return;
+      if (this.cur !== rec) { this.cur = rec; this.renderPage(num); this.host.onSelect(); }
+      this.#startDrag(e, rec, num, "move");
+      return;
+    }
+    if (this.#adding) { e.preventDefault(); e.stopPropagation(); this.#addAt(num, e); return; }
     if (!s) return;
     e.preventDefault(); e.stopPropagation();
     this.#beginEdit(s);
+  }
+
+  #onDbl(e, num) {
+    if (!this.active || this.editor) return;
+    const el = e.target.closest(".eseg"); if (!el) return;
+    const s = this.#newSegs(num).find((x) => x.key === el.dataset.key);
+    if (s) { e.preventDefault(); this.#beginEdit(s); }
+  }
+
+  // ------------------------------------------------------------ selecting, moving, resizing a new text
+  #addHandles(el, rec, num) {
+    for (const c of ["nw", "ne", "sw", "se"]) {
+      const h = document.createElement("div");
+      h.className = "ehandle " + c; h.dataset.c = c;
+      h.addEventListener("pointerdown", (ev) => { ev.preventDefault(); ev.stopPropagation(); this.#startDrag(ev, rec, num, c); });
+      el.append(h);
+    }
+  }
+
+  /** Box of a new text in page points (y up): {l, r, b, t}. */
+  #boxPdf(rec) {
+    const w = rec.w || rec.size * 4, align = rec.align || (rec.dir === "rtl" ? "end" : "start");
+    const l = align === "end" ? rec.x1 - w : align === "center" ? rec.x0 - w / 2 : rec.x0;
+    const n = Math.max(1, String(rec.text || "").split("\n").length);
+    return { l, r: l + w, t: rec.baseline + rec.size * 0.85, b: rec.baseline - (n - 1) * rec.size * LINE_H - rec.size * 0.25 };
+  }
+
+  /**
+   * Drag a new text: "move" (Shift keeps a straight line, Ctrl copies it) or a corner (scales the size).
+   * The whole drag is one undo step.
+   */
+  #startDrag(ev, rec0, num, how) {
+    const o = this.layers.get(num), k = this.#k;
+    const start = { x: ev.clientX, y: ev.clientY };
+    const orig = { x0: rec0.x0, x1: rec0.x1, baseline: rec0.baseline, size: rec0.size, w: rec0.w };
+    const bx = this.#boxPdf(rec0);
+    let target = rec0, moved = false;
+    const fixed = how === "move" ? null : { x: how.includes("w") ? bx.r : bx.l, y: how.includes("n") ? bx.b : bx.t };
+    const bw = Math.max(1, bx.r - bx.l), bh = Math.max(1, bx.t - bx.b);
+    const mv = (m) => {
+      const dx = (m.clientX - start.x) / k, dy = (m.clientY - start.y) / k;
+      if (!moved) {
+        if (Math.hypot(dx, dy) * k < 3) return;
+        moved = true;
+        this.#push();
+        if (how === "move" && (m.ctrlKey || m.metaKey)) {                       // Ctrl: copy, and drag the copy
+          target = { ...rec0, key: `new:${num}:${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}` };
+          this.edits.set(target.key, target); this.cur = target;
+        }
+      }
+      if (how === "move") {
+        let mx = dx, my = dy;
+        if (m.shiftKey) { if (Math.abs(dx) >= Math.abs(dy)) my = 0; else mx = 0; }   // Shift: straight line
+        target.x0 = orig.x0 + mx; target.x1 = orig.x1 + mx; target.baseline = orig.baseline - my;
+      } else {
+        const r = o.box.getBoundingClientRect();
+        const [px, py] = o.vp.convertToPdfPoint((m.clientX - r.left) / k, (m.clientY - r.top) / k);
+        const f = Math.min(20, Math.max(0.2, Math.max(Math.abs(px - fixed.x) / bw, Math.abs(py - fixed.y) / bh)));
+        target.size = Math.max(1, orig.size * f);
+        target.x0 = target.x1 = fixed.x + (orig.x0 - fixed.x) * f;
+        target.baseline = fixed.y + (orig.baseline - fixed.y) * f;
+        target.w = (orig.w || orig.size * 4) * f;
+      }
+      target.touched = true; this.dirty = true;
+      this.renderPage(num); this.host.onChange();
+    };
+    const up = () => {
+      document.removeEventListener("pointermove", mv, true); document.removeEventListener("pointerup", up, true);
+      if (moved) {
+        if (how !== "move") target.size = Math.round(target.size * 10) / 10;
+        this.renderPage(num); this.host.onSelect();
+      }
+    };
+    document.addEventListener("pointermove", mv, true); document.addEventListener("pointerup", up, true);
+  }
+
+  hasSelectedNew() { return !!(this.active && this.cur && this.cur.isNew && this.edits.has(this.cur.key) && !this.editor); }
+  /** Arrow keys: move the selected new text (page points). */
+  nudge(dx, dy) {
+    const r = this.cur; if (!r || !r.isNew) return;
+    this.#push(); r.x0 += dx; r.x1 += dx; r.baseline -= dy; this.dirty = true;
+    this.renderPage(r.page); this.host.onChange();
+  }
+  editSelected() { const r = this.cur; if (!r || !r.isNew) return; const s = this.#newSegs(r.page).find((x) => x.key === r.key); if (s) this.#beginEdit(s); }
+  deselect() { if (!this.cur) return; this.cur = null; this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect(); }
+  removeSelected() {
+    const r = this.cur; if (!r || !r.isNew || !this.edits.has(r.key)) return;
+    this.#push(); this.edits.delete(r.key); this.cur = null; this.dirty = true;
+    this.renderPage(r.page); this.host.onChange(); this.host.onSelect();
+  }
+  duplicateSelected() {
+    const r = this.cur; if (!r || !r.isNew) return;
+    this.#push();
+    const c = { ...r, key: `new:${r.page}:${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, x0: r.x0 + 10, x1: r.x1 + 10, baseline: r.baseline - 10 };
+    this.edits.set(c.key, c); this.cur = c; this.dirty = true;
+    this.renderPage(r.page); this.host.onChange(); this.host.onSelect();
   }
 
   async #beginEdit(s, preset) {
@@ -427,13 +549,18 @@ export class TextEdits {
     o.box.append(el);
     this.editor = { el, ed, seg: s, rec, existed, before: rec.text };
     ed.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") { ev.preventDefault(); this.#commitEditor(); }
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        if (ev.shiftKey && rec.isNew) document.execCommand("insertLineBreak");   // Shift+Enter: next line
+        else this.#commitEditor();
+      }
       else if (ev.key === "Escape") { ev.preventDefault(); this.#cancelEditor(); }
       ev.stopPropagation();
     });
     ed.addEventListener("paste", (ev) => {
       ev.preventDefault();
-      const txt = (ev.clipboardData || window.clipboardData).getData("text").replace(/[\r\n]+/g, " ");
+      let txt = (ev.clipboardData || window.clipboardData).getData("text").replace(/\r/g, "");
+      if (!rec.isNew) txt = txt.replace(/\n+/g, " ");
       document.execCommand("insertText", false, txt);
     });
     ed.addEventListener("blur", () => setTimeout(() => { if (this.editor && this.editor.ed === ed && !ed.matches(":focus")) this.#commitEditor(); }, 120));
@@ -441,6 +568,12 @@ export class TextEdits {
     const r = document.createRange(); r.selectNodeContents(ed);
     const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
     this.host.onSelect();
+  }
+
+  /** Text typed in the editor. A new text may have several lines (Shift+Enter); an edited line never does. */
+  #typed(ed, multi) {
+    const raw = ed.ed.innerText.replace(/\r/g, "");
+    return multi ? raw.replace(/\n+$/g, "") : raw.replace(/[\r\n]+/g, " ");
   }
 
   #cancelEditor() {
@@ -453,8 +586,8 @@ export class TextEdits {
   #commitEditor() {
     const ed = this.editor; if (!ed) return;
     this.editor = null;
-    const text = ed.ed.innerText.replace(/[\r\n]+/g, " ");
     const rec = ed.rec;
+    const text = this.#typed(ed, !!rec.isNew);
     const widthPt = ed.ed.scrollWidth / this.#k;      // measured while the editor is still on the page
     ed.el.remove();
     const changed = text !== ed.before;
@@ -478,7 +611,7 @@ export class TextEdits {
     const rec = this.cur; if (!rec) return;
     if (ed && ed.rec === rec) {
       // keep what has been typed so far
-      const typed = ed.ed.innerText.replace(/[\r\n]+/g, " ");
+      const typed = this.#typed(ed, !!rec.isNew);
       Object.assign(rec, patch);
       rec.touched = true; if ("dir" in patch) rec.dirLocked = true;
       this.#styleText(ed.ed, ed.seg, rec);
@@ -508,6 +641,7 @@ export class TextEdits {
   /** Remove the text of the line completely. */
   deleteText() {
     const rec = this.cur; if (!rec) return;
+    if (rec.isNew) { this.#cancelEditor(); this.removeSelected(); return; }
     if (this.editor) { this.editor.ed.textContent = ""; this.#commitEditor(); }
     else { this.#push(); rec.text = ""; this.edits.set(rec.key, rec); this.dirty = true; this.renderPage(rec.page); this.host.onChange(); }
     this.host.onSelect();

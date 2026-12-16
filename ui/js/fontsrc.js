@@ -94,16 +94,16 @@ const MIN_SHAPE = 0.15;               // below this nothing really resembles the
  *  2. the installed font with the same name
  *  3. otherwise the installed font whose letter shapes are closest to the font inside the PDF
  */
-export async function matchFont(rawName, fontData) {
+export async function matchFont(rawName, fontData, ar) {
   const out = {};
   const mine = jget(MAP_KEY, {})[baseOf(rawName)];
   if (mine) { if (mine.ar && keyKnown(mine.ar)) out.ar = mine.ar; if (mine.lat && keyKnown(mine.lat)) out.lat = mine.lat; }
   const s = matchInstalled(rawName);
   if (s) out.sys = s;
   else if (fontData && fontData.length && platform.isTauri) {
-    const ck = baseOf(rawName) || String(rawName);
+    const ck = (baseOf(rawName) || String(rawName)) + (ar ? "|ar" : "");
     if (!shapeCache.has(ck)) {
-      shapeCache.set(ck, platform.matchFontByShape(fontData).then((r) => {
+      shapeCache.set(ck, platform.matchFontByShape(fontData, ar).then((r) => {
         const top = (r || []).find((m) => byFamily.has(m.family));
         return top && top.score >= MIN_SHAPE ? "fam:" + top.family : null;
       }));

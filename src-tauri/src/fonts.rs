@@ -165,20 +165,21 @@ pub struct Match {
     pub score: f32,
 }
 
-fn build_index(dirs: &[PathBuf]) -> Vec<(FontFace, Vec<Desc>)> {
+fn build_index(dirs: &[PathBuf]) -> Vec<(FontFace, Vec<Desc>, bool)> {
     let mut v = Vec::new();
     for f in list_in(dirs) {
         let len = std::fs::metadata(&f.path).map(|m| m.len()).unwrap_or(0);
         if len == 0 || len > 25 * 1024 * 1024 { continue; }
         if let Ok(data) = std::fs::read(&f.path) {
             let d = describe(&data, f.index, 8000);
-            if d.len() >= 30 { v.push((f, d)); }
+            let ar = ttf_parser::Face::parse(&data, f.index).map(|face| [0x0627u32, 0x0644, 0x0645, 0x064A].iter().all(|c| char::from_u32(*c).and_then(|ch| face.glyph_index(ch)).is_some())).unwrap_or(false);
+            if d.len() >= 30 { v.push((f, d, ar)); }
         }
     }
     v
 }
 
-static INDEX: std::sync::OnceLock<Vec<(FontFace, Vec<Desc>)>> = std::sync::OnceLock::new();
+static INDEX: std::sync::OnceLock<Vec<(FontFace, Vec<Desc>, bool)>> = std::sync::OnceLock::new();
 
 /// Read the fingerprints of all installed fonts (once; later calls return at once).
 pub fn warm() { INDEX.get_or_init(|| build_index(&font_dirs())); }
@@ -196,7 +197,10 @@ fn score_against(sample: &[Desc], cand: &[Desc]) -> f32 {
     total / sample.len() as f32
 }
 
-fn rank(index: &[(FontFace, Vec<Desc>)], embedded: &[u8]) -> Vec<Match> {
+fn rank(all_index: &[(FontFace, Vec<Desc>, bool)], embedded: &[u8], arabic: bool) -> Vec<Match> {
+    let filtered: Vec<&(FontFace, Vec<Desc>, bool)> = all_index.iter().filter(|e| !arabic || e.2).collect();
+    let index: Vec<(FontFace, Vec<Desc>, bool)> = if filtered.is_empty() { all_index.to_vec() } else { filtered.into_iter().cloned().collect() };
+    let index = &index[..];
     let all = describe(embedded, 0, 8000);
     if all.len() < 8 { return Vec::new(); }
     let step = (all.len() as f32 / 150.0).max(1.0);
@@ -207,7 +211,7 @@ fn rank(index: &[(FontFace, Vec<Desc>)], embedded: &[u8]) -> Vec<Match> {
     std::thread::scope(|sc| {
         let hs: Vec<_> = index.chunks(chunk).enumerate().map(|(ci, part)| {
             let sample = &sample;
-            sc.spawn(move || part.iter().enumerate().map(|(i, (_, d))| (ci * chunk + i, score_against(sample, d))).collect::<Vec<_>>())
+            sc.spawn(move || part.iter().enumerate().map(|(i, (_, d, _))| (ci * chunk + i, score_against(sample, d))).collect::<Vec<_>>())
         }).collect();
         for h in hs { if let Ok(v) = h.join() { scores.extend(v); } }
     });
@@ -223,10 +227,10 @@ fn rank(index: &[(FontFace, Vec<Desc>)], embedded: &[u8]) -> Vec<Match> {
 }
 
 /// Best matches among the installed fonts for a font file taken from a PDF.
-pub fn match_embedded(embedded: &[u8]) -> Vec<Match> {
+pub fn match_embedded(embedded: &[u8], arabic: bool) -> Vec<Match> {
     warm();
-    rank(INDEX.get().map(|v| v.as_slice()).unwrap_or(&[]), embedded)
+    rank(INDEX.get().map(|v| v.as_slice()).unwrap_or(&[]), embedded, arabic)
 }
 
 /// Same, over the fonts of given folders (used by tests).
-pub fn match_in(dirs: &[PathBuf], embedded: &[u8]) -> Vec<Match> { rank(&build_index(dirs), embedded) }
+pub fn match_in(dirs: &[PathBuf], embedded: &[u8], arabic: bool) -> Vec<Match> { rank(&build_index(dirs), embedded, arabic) }

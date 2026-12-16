@@ -434,3 +434,11 @@ body.focus #tabbar, body.focus #modebar, body.focus #toolstrip, body.focus #side
 .fc-item:hover, .fc-item.hl { background: var(--accent-soft); }
 .fc-item.cur { font-weight: 600; color: var(--accent); }
 .fc-file { margin-top: 4px; border-top: 1px solid var(--border); border-radius: 0 0 5px 5px; direction: inherit; text-align: start; }
+
+/* selected new text: corner handles */
+.ehandle { position: absolute; width: 9px; height: 9px; background: #fff; border: 1.5px solid var(--accent); border-radius: 2px; transform: translate(-50%, -50%); z-index: 4; pointer-events: auto; }
+.ehandle.nw { left: 0; top: 0; cursor: nwse-resize; } .ehandle.se { left: 100%; top: 100%; cursor: nwse-resize; }
+.ehandle.ne { left: 100%; top: 0; cursor: nesw-resize; } .ehandle.sw { left: 0; top: 100%; cursor: nesw-resize; }
+.edit-layer.on .eseg.sel { cursor: move; }
+/* the detected font name can be selected and copied */
+#propsBody .prop-group .hint, #propsBody .prop-group .hint b { -webkit-user-select: text; user-select: text; cursor: text; }

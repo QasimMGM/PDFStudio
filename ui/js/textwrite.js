@@ -134,6 +134,9 @@ const utf16hex = (s) => "FEFF" + [...s].map((c) => { const cp = c.codePointAt(0)
  * Content-stream text for a shaped line.
  * xStart: left edge of the line, y: baseline, fontName(role) -> resource name, rgb: [r,g,b] 0..1.
  */
+/** Line spacing of a new multi-line text, as a multiple of the font size. */
+export const LINE_H = 1.2;
+
 export function lineOps(shaped, xStart, y, size, rgb, fontName, styleOf) {
   const col = rgb.map(n3).join(" ");
   let s = "q\n" + col + " rg\n" + col + " RG\n";

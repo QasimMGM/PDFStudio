@@ -6,7 +6,7 @@
 
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { stripText, mul } from "./content-edit.js";
-import { shapeLine, lineOps, paraDir } from "./textwrite.js";
+import { shapeLine, lineOps, paraDir, LINE_H } from "./textwrite.js";
 
 const { PDFName, PDFArray, PDFDict, PDFRawStream, PDFStream, PDFRef, decodePDFRawStream } = PL;
 
@@ -216,24 +216,28 @@ export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12
       if (!e.text || !e.text.trim()) continue;
       const base = e.dir || paraDir(e.text);
       const bold = !!e.bold, italic = !!e.italic;
-      const arF = await getFont("ar", e.ar || "sans", bold, false, e.detected);
+      const arF = await getFont("ar", e.ar || "sans", bold, italic, e.detected);
       const latF = await getFont("lat", e.lat || "sans", bold, italic, e.detected);
       const fk = (role) => (role === "ar" ? arF : latF).fk;
-      const shaped = shapeLine(e.text, base, e.size, fk);
-      for (const run of shaped.runs) {
-        const f = run.role === "ar" ? arF : latF;
-        run.glyphs.forEach((g, i) => {
-          if (g.codePoints && g.codePoints.length) f.uni.set(g.id, g.codePoints); else f.blank.add(g.id);
-          // the shaper may change a glyph's advance (marks: 0, joined letters: shifted): readers should measure the same
-          { const q = run.positions[i]; f.adv.set(g.id, q.xAdvance > 0 ? q.xAdvance - (q.xOffset || 0) : 0); }
-        });
-      }
-      let x = e.x0;
-      const align = e.align || (base === "rtl" ? "end" : "start");
-      if (align === "end") x = e.x1 - shaped.width;
-      else if (align === "center") x = (e.x0 + e.x1) / 2 - shaped.width / 2;
       const rgb = hexRgb(e.color);
-      ops += lineOps(shaped, x, e.baseline, e.size, rgb, (role) => (role === "ar" ? arF : latF).name, (role) => (role === "ar" ? arF : latF));
+      const align = e.align || (base === "rtl" ? "end" : "start");
+      // a new text may hold several lines (Shift+Enter); each is shaped and aligned on its own
+      for (const [li, line] of String(e.text).split("\n").entries()) {
+        if (!line.trim()) continue;
+        const shaped = shapeLine(line, base, e.size, fk);
+        for (const run of shaped.runs) {
+          const f = run.role === "ar" ? arF : latF;
+          run.glyphs.forEach((g, i) => {
+            if (g.codePoints && g.codePoints.length) f.uni.set(g.id, g.codePoints); else f.blank.add(g.id);
+            // the shaper may change a glyph's advance (marks: 0, joined letters: shifted): readers should measure the same
+            { const q = run.positions[i]; f.adv.set(g.id, q.xAdvance > 0 ? q.xAdvance - (q.xOffset || 0) : 0); }
+          });
+        }
+        let x = e.x0;
+        if (align === "end") x = e.x1 - shaped.width;
+        else if (align === "center") x = (e.x0 + e.x1) / 2 - shaped.width / 2;
+        ops += lineOps(shaped, x, e.baseline - li * e.size * LINE_H, e.size, rgb, (role) => (role === "ar" ? arF : latF).name, (role) => (role === "ar" ? arF : latF));
+      }
       page.node.setFontDictionary(PDFName.of(arF.name), arF.pdf.ref);
       page.node.setFontDictionary(PDFName.of(latF.name), latF.pdf.ref);
     }

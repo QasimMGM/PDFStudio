@@ -654,7 +654,8 @@ const COMMANDS = {
   ...Object.fromEntries(Object.entries(AUI.TOOL_CMD).map(([tool, id]) => [id, () => toolCmd(tool)])),
   undo: () => (mode === "edit" ? active?.edits.undo() : active?.ann.undo()), redo: () => (mode === "edit" ? active?.edits.redo() : active?.ann.redo()),
   save: () => saveTab(active, {}), saveAs: () => saveTab(active, { as: true }), saveFlat: () => saveTab(active, { flat: true }),
-  deleteSel: () => active?.ann.removeSelected(), duplicateSel: () => active?.ann.selected && active.ann.duplicate(active.ann.sel),
+  deleteSel: () => (mode === "edit" ? active?.edits.removeSelected() : active?.ann.removeSelected()),
+  duplicateSel: () => (mode === "edit" ? active?.edits.duplicateSelected() : active?.ann.selected && active.ann.duplicate(active.ann.sel)),
   modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"),
 };
 const EDIT_ONLY = new Set(["toolAddText"]);
@@ -743,6 +744,12 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && document.body.classList.contains("focus")) { toggleFocus(false); e.preventDefault(); return; }
   const combo = comboFromEvent(e);
   if (!combo) return;
+  if (mode === "edit" && active && !e.target.matches("input, textarea, select, [contenteditable]") && active.edits.hasSelectedNew()) {
+    const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.code];
+    if (d && !e.ctrlKey && !e.altKey) { const m = e.shiftKey ? 10 : 1; e.preventDefault(); active.edits.nudge(d[0] * m, d[1] * m); return; }
+    if (combo === "Enter") { e.preventDefault(); active.edits.editSelected(); return; }
+    if (combo === "Escape") { e.preventDefault(); active.edits.deselect(); return; }
+  }
   if (mode === "annotate" && active && !e.target.matches("input, textarea, select, [contenteditable]")) {
     const a = active.ann;
     if (combo === "Ctrl+Shift+KeyZ") { e.preventDefault(); a.redo(); return; }
@@ -757,7 +764,7 @@ document.addEventListener("keydown", (e) => {
     if (shortcutOf(id) !== combo && !(ALIASES[id] || []).includes(combo)) continue;
     if (inField && (NATIVE_IN_FIELD.has(id) || !/^(Ctrl|Alt)\+|^F\d+$/.test(combo))) return;
     if (EDIT_ONLY.has(id) && (mode !== "edit" || !active)) continue;
-    if (ANNOT_ONLY.has(id) && (mode !== "annotate" || !active) && !(mode === "edit" && active && (id === "undo" || id === "redo"))) continue;
+    if (ANNOT_ONLY.has(id) && (mode !== "annotate" || !active) && !(mode === "edit" && active && ["undo", "redo", "deleteSel", "duplicateSel"].includes(id))) continue;
     if (NEEDS_DOC.has(id) && !active) return;
     e.preventDefault();
     run(id);

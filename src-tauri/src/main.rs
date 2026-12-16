@@ -130,7 +130,8 @@ async fn match_font(request: tauri::ipc::Request<'_>) -> Result<Vec<fonts::Match
         tauri::ipc::InvokeBody::Raw(d) => d.clone(),
         _ => return Err("expected raw bytes".to_string()),
     };
-    tauri::async_runtime::spawn_blocking(move || fonts::match_embedded(&data)).await.map_err(|e| e.to_string())
+    let arabic = request.headers().get("x-ar").map(|v| v.as_bytes() == b"1").unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || fonts::match_embedded(&data, arabic)).await.map_err(|e| e.to_string())
 }
 
 fn main() {
