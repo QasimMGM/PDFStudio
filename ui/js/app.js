@@ -22,7 +22,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 // ===================================================================== settings
 const DEFAULT_SHORTCUTS = {
-  open: "Ctrl+KeyO", closeTab: "Ctrl+KeyW", nextTab: "Ctrl+Tab", prevTab: "Ctrl+Shift+Tab",
+  open: "Ctrl+KeyO", goHome: "Alt+KeyH", closeTab: "Ctrl+KeyW", nextTab: "Ctrl+Tab", prevTab: "Ctrl+Shift+Tab",
   find: "Ctrl+KeyF", palette: "Ctrl+KeyK",
   zoomIn: "Equal", zoomOut: "Minus", fitWidth: "Digit0", fitPage: "Digit9", actualSize: "Digit1",
   nextPage: "ArrowRight", prevPage: "ArrowLeft", firstPage: "Home", lastPage: "End",
@@ -214,20 +214,28 @@ $("recentList").addEventListener("click", (e) => {
 });
 
 // ===================================================================== tabs
+let homeOpen = false;   // the "Home" tab (the welcome screen) sits first in the tab bar once opened
 function renderTabs() {
-  $("tabs").innerHTML = tabs.map((x) => `
+  const home = homeOpen ? `<div class="tab home${active ? "" : " active"}" role="tab" aria-selected="${!active}" data-home="1">
+      <span class="tab-name">${esc(t("homeTab"))}</span>
+      <button class="tab-close" data-close-home="1" aria-label="${esc(t("closeTab"))}" title="${esc(t("closeTab"))}">${icon("close")}</button>
+    </div>` : "";
+  $("tabs").innerHTML = home + tabs.map((x) => `
     <div class="tab${x === active ? " active" : ""}" role="tab" aria-selected="${x === active}" data-id="${x.id}" title="${esc(x.ref.path || x.name)}">
       <span class="tab-name">${x.ann?.dirty || x.edits?.dirty ? "• " : ""}${esc(x.name)}</span>
       <button class="tab-close" data-close="${x.id}" aria-label="${esc(t("closeTab"))}" title="${esc(t("closeTab"))}">${icon("close")}</button>
     </div>`).join("");
 }
 $("tabs").addEventListener("click", (e) => {
+  if (e.target.closest("[data-close-home]")) { closeHome(); return; }
+  if (e.target.closest("[data-home]")) { goHome(); return; }
   const c = e.target.closest("[data-close]");
   if (c) { closeTab(tabs.find((x) => x.id === +c.dataset.close)); return; }
   const tb = e.target.closest(".tab");
   if (tb) activateTab(tabs.find((x) => x.id === +tb.dataset.id));
 });
 $("tabs").addEventListener("auxclick", (e) => {
+  if (e.button === 1 && e.target.closest("[data-home]")) { closeHome(); return; }
   const tb = e.target.closest(".tab");
   if (tb && e.button === 1) closeTab(tabs.find((x) => x.id === +tb.dataset.id));
 });
@@ -277,6 +285,20 @@ function closeTab(tab, force) {
     if (next) activateTab(next);
     else showWelcome();
   } else renderTabs();
+}
+
+/** Open the Home tab (once) at the start of the tab bar, or just switch to it if it is already open. Files stay open. */
+function goHome() {
+  homeOpen = true;
+  if (!active) { renderTabs(); $("welcome").hidden = false; return; }
+  for (const x of tabs) x.view.el.hidden = true;
+  active = null;
+  showWelcome();
+}
+function closeHome() {
+  homeOpen = false;
+  if (active) { renderTabs(); return; }
+  if (tabs.length) activateTab(tabs[0]); else showWelcome();
 }
 
 function showWelcome() {
@@ -624,6 +646,7 @@ $("propsExpand").addEventListener("click", () => setPropsCollapsed(false));
 const COMMANDS = {
   open: openDialog,
   closeTab: () => active && closeTab(active),
+  goHome: () => goHome(),
   nextTab: () => { if (tabs.length > 1) activateTab(tabs[(tabs.indexOf(active) + 1) % tabs.length]); },
   prevTab: () => { if (tabs.length > 1) activateTab(tabs[(tabs.indexOf(active) - 1 + tabs.length) % tabs.length]); },
   find: () => { setSideCollapsed(false); setSidePanel("search"); $("searchInput").focus(); $("searchInput").select(); },
@@ -982,6 +1005,7 @@ const openAbout = () => openHelp("about");
 $("btnOpen").addEventListener("click", openDialog);
 $("btnNewTab").addEventListener("click", openDialog);
 $("welcomeOpen").addEventListener("click", openDialog);
+$("brand").addEventListener("click", goHome);
 $("btnPalette").addEventListener("click", openPalette);
 $("btnSettings").addEventListener("click", () => openSettings());
 $("btnHelp").addEventListener("click", () => openHelp());

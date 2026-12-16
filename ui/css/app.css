@@ -71,6 +71,8 @@ kbd { font-family: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid
 #tabbar { display: flex; align-items: flex-end; gap: 2px; padding: 0 10px; background: var(--chrome); border-bottom: 1px solid var(--border-2); min-width: 0; }
 .brand { display: flex; align-items: center; gap: 8px; height: 40px; padding-inline-end: 14px; font-weight: 700; color: var(--accent); flex: none; }
 .brand img { width: 22px; height: 22px; }
+.brand { cursor: pointer; user-select: none; }
+.brand:hover span:not(.ver) { text-decoration: underline; }
 #tabs { display: flex; align-items: flex-end; gap: 2px; min-width: 0; overflow: hidden; flex: 0 1 auto; }
 .tab { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 8px 0 12px; padding-inline: 12px 6px; max-width: 240px; min-width: 90px; flex: 0 1 240px;
   border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0; color: var(--muted); background: none; }
