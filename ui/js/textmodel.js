@@ -23,7 +23,28 @@ export function charClass(c) {
 }
 
 /** Reorder one visual line (array of {c, src}) into logical order. */
+const OPEN = "([{«<", CLOSE = ")]}»>";
+/** Are the brackets of a logical-order line properly paired (opener before closer)? */
+function bracketsBalanced(arr) {
+  const d = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0 };
+  let any = false;
+  for (const x of arr) {
+    const o = OPEN.indexOf(x.c), c = CLOSE.indexOf(x.c);
+    if (o >= 0) { d[o]++; any = true; }
+    else if (c >= 0) { any = true; if (--d[c] < 0) return false; }
+  }
+  return !any || Object.values(d).every((v) => v === 0);
+}
+
 function visualToLogical(chars) {
+  const a = visualToLogicalM(chars, true);
+  if (bracketsBalanced(a)) return a;
+  // some producers (Word) store brackets as the logical character, others (browsers) as the drawn, mirrored one
+  const b = visualToLogicalM(chars, false);
+  return bracketsBalanced(b) ? b : a;
+}
+
+function visualToLogicalM(chars, mirror) {
   let r = 0, first = null, last = null;
   for (const x of chars) {
     const k = charClass(x.c);
@@ -40,7 +61,7 @@ function visualToLogical(chars) {
     let i = 0;
     while (i < rev.length) {
       if (cls[i] !== "L") {
-        const m = MIRROR[rev[i].c];
+        const m = mirror ? MIRROR[rev[i].c] : null;
         out.push(m ? { c: m, src: rev[i].src } : rev[i]);
         i++; continue;
       }
@@ -160,14 +181,19 @@ export function buildModel(items) {
       // (pdf.js sometimes glues a space to the mark: " ً")
       if (L.angle === 0 && /^\s*\p{M}+\s*$/u.test(s)) { g.markStr = s; marks.push(g); continue; }
       const floater = narrow(g);
-      if (L.angle === 0 && prevEnd !== null && !floater && !prevFloater) {
-        const gap = g.x - prevEnd;
-        const last = vis[vis.length - 1];
-        if (gap > g.h * 0.22 && last && last.c !== " " && s[0] !== " ") vis.push({ c: " ", src: null });
-      }
       // a multi-character RTL item is already in logical order inside pdf.js → make it visual
       const chars = [...s].map((c, off) => ({ c, src: [g.idx, off], marks: null })).filter((o) => o.c !== "\u200b");
       if (g.it.dir === "rtl" && chars.length > 1 && !/^[\p{N}\s]+$/u.test(s)) chars.reverse();   // digit runs are always drawn left-to-right
+      if (L.angle === 0 && prevEnd !== null) {
+        const gap = g.x - prevEnd;
+        const last = vis[vis.length - 1];
+        const first = chars[0];   // the char drawn first (leftmost) – after reversing, not the string's first char
+        const arPair = last && first && /\p{Script=Arabic}/u.test(last.c) && /\p{Script=Arabic}/u.test(first.c);
+        // next to a raised/lowered letter the gaps are unreliable, so only a clearly wide gap counts as a space;
+        // between two Arabic letters even a small clear gap is a word boundary (letters that join touch each other)
+        const need = floater || prevFloater ? 0.4 : arPair ? 0.12 : 0.22;
+        if (gap > g.h * need && last && last.c !== " " && first && first.c !== " ") vis.push({ c: " ", src: null });
+      }
       vis.push(...chars);
       if (chars.length === 1 && chars[0].c !== " ") bases.push([chars[0], g.x, g.x + g.w, g.idx]);
       // pdf.js adds blank "space" items that can stretch over a whole gap: they must not hide real gaps
