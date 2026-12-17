@@ -7,6 +7,7 @@
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { stripText, mul } from "./content-edit.js";
 import { shapeLine, lineOps, paraDir, LINE_H } from "./textwrite.js";
+import { listImages, rewrite, newImageOps } from "./image-edit.js";
 
 const { PDFName, PDFArray, PDFDict, PDFRawStream, PDFStream, PDFRef, decodePDFRawStream } = PL;
 
@@ -140,9 +141,79 @@ function patchWidths(doc, font) {
  * resolveFont(role, key, bold, italic, hint) -> Promise<{id, bytes, ext, note?}>  (see fontsrc.js)
  * Returns a report: [{id, removed:boolean, covered:boolean}]
  */
-export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12 * 1024 * 1024) {
+/** The pictures a page draws directly (for the editor): [{idx, kind, rect, aligned, …}] in page space. */
+export function pageImages(doc, page) {
+  const src = pageContent(doc, page);
+  const res = page.node.Resources();
+  const xo = res ? res.lookup(PDFName.of("XObject")) : null;
+  const isImg = (name) => {
+    const o = xo instanceof PDFDict ? xo.lookup(PDFName.of(name)) : null;
+    const st = o instanceof PDFStream ? o.dict.lookup(PDFName.of("Subtype")) : null;
+    return !!st && st.toString() === "/Image";
+  };
+  return listImages(src, isImg);
+}
+
+/**
+ * Picture changes: move / resize / copy / delete / replace pictures that are already on the page,
+ * and draw brand-new ones. recs: [{page, idx, srcIdx, isCopy, deleted, x0,y0,x1,y1, repl}] (page space, y up),
+ * data: Map(replId → {bytes, mime, w, h}).
+ */
+async function applyImages(doc, pages, recs, data) {
+  const byPage = new Map();
+  for (const r of recs) { if (!byPage.has(r.page)) byPage.set(r.page, []); byPage.get(r.page).push(r); }
+  const embedded = new Map();
+  const report = { images: 0 };
+  for (const [pn, list] of byPage) {
+    const page = pages[pn - 1]; if (!page) continue;
+    const src = pageContent(doc, page);
+    const res = page.node.Resources();
+    const xo = res ? res.lookup(PDFName.of("XObject")) : null;
+    const isImg = (name) => {
+      const o = xo instanceof PDFDict ? xo.lookup(PDFName.of(name)) : null;
+      const st = o instanceof PDFStream ? o.dict.lookup(PDFName.of("Subtype")) : null;
+      return !!st && st.toString() === "/Image";
+    };
+    const found = listImages(src, isImg);
+    const names = new Map();
+    const replOf = async (id) => {
+      const d = data.get(id); if (!d) return null;
+      if (!embedded.has(id)) embedded.set(id, d.mime === "image/jpeg" ? await doc.embedJpg(d.bytes) : await doc.embedPng(d.bytes));
+      const img = embedded.get(id);
+      const k = pn + ":" + id;
+      if (!names.has(k)) names.set(k, page.node.newXObject("PSImg", img.ref).decodeText());
+      return { name: names.get(k), w: img.width, h: img.height };
+    };
+    const rect = (r) => ({ x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 });
+    const plan = new Map();
+    const get = (i) => { if (!plan.has(i)) plan.set(i, { copies: [] }); return plan.get(i); };
+    let extra = "";
+    for (const r of list) {
+      if (r.srcIdx === -1) {                                   // a brand-new picture
+        if (r.deleted) continue;
+        const rp = await replOf(r.repl); if (!rp) continue;
+        extra += newImageOps(rp.name, rect(r)); report.images++;
+      } else if (r.isCopy) {
+        if (r.deleted || !found[r.srcIdx]) continue;
+        get(r.srcIdx).copies.push({ rect: rect(r), repl: r.repl ? await replOf(r.repl) : null }); report.images++;
+      } else {
+        if (!found[r.idx]) continue;
+        const p = get(r.idx);
+        p.deleted = !!r.deleted; p.rect = rect(r); p.repl = r.repl ? await replOf(r.repl) : null; report.images++;
+      }
+    }
+    const text = rewrite(src, found, plan);
+    const ctx = doc.context;
+    const stream = ctx.register(ctx.flateStream(fromL1("q\n" + text + "\nQ\n" + extra)));
+    page.node.set(PDFName.of("Contents"), ctx.obj([stream]));
+  }
+  return report;
+}
+
+export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12 * 1024 * 1024, imageEdits = null) {
   doc.registerFontkit(fontkit);
   const pages = doc.getPages();
+  if (imageEdits && imageEdits.recs.length) await applyImages(doc, pages, imageEdits.recs, imageEdits.data);
   const fontCache = new Map();        // font id -> embedded font
   const choice = new Map();           // role|key|style -> embedded font
   const notes = new Set();

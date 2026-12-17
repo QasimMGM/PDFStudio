@@ -115,13 +115,13 @@ function fromB64(dataUrl) { const s = atob(dataUrl.slice(dataUrl.indexOf(",") + 
  * Build the final PDF: base file + every annotation.
  * flattenAll: draw everything into the pages (no annotations left).
  */
-export async function buildPdf(baseBytes, items, imgs, { flattenAll = false, edits = [] } = {}) {
+export async function buildPdf(baseBytes, items, imgs, { flattenAll = false, edits = [], imageEdits = null } = {}) {
   const doc = await PDFDocument.load(baseBytes, { updateMetadata: false });
   const ctx = doc.context;
   const pages = doc.getPages();
   // text edits first: they rewrite the page content, annotations are added on top afterwards
   let editReport = [];
-  if (edits.length) editReport = await applyEdits(doc, edits, resolveFont, globalThis.fontkit);
+  if (edits.length || (imageEdits && imageEdits.recs.length)) editReport = await applyEdits(doc, edits, resolveFont, globalThis.fontkit, undefined, imageEdits);
   const imgCache = new Map();
   const embed = async (id) => {
     if (!imgCache.has(id)) imgCache.set(id, await doc.embedPng(fromB64(imgs.get(id))));

@@ -444,3 +444,14 @@ body.focus #tabbar, body.focus #modebar, body.focus #toolstrip, body.focus #side
 .edit-layer.on .eseg.sel { cursor: move; }
 /* the detected font name can be selected and copied */
 #propsBody .prop-group .hint, #propsBody .prop-group .hint b { -webkit-user-select: text; user-select: text; cursor: text; }
+
+/* pictures in Edit mode */
+.eimg { position: absolute; box-sizing: border-box; pointer-events: none; }
+.edit-layer.on .eimg { pointer-events: auto; cursor: pointer; }
+.edit-layer.on .eimg:hover { outline: 1.5px dashed var(--accent); }
+.edit-layer.on .eimg.sel { outline: 1.5px solid var(--accent); cursor: move; }
+.edit-layer.on.adding .eimg { pointer-events: none; }
+.eimg.filled { background-repeat: no-repeat; background-position: center; }
+.eimg-cover { position: absolute; pointer-events: none; }
+.ehandle.n { left: 50%; top: 0; cursor: ns-resize; } .ehandle.s { left: 50%; top: 100%; cursor: ns-resize; }
+.ehandle.e { left: 100%; top: 50%; cursor: ew-resize; } .ehandle.w { left: 0; top: 50%; cursor: ew-resize; }

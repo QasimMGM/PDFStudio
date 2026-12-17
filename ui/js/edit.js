@@ -9,6 +9,9 @@ import { PX } from "./viewer.js";
 import { buildModel } from "./textmodel.js";
 import { describeFont, paraDir, isArabicCp, LINE_H } from "./textwrite.js";
 import * as FS from "./fontsrc.js";
+import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
+import { pageImages } from "./edit-save.js";
+import { fileToCanvas } from "./stamps.js";
 
 const hex2 = (n) => n.toString(16).padStart(2, "0");
 const toHex = (r, g, b) => "#" + hex2(r) + hex2(g) + hex2(b);
@@ -75,12 +78,17 @@ export class TextEdits {
     this.dirty = false;
     this.undoStack = []; this.redoStack = [];
     this.editor = null;             // {el, seg}
+    this.imgs = new Map();          // pictures changed by the user: key -> record (page space, y up)
+    this.imgData = new Map();       // replacement / new pictures: id -> {bytes, mime, w, h, url}
+    this.imgBmp = new Map();        // preview bitmaps cut from the page: original key -> {url, bg}
+    this.curImg = null;             // key of the selected picture
     this.ro = new ResizeObserver(() => this.layers.forEach((o, n) => this.layout(n)));
     this.warned = false;
     // fonts finish loading (installed list read, a font file decoded): redraw with the right ones
     this.docDown = (ev) => {
-      if (!this.active || !this.cur || !this.cur.isNew || this.editor || this.#adding) return;
-      if (ev.target.closest && ev.target.closest(".eseg, .ehandle, #propsBody, #toolstrip, .modal, #palette")) return;
+      if (!this.active || this.editor || this.#adding) return;
+      if (!(this.cur && this.cur.isNew) && !this.curImg) return;
+      if (ev.target.closest && ev.target.closest(".eseg, .eimg, .ehandle, #propsBody, #toolstrip, .modal, #palette")) return;
       this.deselect();
     };
     document.addEventListener("pointerdown", this.docDown, true);
@@ -93,11 +101,14 @@ export class TextEdits {
   destroy() { this.offFonts && this.offFonts(); document.removeEventListener("pointerdown", this.docDown, true); }
 
   // ------------------------------------------------------------ history
-  #snap() { return JSON.stringify([...this.edits.values()]); }
+  #snap() { return JSON.stringify({ t: [...this.edits.values()], i: [...this.imgs.values()] }); }
   #push() { this.undoStack.push(this.#snap()); this.redoStack = []; if (this.undoStack.length > 100) this.undoStack.shift(); }
   #restore(s) {
-    this.edits = new Map(JSON.parse(s).map((e) => [e.key, e]));
+    const st = JSON.parse(s);
+    this.edits = new Map(st.t.map((e) => [e.key, e]));
+    this.imgs = new Map(st.i.map((e) => [e.key, e]));
     if (this.cur && !this.edits.has(this.cur.key)) this.cur = null;
+    if (this.curImg && !this.imgs.has(this.curImg) && !/:i\d+$/.test(this.curImg)) this.curImg = null;
     this.dirty = true;
     this.layers.forEach((o, n) => this.renderPage(n));
     this.host.onChange(); this.host.onSelect();
@@ -107,7 +118,7 @@ export class TextEdits {
   undo() { this.#commitEditor(); if (!this.undoStack.length) return; this.redoStack.push(this.#snap()); this.#restore(this.undoStack.pop()); }
   redo() { this.#commitEditor(); if (!this.redoStack.length) return; this.undoStack.push(this.#snap()); this.#restore(this.redoStack.pop()); }
   list() { this.#commitEditor(); return [...this.edits.values()]; }
-  count() { return this.edits.size; }
+  count() { return this.edits.size + this.imgs.size; }
 
   // ------------------------------------------------------------ pages
   setActive(on) {
@@ -166,6 +177,7 @@ export class TextEdits {
       }
       const vp = page.getViewport({ scale: 1 });
       o.vp = vp;
+      o.imgs = await this.#detect(num);
       const items = p.items;
       const segs = [];
       for (const L of model.lines) {
@@ -242,6 +254,7 @@ export class TextEdits {
     const k = this.#k;
     const keep = this.editor && this.editor.seg.num === num ? this.editor.el : null;
     [...o.box.children].forEach((c) => { if (c !== keep && !(keep && c.contains(keep))) c.remove(); });
+    this.#renderImages(num, o, k);
     for (const s of [...(o.segs || []), ...this.#newSegs(num)]) {
       const e = this.edits.get(s.key);
       if (this.editor && this.editor.seg.key === s.key) continue;
@@ -255,6 +268,222 @@ export class TextEdits {
       o.box.append(el);
       if (e && e.isNew) { this.#fitNew(el, s, e, o); if (this.cur && this.cur.key === s.key && !this.editor) this.#addHandles(el, e, num); }
     }
+  }
+
+  // ------------------------------------------------------------ pictures
+  async #detect(num) {
+    try {
+      if (!this.plDoc) this.plDoc = PL.PDFDocument.load(this.host.bytes(), { updateMetadata: false }).catch(() => null);
+      const doc = await this.plDoc; if (!doc) return [];
+      return pageImages(doc, doc.getPages()[num - 1]);
+    } catch (e) { console.warn(e); return []; }
+  }
+
+  /** Page-space rect (y up) → box on screen in page points (y down). */
+  #dRect(o, r) {
+    const a = o.vp.convertToViewportPoint(r.x0, r.y0), b = o.vp.convertToViewportPoint(r.x1, r.y1);
+    return { x0: Math.min(a[0], b[0]), y0: Math.min(a[1], b[1]), x1: Math.max(a[0], b[0]), y1: Math.max(a[1], b[1]) };
+  }
+  #place(el, D, k) {
+    el.style.left = D.x0 * k + "px"; el.style.top = D.y0 * k + "px";
+    el.style.width = (D.x1 - D.x0) * k + "px"; el.style.height = (D.y1 - D.y0) * k + "px";
+  }
+  #origKey(r) { return `p${r.page}:i${r.isCopy ? r.srcIdx : r.idx}`; }
+
+  /** Cut the picture out of the rendered page (preview while it is moved) and remember the page colour around it. */
+  #capture(num, d) {
+    const key = `p${num}:i${d.idx}`;
+    if (this.imgBmp.has(key)) return;
+    const o = this.layers.get(num); const canvas = o && o.p.canvas;
+    const out = { url: "", bg: "#ffffff" };
+    try {
+      const D = this.#dRect(o, d.rect), W = o.vp.width, H = o.vp.height;
+      const f = canvas.width / W;
+      const sx = Math.max(0, Math.round(D.x0 * f)), sy = Math.max(0, Math.round(D.y0 * f));
+      const sw = Math.max(1, Math.min(canvas.width - sx, Math.round((D.x1 - D.x0) * f))), sh = Math.max(1, Math.min(canvas.height - sy, Math.round((D.y1 - D.y0) * f)));
+      const c = document.createElement("canvas"); c.width = sw; c.height = sh;
+      c.getContext("2d").drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      out.url = c.toDataURL("image/png");
+      // page colour = most common colour of thin strips just outside the picture
+      const votes = new Map(), g = 2.5;
+      for (const [a, b, c2, d2] of [[D.x0 - g, D.y0, D.x0 - 0.5, D.y1], [D.x1 + 0.5, D.y0, D.x1 + g, D.y1], [D.x0, D.y0 - g, D.x1, D.y0 - 0.5], [D.x0, D.y1 + 0.5, D.x1, D.y1 + g]]) {
+        if (a < 0 || b < 0 || c2 > W || d2 > H) continue;
+        const bgc = sampleColors(canvas, a / W, b / H, c2 / W, d2 / H).bg;
+        votes.set(bgc, (votes.get(bgc) || 0) + 1);
+      }
+      let best = 0; for (const [col, n] of votes) if (n > best) { best = n; out.bg = col; }
+    } catch { /* canvas not readable: no preview of the moved picture */ }
+    this.imgBmp.set(key, out);
+  }
+
+  /** The record of a detected picture (made when the user first changes it). */
+  #ensureRec(num, d) {
+    const key = `p${num}:i${d.idx}`;
+    let r = this.imgs.get(key);
+    if (!r) {
+      this.#capture(num, d);
+      r = { key, page: num, idx: d.idx, srcIdx: d.idx, isCopy: false, kind: d.kind, aligned: d.aligned, deleted: false, repl: null,
+        x0: d.rect.x0, y0: d.rect.y0, x1: d.rect.x1, y1: d.rect.y1, ox0: d.rect.x0, oy0: d.rect.y0, ox1: d.rect.x1, oy1: d.rect.y1 };
+      this.imgs.set(key, r);
+    }
+    return r;
+  }
+  #detected(key) {
+    const m = /^p(\d+):i(\d+)$/.exec(key); if (!m) return null;
+    const o = this.layers.get(+m[1]);
+    const d = o && (o.imgs || []).find((x) => x.idx === +m[2]);
+    return d ? { num: +m[1], d } : null;
+  }
+  /** Record for a key, creating it for an untouched detected picture. */
+  #recOf(key) {
+    if (this.imgs.has(key)) return this.imgs.get(key);
+    const f = this.#detected(key); return f ? this.#ensureRec(f.num, f.d) : null;
+  }
+  get imgCur() { return this.curImg ? (this.imgs.get(this.curImg) || (() => { const f = this.#detected(this.curImg); return f ? { key: this.curImg, page: f.num, aligned: f.d.aligned, x0: f.d.rect.x0, x1: f.d.rect.x1, y0: f.d.rect.y0, y1: f.d.rect.y1, untouched: true } : null; })()) : null; }
+
+  #renderImages(num, o, k) {
+    if (!o.vp) return;
+    const mk = (cls) => { const e = document.createElement("div"); e.className = cls; return e; };
+    const show = (key, rect, rec) => {
+      const el = mk("eimg" + (this.curImg === key ? " sel" : ""));
+      el.dataset.key = key;
+      this.#place(el, this.#dRect(o, rect), k);
+      if (rec) {
+        const src = rec.repl ? (this.imgData.get(rec.repl) || {}).url : (this.imgBmp.get(this.#origKey(rec)) || {}).url;
+        if (src) {
+          el.style.backgroundImage = `url("${src}")`;
+          el.style.backgroundSize = rec.repl ? "contain" : "100% 100%";
+          el.classList.add("filled");
+        }
+      }
+      o.box.append(el);
+      if (this.curImg === key) this.#imgHandles(el, key, num, rec ? rec.aligned !== false : true);
+    };
+    for (const d of o.imgs || []) {
+      const key = `p${num}:i${d.idx}`, rec = this.imgs.get(key);
+      if (rec) {
+        const cv = mk("eimg-cover"); cv.style.background = (this.imgBmp.get(key) || {}).bg || "#fff";
+        this.#place(cv, this.#dRect(o, { x0: rec.ox0, y0: rec.oy0, x1: rec.ox1, y1: rec.oy1 }), k);
+        o.box.append(cv);
+        if (!rec.deleted) show(key, rec, rec);
+      } else show(key, d.rect, null);
+    }
+    for (const rec of this.imgs.values()) if (rec.page === num && (rec.isCopy || rec.srcIdx === -1) && !rec.deleted) show(rec.key, rec, rec);
+  }
+
+  #imgHandles(el, key, num, aligned) {
+    if (!aligned) return;
+    for (const c of ["nw", "ne", "sw", "se", "n", "s", "e", "w"]) {
+      const h = document.createElement("div");
+      h.className = "ehandle " + c; h.dataset.c = c;
+      h.addEventListener("pointerdown", (ev) => { ev.preventDefault(); ev.stopPropagation(); this.#imgDrag(ev, key, num, c); });
+      el.append(h);
+    }
+  }
+
+  #selectImg(key) {
+    this.#commitEditor();
+    this.cur = null; this.curImg = key;
+    this.layers.forEach((o, n) => this.renderPage(n));
+    this.host.onSelect();
+  }
+
+  /** Drag a picture: "move" (Shift: straight line, Ctrl: copy) or a handle (corners keep the proportions, Shift frees them). */
+  #imgDrag(ev, key, num, how) {
+    const o = this.layers.get(num), k = this.#k;
+    const start = { x: ev.clientX, y: ev.clientY };
+    let rec = this.imgs.get(key) || (() => { const f = this.#detected(key); return f ? { key, page: num, aligned: f.d.aligned, ...f.d.rect, untouched: true } : null; })();
+    if (!rec) return;
+    const orig = { x0: rec.x0, y0: rec.y0, x1: rec.x1, y1: rec.y1 };
+    let target = null, moved = false;
+    const w0 = Math.max(1e-3, orig.x1 - orig.x0), h0 = Math.max(1e-3, orig.y1 - orig.y0);
+    const mv = (m) => {
+      const dx = (m.clientX - start.x) / k, dy = -(m.clientY - start.y) / k;
+      if (!moved) {
+        if (Math.hypot(dx, dy) * k < 3) return;
+        moved = true; this.#push();
+        const base = this.#recOf(key);
+        if (how === "move" && (m.ctrlKey || m.metaKey)) {                 // Ctrl: copy, drag the copy
+          const ck = `p${num}:c${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
+          target = { ...base, key: ck, isCopy: true, idx: -1, srcIdx: base.srcIdx === undefined ? base.idx : base.srcIdx, deleted: false, repl: base.repl };
+          if (base.srcIdx === -1) { target.srcIdx = -1; target.isCopy = false; }
+          this.imgs.set(ck, target); this.curImg = ck; key = ck;
+          // the copy starts where the original is; the original stays put
+          target.x0 = orig.x0; target.y0 = orig.y0; target.x1 = orig.x1; target.y1 = orig.y1;
+        } else target = base;
+      }
+      let n = { ...orig };
+      if (how === "move") {
+        let mx = dx, my = dy;
+        if (m.shiftKey) { if (Math.abs(dx) >= Math.abs(dy)) my = 0; else mx = 0; }
+        n = { x0: orig.x0 + mx, x1: orig.x1 + mx, y0: orig.y0 + my, y1: orig.y1 + my };
+      } else {
+        if (how.includes("w")) n.x0 = Math.min(orig.x0 + dx, orig.x1 - 4);
+        if (how.includes("e")) n.x1 = Math.max(orig.x1 + dx, orig.x0 + 4);
+        if (how.includes("s")) n.y0 = Math.min(orig.y0 + dy, orig.y1 - 4);
+        if (how.includes("n")) n.y1 = Math.max(orig.y1 + dy, orig.y0 + 4);
+        if (how.length === 2 && !m.shiftKey) {                              // corner: keep the proportions
+          const f = Math.max(0.05, Math.max((n.x1 - n.x0) / w0, (n.y1 - n.y0) / h0));
+          const fx = how.includes("w") ? orig.x1 : orig.x0, fy = how.includes("s") ? orig.y1 : orig.y0;
+          n = {
+            x0: how.includes("w") ? fx - w0 * f : fx, x1: how.includes("w") ? fx : fx + w0 * f,
+            y0: how.includes("s") ? fy - h0 * f : fy, y1: how.includes("s") ? fy : fy + h0 * f,
+          };
+        }
+      }
+      Object.assign(target, n);
+      this.dirty = true; this.layers.forEach((oo, nn) => this.renderPage(nn)); this.host.onChange();
+    };
+    const up = () => {
+      document.removeEventListener("pointermove", mv, true); document.removeEventListener("pointerup", up, true);
+      if (moved) this.host.onSelect();
+    };
+    document.addEventListener("pointermove", mv, true); document.addEventListener("pointerup", up, true);
+  }
+
+  /** The changes to write into the PDF. */
+  imageEdits() {
+    const recs = [...this.imgs.values()].filter((r) => !(r.deleted && (r.isCopy || r.srcIdx === -1)));
+    const data = new Map();
+    for (const r of recs) if (r.repl && this.imgData.has(r.repl)) data.set(r.repl, this.imgData.get(r.repl));
+    return { recs, data };
+  }
+
+  /** Choose a picture file and use it (replace the selected picture, or add a new one on the current page). */
+  async #loadFile(file) {
+    const { canvas } = await fileToCanvas(file);
+    const big = canvas.width * canvas.height > 4e6;
+    const url = canvas.toDataURL(big ? "image/jpeg" : "image/png", 0.9);
+    const bin = atob(url.split(",")[1]); const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const id = "r" + Date.now().toString(36) + Math.floor(Math.random() * 1e4);
+    this.imgData.set(id, { bytes, mime: big ? "image/jpeg" : "image/png", w: canvas.width, h: canvas.height, url });
+    return id;
+  }
+  async replaceSelectedImage(file) {
+    const cur = this.curImg; if (!cur) return;
+    const id = await this.#loadFile(file);
+    this.#push();
+    const rec = this.#recOf(cur); if (!rec) return;
+    rec.repl = id; rec.deleted = false; this.dirty = true;
+    this.layers.forEach((o, n) => this.renderPage(n)); this.host.onChange(); this.host.onSelect();
+  }
+  async insertImage(file) {
+    const num = this.view.current || 1;
+    const o = this.layers.get(num); if (!o) return;
+    if (!o.vp) await this.#ensureSegments(num);
+    const id = await this.#loadFile(file);
+    const d = this.imgData.get(id);
+    const vp = o.vp;
+    const [pw, ph] = [Math.abs(vp.viewBox[2] - vp.viewBox[0]), Math.abs(vp.viewBox[3] - vp.viewBox[1])];
+    const f = Math.min(1, (pw * 0.4) / d.w, (ph * 0.4) / d.h);
+    const w = d.w * f, h = d.h * f;
+    const cx = (vp.viewBox[0] + vp.viewBox[2]) / 2, cy = (vp.viewBox[1] + vp.viewBox[3]) / 2;
+    this.#push();
+    const key = `p${num}:c${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
+    this.imgs.set(key, { key, page: num, idx: -1, srcIdx: -1, isCopy: false, aligned: true, deleted: false, repl: id, x0: cx - w / 2, y0: cy - h / 2, x1: cx + w / 2, y1: cy + h / 2, ox0: 0, oy0: 0, ox1: 0, oy1: 0 });
+    this.cur = null; this.curImg = key; this.dirty = true;
+    this.layers.forEach((oo, n) => this.renderPage(n)); this.host.onChange(); this.host.onSelect();
   }
 
   // ------------------------------------------------------------ new text (the "add text" tool)
@@ -297,7 +526,7 @@ export class TextEdits {
     this.#commitEditor();
     this.#adding = on;
     this.layers.forEach((o) => o.layer.classList.toggle("adding", on));
-    if (on) { this.cur = null; this.layers.forEach((o, n) => this.renderPage(n)); }
+    if (on) { this.cur = null; this.curImg = null; this.layers.forEach((o, n) => this.renderPage(n)); }
     if (this.#onKey) { document.removeEventListener("keydown", this.#onKey, true); this.#onKey = null; }
     if (on) {
       this.#onKey = (ev) => { if (ev.key === "Escape" && !this.editor) { ev.preventDefault(); this.setAdding(false); this.host.onSelect(); } };
@@ -456,11 +685,19 @@ export class TextEdits {
       e.preventDefault(); e.stopPropagation();
       this.#commitEditor();
       const rec = this.edits.get(s.key); if (!rec) return;
-      if (this.cur !== rec) { this.cur = rec; this.renderPage(num); this.host.onSelect(); }
+      if (this.cur !== rec || this.curImg) { this.cur = rec; this.curImg = null; this.layers.forEach((oo, nn) => this.renderPage(nn)); this.host.onSelect(); }
       this.#startDrag(e, rec, num, "move");
       return;
     }
     if (this.#adding) { e.preventDefault(); e.stopPropagation(); this.#addAt(num, e); return; }
+    const ie = !s && e.button === 0 ? e.target.closest(".eimg") : null;
+    if (ie) {                                                        // a picture: select it, drag to move
+      e.preventDefault(); e.stopPropagation();
+      const key = ie.dataset.key;
+      if (this.curImg !== key) this.#selectImg(key);
+      this.#imgDrag(e, key, num, "move");
+      return;
+    }
     if (!s) return;
     e.preventDefault(); e.stopPropagation();
     this.#beginEdit(s);
@@ -540,21 +777,41 @@ export class TextEdits {
     document.addEventListener("pointermove", mv, true); document.addEventListener("pointerup", up, true);
   }
 
-  hasSelectedNew() { return !!(this.active && this.cur && this.cur.isNew && this.edits.has(this.cur.key) && !this.editor); }
+  hasSelectedNew() { return !!(this.active && !this.editor && ((this.cur && this.cur.isNew && this.edits.has(this.cur.key)) || this.curImg)); }
   /** Arrow keys: move the selected new text (page points). */
   nudge(dx, dy) {
+    if (this.curImg) {
+      const r = this.#recOf(this.curImg); if (!r) return;
+      this.#push(); r.x0 += dx; r.x1 += dx; r.y0 += dy; r.y1 += dy; this.dirty = true;
+      this.layers.forEach((o, n) => this.renderPage(n)); this.host.onChange(); return;
+    }
     const r = this.cur; if (!r || !r.isNew) return;
     this.#push(); r.x0 += dx; r.x1 += dx; r.baseline -= dy; this.dirty = true;
     this.renderPage(r.page); this.host.onChange();
   }
-  editSelected() { const r = this.cur; if (!r || !r.isNew) return; const s = this.#newSegs(r.page).find((x) => x.key === r.key); if (s) this.#beginEdit(s); }
-  deselect() { if (!this.cur) return; this.cur = null; this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect(); }
+  editSelected() { if (this.curImg) { this.host.pickImage && this.host.pickImage(true); return; } const r = this.cur; if (!r || !r.isNew) return; const s = this.#newSegs(r.page).find((x) => x.key === r.key); if (s) this.#beginEdit(s); }
+  deselect() { if (!this.cur && !this.curImg) return; this.cur = null; this.curImg = null; this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect(); }
   removeSelected() {
+    if (this.curImg) {
+      const r = this.#recOf(this.curImg); if (!r) return;
+      this.#push();
+      if (r.isCopy || r.srcIdx === -1) this.imgs.delete(r.key); else r.deleted = true;
+      this.curImg = null; this.dirty = true;
+      this.layers.forEach((o, n) => this.renderPage(n)); this.host.onChange(); this.host.onSelect(); return;
+    }
     const r = this.cur; if (!r || !r.isNew || !this.edits.has(r.key)) return;
     this.#push(); this.edits.delete(r.key); this.cur = null; this.dirty = true;
     this.renderPage(r.page); this.host.onChange(); this.host.onSelect();
   }
   duplicateSelected() {
+    if (this.curImg) {
+      const b = this.#recOf(this.curImg); if (!b) return;
+      this.#push();
+      const ck = `p${b.page}:c${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
+      const c = { ...b, key: ck, isCopy: b.srcIdx !== -1, idx: -1, deleted: false, x0: b.x0 + 12, x1: b.x1 + 12, y0: b.y0 - 12, y1: b.y1 - 12 };
+      this.imgs.set(ck, c); this.curImg = ck; this.dirty = true;
+      this.layers.forEach((o, n) => this.renderPage(n)); this.host.onChange(); this.host.onSelect(); return;
+    }
     const r = this.cur; if (!r || !r.isNew) return;
     this.#push();
     const c = { ...r, key: `new:${r.page}:${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, x0: r.x0 + 10, x1: r.x1 + 10, baseline: r.baseline - 10 };
@@ -564,6 +821,7 @@ export class TextEdits {
 
   async #beginEdit(s, preset) {
     this.#commitEditor();
+    if (this.curImg) { this.curImg = null; this.layers.forEach((o, n) => this.renderPage(n)); }
     let rec = preset || this.edits.get(s.key);
     const existed = !!rec;
     if (!rec) rec = await this.#newRecord(s);

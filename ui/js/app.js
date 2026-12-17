@@ -32,7 +32,7 @@ const DEFAULT_SHORTCUTS = {
   toolSelect: "KeyV", toolHighlight: "KeyH", toolUnderline: "KeyU", toolStrike: "KeyS", toolNote: "KeyN", toolText: "KeyT", toolPen: "KeyP",
   toolRect: "KeyR", toolEllipse: "KeyE", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG", toolImage: "KeyI",
   undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
-  toolAddText: "KeyT",
+  toolAddText: "KeyT", toolAddImage: "KeyI",
   modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4",
 };
 // extra keys that do the same job (not shown in the settings list)
@@ -675,6 +675,7 @@ const COMMANDS = {
   settings: () => openSettings(),
   about: () => openAbout(),
   toolAddText: () => { if (active && mode === "edit") { active.edits.toggleAdding(); } },
+  toolAddImage: () => { if (active && mode === "edit") EUI.pickImageFor(active, false); },
   ...Object.fromEntries(Object.entries(AUI.TOOL_CMD).map(([tool, id]) => [id, () => toolCmd(tool)])),
   undo: () => (mode === "edit" ? active?.edits.undo() : active?.ann.undo()), redo: () => (mode === "edit" ? active?.edits.redo() : active?.ann.redo()),
   save: () => saveTab(active, {}), saveAs: () => saveTab(active, { as: true }), saveFlat: () => saveTab(active, { flat: true }),
@@ -682,10 +683,10 @@ const COMMANDS = {
   duplicateSel: () => (mode === "edit" ? active?.edits.duplicateSelected() : active?.ann.selected && active.ann.duplicate(active.ann.sel)),
   modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"),
 };
-const EDIT_ONLY = new Set(["toolAddText"]);
+const EDIT_ONLY = new Set(["toolAddText", "toolAddImage"]);
 const ANNOT_ONLY = new Set([...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
-const NATIVE_IN_FIELD = new Set(["toolAddText", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
-const NEEDS_DOC = new Set(["toolAddText", "save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
+const NATIVE_IN_FIELD = new Set(["toolAddText", "toolAddImage", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
+const NEEDS_DOC = new Set(["toolAddText", "toolAddImage", "save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
 const CMD_ICON = { open: "folder", find: "search", settings: "settings", rotateView: "rotate", toggleTheme: "sun", switchLanguage: "globe", about: "info", focusMode: "focus", zoomIn: "plus", zoomOut: "minus", toggleSidebar: "sidebar" };
 
 function toolCmd(tool) {
@@ -709,7 +710,7 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
       if (!path) return;
     }
     const edits = tab.edits.list();
-    const out = await buildPdf(tab.baseBytes, tab.ann.items, tab.ann.imgs, { flattenAll: flat, edits });
+    const out = await buildPdf(tab.baseBytes, tab.ann.items, tab.ann.imgs, { flattenAll: flat, edits, imageEdits: tab.edits.imageEdits() });
     const covered = (out.editReport || []).filter((r) => r.covered).length;
     const fb = (out.editReport && out.editReport.fallbacks) || [];
     const where = await platform.writeBytes(path, out);

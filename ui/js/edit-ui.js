@@ -29,6 +29,8 @@ export function hostFor(tab) {
     onChange: () => { refreshToolstrip(); C.onDirty(tab); },
     onSelect: () => { if (tab === C.active() && C.mode() === "edit") { renderProps(); refreshToolstrip(); } },
     toast: (k) => C.toast(t(k)),
+    bytes: () => tab.baseBytes,
+    pickImage: (replace) => pickImageFor(tab, !!replace),
   };
 }
 
@@ -38,7 +40,8 @@ export function renderToolstrip(el) {
       <button class="tool" data-act="undo" title="${esc(tip("undo"))}">${icon("undo")}</button>
       <button class="tool" data-act="redo" title="${esc(tip("redo"))}">${icon("redo")}</button>
       <span class="sep"></span>
-      <button class="tool" data-act="toolAddText" title="${esc(tip("toolAddText"))}">${icon("textbox")}</button></div>
+      <button class="tool" data-act="toolAddText" title="${esc(tip("toolAddText"))}">${icon("textbox")}</button>
+      <button class="tool" data-act="toolAddImage" title="${esc(tip("toolAddImage"))}">${icon("image")}</button></div>
      <span class="notice edit-hint">${icon("edit")}<span>${esc(t("editHint"))}</span></span>
      <span class="grow"></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>
      <button class="secondary" data-act="save">${icon("save")}<span>${esc(t("save"))}</span></button>
@@ -121,7 +124,21 @@ export function renderProps(force) {
   const body = $("propsBody"); const tab = C.active();
   if (!tab) { body.innerHTML = `<div class="empty-note">${esc(t("noDoc"))}</div>`; return; }
   const e = tab.edits.cur;
-  const n = tab.edits.count();
+  const n = tab.edits.edits.size;
+  const im = e ? null : tab.edits.imgCur;
+  if (im) {
+    const w = Math.round(im.x1 - im.x0), h = Math.round(im.y1 - im.y0);
+    body.innerHTML = `<div class="prop-group"><h3>${esc(t("editImage"))}</h3>
+        <div class="hint">${esc(t("editImageSize"))}: <b dir="ltr">${w} × ${h} pt</b></div>
+        ${im.aligned === false ? `<div class="hint">${esc(t("editImageTurned"))}</div>` : ""}</div>
+      <div class="prop-group">
+        <button class="secondary wide" data-act="imgReplace">${esc(t("editImageReplace"))}</button>
+        <button class="secondary wide" data-act="imgDuplicate">${esc(t("editImageDuplicate"))}</button>
+        <button class="secondary wide" data-act="imgDelete">${esc(t("editDelete"))}</button>
+        <div class="hint">${esc(t("editImageHint"))}</div>
+      </div>`;
+    return;
+  }
   if (!e) {
     body.innerHTML = `<div class="empty-note">${esc(t("editNone"))}</div>` +
       (n ? `<div class="prop-group"><div class="hint">${esc(t("editCount", { n }))}</div></div>` : "") +
@@ -186,4 +203,20 @@ function onClick(ev) {
   if (!b || !tab || C.mode() !== "edit") return;
   if (b.dataset.act === "editRevert") tab.edits.revert();
   else if (b.dataset.act === "editDelete") tab.edits.deleteText();
+  else if (b.dataset.act === "imgReplace") pickImageFor(tab, true);
+  else if (b.dataset.act === "imgDuplicate") tab.edits.duplicateSelected();
+  else if (b.dataset.act === "imgDelete") tab.edits.removeSelected();
+}
+
+/** Ask for a picture file: replaces the selected picture, or is added to the current page. */
+export function pickImageFor(tab, replace) {
+  if (!tab) return;
+  const inp = document.createElement("input");
+  inp.type = "file"; inp.accept = "image/*";
+  inp.addEventListener("change", async () => {
+    const f = inp.files[0]; if (!f) return;
+    try { await (replace ? tab.edits.replaceSelectedImage(f) : tab.edits.insertImage(f)); }
+    catch (err) { console.warn(err); C.toast(t("imgFail")); }
+  });
+  inp.click();
 }
