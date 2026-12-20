@@ -30,7 +30,7 @@ const DEFAULT_SHORTCUTS = {
   toggleSidebar: "Ctrl+KeyB", toggleProps: "Ctrl+KeyI", focusMode: "F11",
   toggleTheme: "Ctrl+Shift+KeyL", switchLanguage: "", settings: "Ctrl+Comma", about: "",
   toolSelect: "KeyV", toolHighlight: "KeyH", toolUnderline: "KeyU", toolStrike: "KeyS", toolNote: "KeyN", toolText: "KeyT", toolPen: "KeyP",
-  toolRect: "KeyR", toolEllipse: "KeyE", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG", toolImage: "KeyI",
+  toolRect: "KeyR", toolEllipse: "KeyE", toolPolygon: "Shift+KeyP", toolStar: "Shift+KeyS", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG", toolImage: "KeyI",
   undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
   toolAddText: "KeyT", toolAddImage: "KeyI",
   imgRotL: "BracketLeft", imgRotR: "BracketRight", imgFlipH: "Shift+KeyH", imgFlipV: "Shift+KeyV", imgCrop: "KeyC",

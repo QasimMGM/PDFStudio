@@ -25,6 +25,8 @@ export const DEF = {
   ink: { stroke: "#E53935", strokeW: 2.5, opacity: 1 },
   rect: { fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, fillOpacity: 1, strokeOpacity: 1 },
   ellipse: { fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, fillOpacity: 1, strokeOpacity: 1 },
+  polygon: { sides: 5, fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, fillOpacity: 1, strokeOpacity: 1 },
+  star: { sides: 5, inner: 0.4, fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, fillOpacity: 1, strokeOpacity: 1 },
   line: { stroke: "#E53935", strokeW: 2, opacity: 1 },
   arrow: { stroke: "#E53935", strokeW: 2, opacity: 1 },
   stamp: { opacity: 1 },
@@ -42,19 +44,21 @@ export const FIELDS = {
   ink: ["stroke", "strokeW", "opacity"],
   rect: ["fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
   ellipse: ["fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
+  polygon: ["sides", "fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
+  star: ["sides", "inner", "fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
   line: ["stroke", "strokeW", "opacity"],
   arrow: ["stroke", "strokeW", "opacity"],
   stamp: ["opacity"], signature: ["opacity"], image: ["opacity"],
 };
 export const MARKUP = new Set(["highlight", "underline", "strike"]);
-export const BOXED = new Set(["textbox", "rect", "ellipse", "stamp", "signature", "image"]);
+export const BOXED = new Set(["textbox", "rect", "ellipse", "polygon", "star", "stamp", "signature", "image"]);
 export const PIC = new Set(["stamp", "signature", "image"]);
 export const rgba = (hex, a) => { const n = parseInt((hex || "#000000").slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
-const DRAG_TOOLS = new Set(["note", "textbox", "ink", "rect", "ellipse", "line", "arrow", "stamp", "signature", "image"]);
+const DRAG_TOOLS = new Set(["note", "textbox", "ink", "rect", "ellipse", "polygon", "star", "line", "arrow", "stamp", "signature", "image"]);
 const REVERT_AFTER = new Set(["note", "textbox", "stamp", "signature", "image"]);
 export const NOTE_SIZE = 22;
 
-const SPLIT = new Set(["rect", "ellipse", "textbox"]);
+const SPLIT = new Set(["rect", "ellipse", "polygon", "star", "textbox"]);
 const fo_ = (it) => it.fillOpacity ?? it.opacity ?? 1, so_ = (it) => it.strokeOpacity ?? it.opacity ?? 1;
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
@@ -78,6 +82,37 @@ export function bboxOf(it) {
     }
     default: return { x: it.x, y: it.y, w: it.w, h: it.h };
   }
+}
+
+
+// ---- transform (turn / skew) of boxed items: it.tf = SVG matrix [a b c d e f] in page space, it.pv = pivot offset from the box centre
+export const IDM = [1, 0, 0, 1, 0, 0];
+export const tfMul = (A, B) => [A[0] * B[0] + A[2] * B[1], A[1] * B[0] + A[3] * B[1], A[0] * B[2] + A[2] * B[3], A[1] * B[2] + A[3] * B[3],
+  A[0] * B[4] + A[2] * B[5] + A[4], A[1] * B[4] + A[3] * B[5] + A[5]];
+export const tfApply = (T, x, y) => [T[0] * x + T[2] * y + T[4], T[1] * x + T[3] * y + T[5]];
+export function tfInv(T) {
+  const det = T[0] * T[3] - T[1] * T[2] || 1e-9;
+  const a = T[3] / det, b = -T[1] / det, c = -T[2] / det, d = T[0] / det;
+  return [a, b, c, d, -(a * T[4] + c * T[5]), -(b * T[4] + d * T[5])];
+}
+export const tfIsId = (T) => !T || T.every((v, i) => Math.abs(v - IDM[i]) < 1e-7);
+/** Page-space corners of an item's box (after turning/skewing). */
+export function cornersOf(it) {
+  const b = bboxOf(it), T = it.tf || IDM;
+  return [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]].map(([x, y]) => tfApply(T, x, y));
+}
+/** The vertices of a polygon / star fitted to the item's box. */
+export function polyPoints(it) {
+  const n = Math.max(3, Math.min(24, Math.round(it.sides || 5)));
+  const star = it.type === "star", inner = Math.max(0.05, Math.min(0.95, it.inner ?? 0.4));
+  const cnt = star ? n * 2 : n, raw = [];
+  for (let k = 0; k < cnt; k++) {
+    const a = -Math.PI / 2 + (2 * Math.PI * k) / cnt, r = star && k % 2 ? inner : 1;
+    raw.push([r * Math.cos(a), r * Math.sin(a)]);
+  }
+  const xs = raw.map((p) => p[0]), ys = raw.map((p) => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  return raw.map(([x, y]) => [it.x + ((x - x0) / (x1 - x0 || 1)) * it.w, it.y + ((y - y0) / (y1 - y0 || 1)) * it.h]);
 }
 
 /** Arrow head triangle points for a line (shared with the PDF writer). */
@@ -309,6 +344,12 @@ export class Annots {
         g.append(mk("ellipse", { cx: it.x + it.w / 2, cy: it.y + it.h / 2, rx: it.w / 2, ry: it.h / 2, fill: it.fillOn ? it.fill : "none", "fill-opacity": fo_(it), stroke: it.strokeW > 0 ? it.stroke : "none", "stroke-opacity": so_(it), "stroke-width": it.strokeW }));
         if (!it.fillOn) g.append(mk("ellipse", { cx: it.x + it.w / 2, cy: it.y + it.h / 2, rx: it.w / 2, ry: it.h / 2, fill: "none", stroke: "transparent", "stroke-width": Math.max(8, it.strokeW), "pointer-events": "stroke" }));
         break;
+      case "polygon": case "star": {
+        const pts = polyPoints(it).map((p) => p.join(",")).join(" ");
+        g.append(mk("polygon", { points: pts, fill: it.fillOn ? it.fill : "none", "fill-opacity": fo_(it), stroke: it.strokeW > 0 ? it.stroke : "none", "stroke-opacity": so_(it), "stroke-width": it.strokeW, "stroke-linejoin": "miter", "pointer-events": it.fillOn ? "all" : "visiblePainted" }));
+        if (!it.fillOn) g.append(mk("polygon", { points: pts, fill: "none", stroke: "transparent", "stroke-width": Math.max(8, it.strokeW), "pointer-events": "stroke" }));
+        break;
+      }
       case "line": case "arrow": {
         g.append(mk("line", { x1: it.x1, y1: it.y1, x2: it.x2, y2: it.y2, stroke: "transparent", "stroke-width": Math.max(10, it.strokeW) }));
         if (it.type === "arrow") {
@@ -322,6 +363,7 @@ export class Annots {
         g.append(mk("image", { x: it.x, y: it.y, width: it.w, height: it.h, href: this.imgs.get(it.imgId) || "", preserveAspectRatio: "none" }));
         break;
     }
+    if (it.tf && BOXED.has(it.type)) g.setAttribute("transform", `matrix(${it.tf.join(" ")})`);
     return g;
   }
 
@@ -334,20 +376,32 @@ export class Annots {
     const s = this.view.scale * PX;
     const hs = 9 / s;
     const b = bboxOf(it);
-    const frame = mk("rect", { x: b.x, y: b.y, width: b.w, height: b.h, fill: "none", stroke: "#0F8FFF", "stroke-width": 1, "stroke-dasharray": "4 3", "vector-effect": "non-scaling-stroke", "pointer-events": "none" });
-    o.uiG.append(frame);
-    const handle = (name, x, y, cur) => {
+    const T = it.tf || IDM, boxed = BOXED.has(it.type);
+    const P = (x, y) => (boxed ? tfApply(T, x, y) : [x, y]);
+    const cs = boxed ? cornersOf(it) : [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]];
+    o.uiG.append(mk("polygon", { points: cs.map((p) => p.join(",")).join(" "), fill: "none", stroke: "#0F8FFF", "stroke-width": 1, "stroke-dasharray": "4 3", "vector-effect": "non-scaling-stroke", "pointer-events": "none" }));
+    const handle = (name, [x, y], cur) => {
       const r = mk("rect", { x: x - hs / 2, y: y - hs / 2, width: hs, height: hs, fill: "#fff", stroke: "#0F8FFF", "stroke-width": 1.2, "vector-effect": "non-scaling-stroke", "data-h": name, class: "handle" });
       r.style.cursor = cur;
       o.uiG.append(r);
     };
-    if (BOXED.has(it.type)) {
+    if (boxed) {
       const { x, y, w, h } = b;
-      handle("nw", x, y, "nwse-resize"); handle("n", x + w / 2, y, "ns-resize"); handle("ne", x + w, y, "nesw-resize");
-      handle("e", x + w, y + h / 2, "ew-resize"); handle("se", x + w, y + h, "nwse-resize"); handle("s", x + w / 2, y + h, "ns-resize");
-      handle("sw", x, y + h, "nesw-resize"); handle("w", x, y + h / 2, "ew-resize");
+      handle("nw", P(x, y), "nwse-resize"); handle("n", P(x + w / 2, y), "ns-resize"); handle("ne", P(x + w, y), "nesw-resize");
+      handle("e", P(x + w, y + h / 2), "ew-resize"); handle("se", P(x + w, y + h), "nwse-resize"); handle("s", P(x + w / 2, y + h), "ns-resize");
+      handle("sw", P(x, y + h), "nesw-resize"); handle("w", P(x, y + h / 2), "ew-resize");
+      // rotation handle above the top edge, and the movable centre of rotation
+      const top = P(x + w / 2, y), dir = [T[2] * -1, T[3] * -1], dl = Math.hypot(dir[0], dir[1]) || 1;
+      const rp = [top[0] + (dir[0] / dl) * (26 / s), top[1] + (dir[1] / dl) * (26 / s)];
+      o.uiG.append(mk("line", { x1: top[0], y1: top[1], x2: rp[0], y2: rp[1], stroke: "#0F8FFF", "stroke-width": 1, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }));
+      const rot = mk("circle", { cx: rp[0], cy: rp[1], r: hs * 0.62, fill: "#fff", stroke: "#0F8FFF", "stroke-width": 1.2, "vector-effect": "non-scaling-stroke", "data-h": "rot", class: "handle" });
+      rot.style.cursor = "grab"; o.uiG.append(rot);
+      const pv = it.pv || [0, 0], pc = P(x + w / 2 + pv[0], y + h / 2 + pv[1]);
+      const piv = mk("circle", { cx: pc[0], cy: pc[1], r: hs * 0.5, fill: "rgba(15,143,255,.25)", stroke: "#0F8FFF", "stroke-width": 1.2, "vector-effect": "non-scaling-stroke", "data-h": "pivot", class: "handle" });
+      piv.style.cursor = "move"; o.uiG.append(piv);
+      o.uiG.append(mk("path", { d: `M${pc[0] - hs * 0.9} ${pc[1]}H${pc[0] + hs * 0.9}M${pc[0]} ${pc[1] - hs * 0.9}V${pc[1] + hs * 0.9}`, stroke: "#0F8FFF", "stroke-width": 1, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }));
     } else if (it.type === "line" || it.type === "arrow") {
-      handle("p1", it.x1, it.y1, "crosshair"); handle("p2", it.x2, it.y2, "crosshair");
+      handle("p1", [it.x1, it.y1], "crosshair"); handle("p2", [it.x2, it.y2], "crosshair");
     }
   }
 
@@ -421,28 +475,69 @@ export class Annots {
     if (orig.quads) it.quads = orig.quads.map((q) => ({ ...q, x: q.x + dx, y: q.y + dy }));
     else if (orig.points) it.points = orig.points.map(([x, y]) => [x + dx, y + dy]);
     else if (orig.x1 != null) { it.x1 = orig.x1 + dx; it.y1 = orig.y1 + dy; it.x2 = orig.x2 + dx; it.y2 = orig.y2 + dy; }
+    else if (orig.tf) { it.tf = [orig.tf[0], orig.tf[1], orig.tf[2], orig.tf[3], orig.tf[4] + dx, orig.tf[5] + dy]; }
     else { it.x = orig.x + dx; it.y = orig.y + dy; }
   }
 
   #startResize(e, num, it, hname) {
     this.pushUndo();
     const orig = clone(it);
+    const T0 = orig.tf || IDM, Ti = tfInv(T0);
     const ratio = orig.w && orig.h ? orig.w / orig.h : 1;
+    const cx = (orig.x ?? 0) + (orig.w ?? 0) / 2, cy = (orig.y ?? 0) + (orig.h ?? 0) / 2;
+    const alt = e.altKey, side = hname.length === 1 && "nsew".includes(hname);
+    const pv0 = orig.pv || [0, 0];
+    const pivPage = BOXED.has(it.type) ? tfApply(T0, cx + pv0[0], cy + pv0[1]) : null;
+    const a0 = (() => { const [px, py] = this.#pt(num, e); return pivPage ? Math.atan2(py - pivPage[1], px - pivPage[0]) : 0; })();
+    let moved = false;
+    const finishTf = () => { if (tfIsId(it.tf)) delete it.tf; };
     const move = (ev) => {
-      let [x, y] = this.#pt(num, ev);
-      if (hname === "p1") { it.x1 = x; it.y1 = y; }
-      else if (hname === "p2") { it.x2 = x; it.y2 = y; if (ev.shiftKey) { const dx = x - it.x1, dy = y - it.y1; if (Math.abs(dx) > Math.abs(dy) * 2) it.y2 = it.y1; else if (Math.abs(dy) > Math.abs(dx) * 2) it.x2 = it.x1; } }
+      const [px, py] = this.#pt(num, ev);
+      moved = true;
+      if (hname === "rot") {
+        let d = Math.atan2(py - pivPage[1], px - pivPage[0]) - a0;
+        if (ev.shiftKey) { const st = Math.PI / 12; const tot = Math.atan2(T0[1], T0[0]) + d; d = Math.round(tot / st) * st - Math.atan2(T0[1], T0[0]); }
+        const c = Math.cos(d), sn = Math.sin(d);
+        const R = [c, sn, -sn, c, pivPage[0] - c * pivPage[0] + sn * pivPage[1], pivPage[1] - sn * pivPage[0] - c * pivPage[1]];
+        it.tf = tfMul(R, T0); finishTf();
+      } else if (hname === "pivot") {
+        const [lx, ly] = tfApply(Ti, px, py);
+        it.pv = [lx - cx, ly - cy];
+        if (Math.hypot(it.pv[0], it.pv[1]) < 0.5) delete it.pv;
+      } else if (alt && side) {                                         // Alt + side handle: skew
+        const [lx, ly] = tfApply(Ti, px, py);
+        const x0 = orig.x, y0 = orig.y, x1 = orig.x + orig.w, y1 = orig.y + orig.h, fixed = ev.ctrlKey || ev.metaKey;
+        let S;
+        if (hname === "n" || hname === "s") {
+          const hy = hname === "n" ? y0 : y1, ref = fixed ? (hname === "n" ? y1 : y0) : cy;
+          const k = Math.max(-8, Math.min(8, (lx - cx) / (hy - ref || 1)));
+          S = [1, 0, k, 1, -k * ref, 0];
+        } else {
+          const hx = hname === "w" ? x0 : x1, ref = fixed ? (hname === "w" ? x1 : x0) : cx;
+          const k = Math.max(-8, Math.min(8, (ly - cy) / (hx - ref || 1)));
+          S = [1, k, 0, 1, 0, -k * ref];
+        }
+        it.tf = tfMul(T0, S); finishTf();
+      } else if (hname === "p1") { it.x1 = px; it.y1 = py; }
+      else if (hname === "p2") { it.x2 = px; it.y2 = py; if (ev.shiftKey) { const dx = px - it.x1, dy = py - it.y1; if (Math.abs(dx) > Math.abs(dy) * 2) it.y2 = it.y1; else if (Math.abs(dy) > Math.abs(dx) * 2) it.x2 = it.x1; } }
       else {
+        const [x, y] = tfApply(Ti, px, py);                              // pointer in the item's own (un-turned) coordinates
+        const sym = ev.ctrlKey || ev.metaKey;                            // Ctrl: grow/shrink from both opposite sides
         let x0 = orig.x, y0 = orig.y, x1 = orig.x + orig.w, y1 = orig.y + orig.h;
-        if (hname.includes("w")) x0 = Math.min(x, x1 - 6);
-        if (hname.includes("e")) x1 = Math.max(x, x0 + 6);
-        if (hname.includes("n")) y0 = Math.min(y, y1 - 6);
-        if (hname.includes("s")) y1 = Math.max(y, y0 + 6);
-        if (hname.length === 2 && !ev.shiftKey) {   // corners keep the proportions (Shift = free)
+        if (sym) {
+          if (hname.includes("w") || hname.includes("e")) { const d = Math.max(Math.abs(x - cx), 3); x0 = cx - d; x1 = cx + d; }
+          if (hname.includes("n") || hname.includes("s")) { const d = Math.max(Math.abs(y - cy), 3); y0 = cy - d; y1 = cy + d; }
+        } else {
+          if (hname.includes("w")) x0 = Math.min(x, x1 - 6);
+          if (hname.includes("e")) x1 = Math.max(x, x0 + 6);
+          if (hname.includes("n")) y0 = Math.min(y, y1 - 6);
+          if (hname.includes("s")) y1 = Math.max(y, y0 + 6);
+        }
+        if (hname.length === 2 && !ev.shiftKey) {                        // corners keep the proportions (Shift = free)
           let w = x1 - x0, h = y1 - y0;
           if (w / ratio > h) h = w / ratio; else w = h * ratio;
-          if (hname.includes("w")) x0 = x1 - w; else x1 = x0 + w;
-          if (hname.includes("n")) y0 = y1 - h; else y1 = y0 + h;
+          if (sym) { x0 = cx - w / 2; x1 = cx + w / 2; y0 = cy - h / 2; y1 = cy + h / 2; }
+          else { if (hname.includes("w")) x0 = x1 - w; else x1 = x0 + w; if (hname.includes("n")) y0 = y1 - h; else y1 = y0 + h; }
         }
         it.x = x0; it.y = y0; it.w = x1 - x0; it.h = y1 - y0;
       }
@@ -450,6 +545,7 @@ export class Annots {
     };
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      if (!moved) { this.undoStack.pop(); return; }
       this.changed(); this.host.onSelect();
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
@@ -473,7 +569,7 @@ export class Annots {
       if (tool === "ink") prev.append(mk("path", { d: inkPathD(pts), fill: "none", stroke: d.stroke, "stroke-width": d.strokeW, "stroke-linecap": "round", "stroke-linejoin": "round", opacity: d.opacity }));
       else if (tool === "line" || tool === "arrow") prev.append(mk("line", { x1: x0, y1: y0, x2: x1, y2: y1, stroke: d.stroke, "stroke-width": d.strokeW, opacity: d.opacity }));
       else {
-        const r = mk("rect", { x: Math.min(x0, x1), y: Math.min(y0, y1), width: Math.abs(x1 - x0), height: Math.abs(y1 - y0), fill: tool === "rect" || tool === "ellipse" ? "rgba(15,143,255,.08)" : "none", stroke: "#0F8FFF", "stroke-width": 1, "stroke-dasharray": "4 3", "vector-effect": "non-scaling-stroke" });
+        const r = mk("rect", { x: Math.min(x0, x1), y: Math.min(y0, y1), width: Math.abs(x1 - x0), height: Math.abs(y1 - y0), fill: tool === "rect" || tool === "ellipse" || tool === "polygon" || tool === "star" ? "rgba(15,143,255,.08)" : "none", stroke: "#0F8FFF", "stroke-width": 1, "stroke-dasharray": "4 3", "vector-effect": "non-scaling-stroke" });
         prev.append(r);
       }
     };
@@ -503,7 +599,7 @@ export class Annots {
         it = { type: "ink", points: pts, ...d };
         break;
       }
-      case "rect": case "ellipse": {
+      case "rect": case "ellipse": case "polygon": case "star": {
         let w = bw, h = bh, x = bx, y = by;
         if (!g.dragged) { w = d.defW || 110; h = d.defH || 70; x = g.x0 - w / 2; y = g.y0 - h / 2; }
         else if (g.shift) { const m = Math.max(w, h); w = h = m; x = g.x1 < g.x0 ? g.x0 - m : g.x0; y = g.y1 < g.y0 ? g.y0 - m : g.y0; }
@@ -551,6 +647,9 @@ export class Annots {
   // ---------------------------------------------------------------- text box editing
   #dbl(e) {
     if (!this.active || this.tool !== "select") return;
+    if (e.target.closest?.("[data-h=pivot]") && this.selected?.pv) {          // double-click the centre of rotation: back to the middle
+      const it = this.selected; this.pushUndo(); delete it.pv; this.refresh(it); this.changed(); return;
+    }
     const g = e.target.closest?.(".annot-svg [data-id]");
     if (!g) return;
     const it = this.find(g.dataset.id);

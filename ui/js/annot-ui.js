@@ -12,14 +12,14 @@ let C = null; // context from app.js
 const TOOLS = [
   ["select", "toolSelect", "select"], ["highlight", "toolHighlight", "highlight"], ["underline", "toolUnderline", "underline"],
   ["strike", "toolStrike", "strike"], "|", ["note", "toolNote", "note"], ["textbox", "toolText", "textbox"], ["ink", "toolPen", "pen"],
-  ["rect", "toolRect", "rect"], ["ellipse", "toolEllipse", "ellipse"], ["line", "toolLine", "line"], ["arrow", "toolArrow", "arrow"], "|",
+  ["rect", "toolRect", "rect"], ["ellipse", "toolEllipse", "ellipse"], ["polygon", "toolPolygon", "polygon"], ["star", "toolStar", "star"], ["line", "toolLine", "line"], ["arrow", "toolArrow", "arrow"], "|",
   ["stamp", "toolStamp", "stamp"], ["signature", "toolSignature", "signature"], ["image", "toolImage", "image"],
 ];
 export const TOOL_CMD = { select: "toolSelect", highlight: "toolHighlight", underline: "toolUnderline", strike: "toolStrike", note: "toolNote",
-  textbox: "toolText", ink: "toolPen", rect: "toolRect", ellipse: "toolEllipse", line: "toolLine", arrow: "toolArrow", stamp: "toolStamp", signature: "toolSignature", image: "toolImage" };
+  textbox: "toolText", ink: "toolPen", rect: "toolRect", ellipse: "toolEllipse", polygon: "toolPolygon", star: "toolStar", line: "toolLine", arrow: "toolArrow", stamp: "toolStamp", signature: "toolSignature", image: "toolImage" };
 const TYPE_LABEL = { highlight: "typeHighlight", underline: "typeUnderline", strike: "typeStrike", note: "typeNote", textbox: "typeTextbox", ink: "typeInk",
-  rect: "typeRect", ellipse: "typeEllipse", line: "typeLine", arrow: "typeArrow", stamp: "typeStamp", signature: "typeSignature", image: "typeImage" };
-const TYPE_ICON = { highlight: "highlight", underline: "underline", strike: "strike", note: "note", textbox: "textbox", ink: "pen", rect: "rect", ellipse: "ellipse",
+  rect: "typeRect", ellipse: "typeEllipse", polygon: "typePolygon", star: "typeStar", line: "typeLine", arrow: "typeArrow", stamp: "typeStamp", signature: "typeSignature", image: "typeImage" };
+const TYPE_ICON = { highlight: "highlight", underline: "underline", strike: "strike", note: "note", textbox: "textbox", ink: "pen", rect: "rect", ellipse: "ellipse", polygon: "polygon", star: "star",
   line: "line", arrow: "arrow", stamp: "stamp", signature: "signature", image: "image" };
 
 const $ = (id) => document.getElementById(id);
@@ -109,10 +109,12 @@ function fieldRows(kind, v) {
   }
   const pctRow = (f, label, dflt) => rows.push(row(label, ctl.range(f, v[f] ?? v.opacity ?? dflt, 0, 100, 1, 100)));
   if (F.includes("color")) rows.push(row(t("colorLabel"), ctl.color("", "color", v.color)));
+  if (F.includes("sides")) rows.push(row(t(kind === "star" ? "starPoints" : "polySides"), ctl.range("sides", v.sides ?? 5, 3, 24, 1)));
+  if (F.includes("inner")) rows.push(row(t("starInner"), ctl.range("inner", v.inner ?? 0.4, 5, 95, 1, 100)));
   if (F.includes("fill")) rows.push(row(t("fillColor"), `<label class="check"><input type="checkbox" data-f="fillOn" ${v.fillOn ? "" : "checked"} data-inv="1"> ${esc(t("noFill"))}</label>${ctl.color("", "fill", v.fill)}`));
   if (F.includes("fillOpacity")) pctRow("fillOpacity", t("fillOpacity"), 1);
   if (F.includes("stroke")) rows.push(row(t("strokeColor"), ctl.color("", "stroke", v.stroke)));
-  if (F.includes("strokeW")) rows.push(row(kind === "underline" || kind === "strike" ? t("thickness") : t("strokeWidth"), ctl.range("strokeW", v.strokeW, kind === "textbox" || kind === "rect" || kind === "ellipse" ? 0 : 0.5, 20, 0.5)));
+  if (F.includes("strokeW")) rows.push(row(kind === "underline" || kind === "strike" ? t("thickness") : t("strokeWidth"), ctl.range("strokeW", v.strokeW, kind === "textbox" || kind === "rect" || kind === "ellipse" || kind === "polygon" || kind === "star" ? 0 : 0.5, 20, 0.5)));
   if (F.includes("strokeOpacity")) pctRow("strokeOpacity", t("strokeOpacity"), 1);
   if (F.includes("opacity")) rows.push(row(t("opacity"), ctl.range("opacity", v.opacity ?? 1, 5, 100, 1, 100)));
   return rows.join("");

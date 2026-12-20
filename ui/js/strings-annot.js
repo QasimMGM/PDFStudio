@@ -4,7 +4,7 @@ import { addStrings } from "./i18n.js";
 addStrings({
   // tools / commands (ids double as shortcut names)
   toolSelect: "تحديد وتحريك", toolHighlight: "تمييز النص", toolUnderline: "تسطير النص", toolStrike: "شطب النص",
-  toolNote: "ملاحظة", toolText: "مربع نص", toolPen: "قلم حر", toolRect: "مستطيل", toolEllipse: "شكل بيضاوي",
+  toolNote: "ملاحظة", toolText: "مربع نص", toolPen: "قلم حر", toolRect: "مستطيل", toolEllipse: "شكل بيضاوي", toolPolygon: "مضلع", toolStar: "نجمة", typePolygon: "مضلع", typeStar: "نجمة", polySides: "عدد الأضلاع", starPoints: "عدد الرؤوس", starInner: "نصف القطر الداخلي",
   toolLine: "خط", toolArrow: "سهم", toolStamp: "ختم", toolSignature: "توقيع",
   undo: "تراجع", redo: "إعادة", save: "حفظ", saveAs: "حفظ باسم…", saveFlat: "حفظ نسخة مسطّحة…",
   deleteSel: "حذف العنصر المحدد", duplicateSel: "تكرار العنصر المحدد",
@@ -60,7 +60,7 @@ addStrings({
   h_tips_t: "نصائح", h_tips: "زر الفأرة الأيمن في وضع التعليق يُنهي الأداة الحالية ويعود إلى التحديد. السحب من مقابض الزوايا يحافظ على النسبة، ومن مقابض الجوانب يغيّر الحجم بحرية. Shift عند السحب من زاوية يلغي الحفاظ على النسبة.",
 }, {
   toolSelect: "Select / move", toolHighlight: "Highlight text", toolUnderline: "Underline text", toolStrike: "Strike out text",
-  toolNote: "Note", toolText: "Text box", toolPen: "Freehand pen", toolRect: "Rectangle", toolEllipse: "Ellipse",
+  toolNote: "Note", toolText: "Text box", toolPen: "Freehand pen", toolRect: "Rectangle", toolEllipse: "Ellipse", toolPolygon: "Polygon", toolStar: "Star", typePolygon: "Polygon", typeStar: "Star", polySides: "Number of sides", starPoints: "Number of points", starInner: "Inner radius",
   toolLine: "Line", toolArrow: "Arrow", toolStamp: "Stamp", toolSignature: "Signature",
   undo: "Undo", redo: "Redo", save: "Save", saveAs: "Save as…", saveFlat: "Save flattened copy…",
   deleteSel: "Delete selected item", duplicateSel: "Duplicate selected item",

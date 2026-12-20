@@ -374,7 +374,7 @@ export class TextEdits {
           el.classList.add("filled");
         }
       }
-      if (cropping) el.classList.add("cropping");
+      if (cropping) { el.classList.add("cropping"); el.addEventListener("dblclick", (ev) => { ev.preventDefault(); ev.stopPropagation(); this.endCrop(true); }); }
       o.box.append(el);
       if (this.curImg === key) this.#imgHandles(el, key, num, rec ? rec.aligned !== false : true);
     };
@@ -421,7 +421,7 @@ export class TextEdits {
       const dx = (m.clientX - start.x) / k, dy = -(m.clientY - start.y) / k;
       if (!moved) {
         if (Math.hypot(dx, dy) * k < 3) return;
-        moved = true; this.#push();
+        moved = true; if (!this.cropMode) this.#push();
         const base = this.#recOf(key);
         if (how === "move" && (m.ctrlKey || m.metaKey)) {                 // Ctrl: copy, drag the copy
           const ck = `p${num}:c${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
@@ -498,11 +498,21 @@ export class TextEdits {
       return { full, crop: { ...crop, t: crop.b, b: crop.t }, ori: flipH({ r: (ori.r + 2) % 4, f: ori.f }) };
     });
   }
+  /** Start cropping the selected picture; pressing again (or Enter / double-click) applies it, Esc cancels. */
   toggleCrop() {
+    if (this.cropMode) { this.endCrop(true); return; }
     if (!this.curImg) return;
     const r = this.#recOf(this.curImg); if (!r || r.aligned === false) return;
-    this.cropMode = !this.cropMode;
+    this.#push();                                  // one undo step for the whole crop session
+    this.cropMode = true;
     this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect();
+  }
+  endCrop(apply) {
+    if (!this.cropMode) return;
+    if (!apply) { this.#restore(this.undoStack.pop()); return; }   // Esc: back to how it was before cropping
+    this.cropMode = false;
+    if (this.undoStack.length && this.undoStack[this.undoStack.length - 1] === this.#snap()) this.undoStack.pop();   // nothing changed
+    this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect(); this.host.onChange();
   }
   resetImageShape() {
     const r = this.curImg && this.#recOf(this.curImg); if (!r || !(hasShape(r.ori, r.crop))) return;
@@ -862,8 +872,8 @@ export class TextEdits {
     this.#push(); r.x0 += dx; r.x1 += dx; r.baseline -= dy; this.dirty = true;
     this.renderPage(r.page); this.host.onChange();
   }
-  editSelected() { if (this.curImg && this.cropMode) { this.toggleCrop(); return; } if (this.curImg) { this.host.pickImage && this.host.pickImage(true); return; } const r = this.cur; if (!r || !r.isNew) return; const s = this.#newSegs(r.page).find((x) => x.key === r.key); if (s) this.#beginEdit(s); }
-  deselect() { if (this.cropMode) { this.cropMode = false; this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect(); return; } if (!this.cur && !this.curImg) return; this.cur = null; this.curImg = null; this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect(); }
+  editSelected() { if (this.curImg && this.cropMode) { this.endCrop(true); return; } if (this.curImg) { this.host.pickImage && this.host.pickImage(true); return; } const r = this.cur; if (!r || !r.isNew) return; const s = this.#newSegs(r.page).find((x) => x.key === r.key); if (s) this.#beginEdit(s); }
+  deselect() { if (this.cropMode) { this.endCrop(false); return; } if (!this.cur && !this.curImg) return; this.cur = null; this.curImg = null; this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect(); }
   removeSelected() {
     if (this.curImg) {
       const r = this.#recOf(this.curImg); if (!r) return;
