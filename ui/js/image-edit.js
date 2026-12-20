@@ -61,6 +61,38 @@ export function rectMap(from, to) {
 
 const fmt = (m) => m.map(n4).join(" ");
 
+// ---- turning, flipping and cropping
+// A picture's orientation is "flip left-right first (f), then turn clockwise r quarter-turns".
+// The crop (l,t,r,b) is the fraction of the WHOLE picture hidden on each side (as seen on the page).
+const O_CW = [0, -1, 1, 0, 0, 1];   // quarter turn clockwise inside the unit square
+export function orientM(o) {
+  let m = o && o.f ? [-1, 0, 0, 1, 1, 0] : IDENT;
+  for (let i = 0; i < ((o && o.r) || 0); i++) m = mul(m, O_CW);
+  return m;
+}
+export const hasCrop = (c) => !!c && (c.l > 1e-4 || c.t > 1e-4 || c.r > 1e-4 || c.b > 1e-4);
+export const hasShape = (o, c) => !!(o && (o.r || o.f)) || hasCrop(c);
+/** The whole picture's rectangle, from the visible part and the crop. */
+export function fullRect(v, c) {
+  if (!hasCrop(c)) return { x0: v.x0, y0: v.y0, x1: v.x1, y1: v.y1 };
+  const W = (v.x1 - v.x0) / Math.max(0.01, 1 - c.l - c.r), H = (v.y1 - v.y0) / Math.max(0.01, 1 - c.t - c.b);
+  const x0 = v.x0 - c.l * W, y1 = v.y1 + c.t * H;
+  return { x0, x1: x0 + W, y1, y0: y1 - H };
+}
+/** Draw operations for a picture that is turned, flipped and/or cropped; `inner` is the draw instruction itself. */
+export function shapedDraw(ctm, vis, crop, ori, inner, fit, F = IDENT) {
+  const full = fullRect(vis, crop);
+  const odd = ori && ori.r % 2 === 1;
+  const R = fit ? fitRect(full, odd ? fit.h : fit.w, odd ? fit.w : fit.h) : full;
+  const D = [R.x1 - R.x0, 0, 0, R.y1 - R.y0, R.x0, R.y0];
+  const Fm = mul(mul(F, orientM(ori)), D);
+  const clip = hasCrop(crop) ? `${n4(vis.x0)} ${n4(vis.y0)} ${n4(vis.x1 - vis.x0)} ${n4(vis.y1 - vis.y0)} re W n ` : "";
+  return `q ${fmt(inv(ctm))} cm ${clip}${fmt(Fm)} cm ${inner} Q`;
+}
+/** Flips already in the picture's own matrix (negative scale). */
+export const flipsOf = (c) => [c[0] < 0 ? -1 : 1, 0, 0, c[3] < 0 ? -1 : 1, c[0] < 0 ? 1 : 0, c[3] < 0 ? 1 : 0];
+
+
 /** Extra matrix (applied just before the picture is drawn) that makes the picture move from `from` to `to`. */
 export function moveMatrix(ctm, from, to) {
   return mul(mul(ctm, rectMap(from, to)), inv(ctm));
@@ -87,7 +119,11 @@ export function rewrite(src, found, plan) {
   for (const im of found) {
     const p = plan.get(im.idx); if (!p) continue;
     const orig = src.slice(im.start, im.end);
-    const draw = (rect, repl) => {
+    const draw = (rect, repl, ori, crop) => {
+      if (hasShape(ori, crop)) {
+        return repl ? shapedDraw(im.ctm, rect, crop, ori, `/${repl.name} Do`, { w: repl.w, h: repl.h })
+          : shapedDraw(im.ctm, rect, crop, ori, orig, null, flipsOf(im.ctm));
+      }
       if (repl) {
         const t = fitRect(rect, repl.w, repl.h);
         const T = [t.x1 - t.x0, 0, 0, t.y1 - t.y0, t.x0, t.y0];
@@ -96,8 +132,8 @@ export function rewrite(src, found, plan) {
       return `q ${fmt(moveMatrix(im.ctm, im.rect, rect))} cm ${orig} Q`;
     };
     let text = "";
-    if (!p.deleted) text += p.rect || p.repl ? draw(p.rect || im.rect, p.repl) : orig;
-    for (const c of p.copies || []) text += "\n" + draw(c.rect, c.repl);
+    if (!p.deleted) text += p.rect || p.repl ? draw(p.rect || im.rect, p.repl, p.ori, p.crop) : orig;
+    for (const c of p.copies || []) text += "\n" + draw(c.rect, c.repl, c.ori, c.crop);
     out += src.slice(pos, im.start) + text;
     pos = im.end;
   }
@@ -105,6 +141,7 @@ export function rewrite(src, found, plan) {
 }
 
 /** Draw a brand-new picture on a page (page space rect). */
-export function newImageOps(name, rect) {
+export function newImageOps(name, rect, ori, crop, w, h) {
+  if (hasShape(ori, crop)) return shapedDraw(IDENT, rect, crop, ori, `/${name} Do`, null) + "\n";
   return `q ${fmt([rect.x1 - rect.x0, 0, 0, rect.y1 - rect.y0, rect.x0, rect.y0])} cm /${name} Do Q\n`;
 }

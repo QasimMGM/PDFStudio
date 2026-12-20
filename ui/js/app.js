@@ -33,6 +33,7 @@ const DEFAULT_SHORTCUTS = {
   toolRect: "KeyR", toolEllipse: "KeyE", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG", toolImage: "KeyI",
   undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
   toolAddText: "KeyT", toolAddImage: "KeyI",
+  imgRotL: "BracketLeft", imgRotR: "BracketRight", imgFlipH: "Shift+KeyH", imgFlipV: "Shift+KeyV", imgCrop: "KeyC",
   modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4",
 };
 // extra keys that do the same job (not shown in the settings list)
@@ -676,6 +677,8 @@ const COMMANDS = {
   about: () => openAbout(),
   toolAddText: () => { if (active && mode === "edit") { active.edits.toggleAdding(); } },
   toolAddImage: () => { if (active && mode === "edit") EUI.pickImageFor(active, false); },
+  imgRotL: () => active?.edits.rotateImage(-1), imgRotR: () => active?.edits.rotateImage(1),
+  imgFlipH: () => active?.edits.flipImage("h"), imgFlipV: () => active?.edits.flipImage("v"), imgCrop: () => active?.edits.toggleCrop(),
   ...Object.fromEntries(Object.entries(AUI.TOOL_CMD).map(([tool, id]) => [id, () => toolCmd(tool)])),
   undo: () => (mode === "edit" ? active?.edits.undo() : active?.ann.undo()), redo: () => (mode === "edit" ? active?.edits.redo() : active?.ann.redo()),
   save: () => saveTab(active, {}), saveAs: () => saveTab(active, { as: true }), saveFlat: () => saveTab(active, { flat: true }),
@@ -683,10 +686,10 @@ const COMMANDS = {
   duplicateSel: () => (mode === "edit" ? active?.edits.duplicateSelected() : active?.ann.selected && active.ann.duplicate(active.ann.sel)),
   modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"),
 };
-const EDIT_ONLY = new Set(["toolAddText", "toolAddImage"]);
+const EDIT_ONLY = new Set(["toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop"]);
 const ANNOT_ONLY = new Set([...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
-const NATIVE_IN_FIELD = new Set(["toolAddText", "toolAddImage", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
-const NEEDS_DOC = new Set(["toolAddText", "toolAddImage", "save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
+const NATIVE_IN_FIELD = new Set(["toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
+const NEEDS_DOC = new Set(["toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", "save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
 const CMD_ICON = { open: "folder", find: "search", settings: "settings", rotateView: "rotate", toggleTheme: "sun", switchLanguage: "globe", about: "info", focusMode: "focus", zoomIn: "plus", zoomOut: "minus", toggleSidebar: "sidebar" };
 
 function toolCmd(tool) {

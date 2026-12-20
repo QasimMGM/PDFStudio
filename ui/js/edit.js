@@ -11,6 +11,7 @@ import { describeFont, paraDir, isArabicCp, LINE_H } from "./textwrite.js";
 import * as FS from "./fontsrc.js";
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { pageImages } from "./edit-save.js";
+import { fullRect, hasCrop, hasShape } from "./image-edit.js";
 import { fileToCanvas } from "./stamps.js";
 
 const hex2 = (n) => n.toString(16).padStart(2, "0");
@@ -82,6 +83,7 @@ export class TextEdits {
     this.imgData = new Map();       // replacement / new pictures: id -> {bytes, mime, w, h, url}
     this.imgBmp = new Map();        // preview bitmaps cut from the page: original key -> {url, bg}
     this.curImg = null;             // key of the selected picture
+    this.cropMode = false;          // the handles of the selected picture move the crop edges
     this.ro = new ResizeObserver(() => this.layers.forEach((o, n) => this.layout(n)));
     this.warned = false;
     // fonts finish loading (installed list read, a font file decoded): redraw with the right ones
@@ -109,7 +111,7 @@ export class TextEdits {
     this.imgs = new Map(st.i.map((e) => [e.key, e]));
     if (this.cur && !this.edits.has(this.cur.key)) this.cur = null;
     if (this.curImg && !this.imgs.has(this.curImg) && !/:i\d+$/.test(this.curImg)) this.curImg = null;
-    this.dirty = true;
+    this.cropMode = false; this.dirty = true;
     this.layers.forEach((o, n) => this.renderPage(n));
     this.host.onChange(); this.host.onSelect();
   }
@@ -348,14 +350,31 @@ export class TextEdits {
       const el = mk("eimg" + (this.curImg === key ? " sel" : ""));
       el.dataset.key = key;
       this.#place(el, this.#dRect(o, rect), k);
+      const cropping = this.cropMode && this.curImg === key;
       if (rec) {
         const src = rec.repl ? (this.imgData.get(rec.repl) || {}).url : (this.imgBmp.get(this.#origKey(rec)) || {}).url;
-        if (src) {
+        if (src && (hasShape(rec.ori, rec.crop) || cropping)) {
+          // turned / flipped / cropped: the whole picture sits in a clipping window that is the visible part
+          const DV = this.#dRect(o, rect), DF = this.#dRect(o, fullRect(rect, rec.crop));
+          const ori = rec.ori || { r: 0, f: 0 }, odd = ori.r % 2 === 1;
+          const fw = (DF.x1 - DF.x0) * k, fh = (DF.y1 - DF.y0) * k;
+          const pw = odd ? fh : fw, ph = odd ? fw : fh;
+          const cx = ((DF.x0 + DF.x1) / 2 - DV.x0) * k, cy = ((DF.y0 + DF.y1) / 2 - DV.y0) * k;
+          const pic = (dim) => {
+            const p = mk("eimg-pic" + (dim ? " dim" : ""));
+            p.style.cssText += `;left:${cx - pw / 2}px;top:${cy - ph / 2}px;width:${pw}px;height:${ph}px;background-image:url("${src}");background-size:${rec.repl ? "contain" : "100% 100%"};transform:rotate(${ori.r * 90}deg) scaleX(${ori.f ? -1 : 1})`;
+            return p;
+          };
+          if (cropping) el.append(pic(true));
+          const win = mk("eimg-clip"); win.append(pic(false)); el.append(win);
+          el.classList.add("shaped");
+        } else if (src) {
           el.style.backgroundImage = `url("${src}")`;
           el.style.backgroundSize = rec.repl ? "contain" : "100% 100%";
           el.classList.add("filled");
         }
       }
+      if (cropping) el.classList.add("cropping");
       o.box.append(el);
       if (this.curImg === key) this.#imgHandles(el, key, num, rec ? rec.aligned !== false : true);
     };
@@ -383,7 +402,7 @@ export class TextEdits {
 
   #selectImg(key) {
     this.#commitEditor();
-    this.cur = null; this.curImg = key;
+    this.cur = null; this.curImg = key; this.cropMode = false;
     this.layers.forEach((o, n) => this.renderPage(n));
     this.host.onSelect();
   }
@@ -395,6 +414,7 @@ export class TextEdits {
     let rec = this.imgs.get(key) || (() => { const f = this.#detected(key); return f ? { key, page: num, aligned: f.d.aligned, ...f.d.rect, untouched: true } : null; })();
     if (!rec) return;
     const orig = { x0: rec.x0, y0: rec.y0, x1: rec.x1, y1: rec.y1 };
+    const F0 = fullRect(orig, rec.crop);
     let target = null, moved = false;
     const w0 = Math.max(1e-3, orig.x1 - orig.x0), h0 = Math.max(1e-3, orig.y1 - orig.y0);
     const mv = (m) => {
@@ -422,7 +442,7 @@ export class TextEdits {
         if (how.includes("e")) n.x1 = Math.max(orig.x1 + dx, orig.x0 + 4);
         if (how.includes("s")) n.y0 = Math.min(orig.y0 + dy, orig.y1 - 4);
         if (how.includes("n")) n.y1 = Math.max(orig.y1 + dy, orig.y0 + 4);
-        if (how.length === 2 && !m.shiftKey) {                              // corner: keep the proportions
+        if (how.length === 2 && !m.shiftKey && !this.cropMode) {                              // corner: keep the proportions
           const f = Math.max(0.05, Math.max((n.x1 - n.x0) / w0, (n.y1 - n.y0) / h0));
           const fx = how.includes("w") ? orig.x1 : orig.x0, fy = how.includes("s") ? orig.y1 : orig.y0;
           n = {
@@ -430,6 +450,13 @@ export class TextEdits {
             y0: how.includes("s") ? fy - h0 * f : fy, y1: how.includes("s") ? fy : fy + h0 * f,
           };
         }
+      }
+      if (this.cropMode && how !== "move") {                               // handles move the crop edges, inside the whole picture
+        const F = F0;
+        n.x0 = Math.max(F.x0, Math.min(n.x0, orig.x1 - 4)); n.x1 = Math.min(F.x1, Math.max(n.x1, orig.x0 + 4));
+        n.y0 = Math.max(F.y0, Math.min(n.y0, orig.y1 - 4)); n.y1 = Math.min(F.y1, Math.max(n.y1, orig.y0 + 4));
+        const fw = F.x1 - F.x0, fh = F.y1 - F.y0;
+        target.crop = { l: (n.x0 - F.x0) / fw, r: (F.x1 - n.x1) / fw, b: (n.y0 - F.y0) / fh, t: (F.y1 - n.y1) / fh };
       }
       Object.assign(target, n);
       this.dirty = true; this.layers.forEach((oo, nn) => this.renderPage(nn)); this.host.onChange();
@@ -440,6 +467,52 @@ export class TextEdits {
     };
     document.addEventListener("pointermove", mv, true); document.addEventListener("pointerup", up, true);
   }
+
+  // ---- turn / flip / crop the selected picture
+  /** Change the selected picture's shape; fn gets {full, crop, ori} and returns the new ones. */
+  #reshape(fn) {
+    const r = this.curImg && this.#recOf(this.curImg);
+    if (!r || r.aligned === false) return;
+    this.#push();
+    const crop = { l: 0, t: 0, r: 0, b: 0, ...(r.crop || {}) };
+    const out = fn({ full: fullRect(r, crop), crop, ori: { r: 0, f: 0, ...(r.ori || {}) } });
+    const F = out.full, c = out.crop;
+    r.ori = out.ori; r.crop = c;
+    const W = F.x1 - F.x0, H = F.y1 - F.y0;
+    r.x0 = F.x0 + c.l * W; r.x1 = F.x1 - c.r * W; r.y1 = F.y1 - c.t * H; r.y0 = F.y0 + c.b * H;
+    this.dirty = true; this.layers.forEach((o, n) => this.renderPage(n)); this.host.onChange(); this.host.onSelect();
+  }
+  /** Quarter turn: dir 1 = clockwise, -1 = counter-clockwise. */
+  rotateImage(dir) {
+    this.#reshape(({ full, crop, ori }) => {
+      const cx = (full.x0 + full.x1) / 2, cy = (full.y0 + full.y1) / 2, w = full.x1 - full.x0, h = full.y1 - full.y0;
+      const c = dir > 0 ? { l: crop.b, t: crop.l, r: crop.t, b: crop.r } : { l: crop.t, t: crop.r, r: crop.b, b: crop.l };
+      return { full: { x0: cx - h / 2, x1: cx + h / 2, y0: cy - w / 2, y1: cy + w / 2 }, crop: c, ori: { r: (ori.r + (dir > 0 ? 1 : 3)) % 4, f: ori.f } };
+    });
+  }
+  flipImage(axis) {
+    this.#reshape(({ full, crop, ori }) => {
+      // flip left-right: mirror, so the turn count reverses; up-down = half turn + left-right
+      const flipH = (o) => ({ r: (4 - o.r) % 4, f: o.f ^ 1 });
+      if (axis === "h") return { full, crop: { ...crop, l: crop.r, r: crop.l }, ori: flipH(ori) };
+      return { full, crop: { ...crop, t: crop.b, b: crop.t }, ori: flipH({ r: (ori.r + 2) % 4, f: ori.f }) };
+    });
+  }
+  toggleCrop() {
+    if (!this.curImg) return;
+    const r = this.#recOf(this.curImg); if (!r || r.aligned === false) return;
+    this.cropMode = !this.cropMode;
+    this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect();
+  }
+  resetImageShape() {
+    const r = this.curImg && this.#recOf(this.curImg); if (!r || !(hasShape(r.ori, r.crop))) return;
+    this.#reshape(({ full, ori }) => {
+      const odd = ori.r % 2 === 1, cx = (full.x0 + full.x1) / 2, cy = (full.y0 + full.y1) / 2;
+      const w = full.x1 - full.x0, h = full.y1 - full.y0, W = odd ? h : w, H = odd ? w : h;
+      return { full: { x0: cx - W / 2, x1: cx + W / 2, y0: cy - H / 2, y1: cy + H / 2 }, crop: { l: 0, t: 0, r: 0, b: 0 }, ori: { r: 0, f: 0 } };
+    });
+  }
+  get imageShape() { const r = this.curImg && this.imgs.get(this.curImg); return r ? { shaped: hasShape(r.ori, r.crop), cropping: this.cropMode } : { shaped: false, cropping: this.cropMode }; }
 
   /** The changes to write into the PDF. */
   imageEdits() {
@@ -789,14 +862,14 @@ export class TextEdits {
     this.#push(); r.x0 += dx; r.x1 += dx; r.baseline -= dy; this.dirty = true;
     this.renderPage(r.page); this.host.onChange();
   }
-  editSelected() { if (this.curImg) { this.host.pickImage && this.host.pickImage(true); return; } const r = this.cur; if (!r || !r.isNew) return; const s = this.#newSegs(r.page).find((x) => x.key === r.key); if (s) this.#beginEdit(s); }
-  deselect() { if (!this.cur && !this.curImg) return; this.cur = null; this.curImg = null; this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect(); }
+  editSelected() { if (this.curImg && this.cropMode) { this.toggleCrop(); return; } if (this.curImg) { this.host.pickImage && this.host.pickImage(true); return; } const r = this.cur; if (!r || !r.isNew) return; const s = this.#newSegs(r.page).find((x) => x.key === r.key); if (s) this.#beginEdit(s); }
+  deselect() { if (this.cropMode) { this.cropMode = false; this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect(); return; } if (!this.cur && !this.curImg) return; this.cur = null; this.curImg = null; this.layers.forEach((o, n) => this.renderPage(n)); this.host.onSelect(); }
   removeSelected() {
     if (this.curImg) {
       const r = this.#recOf(this.curImg); if (!r) return;
       this.#push();
       if (r.isCopy || r.srcIdx === -1) this.imgs.delete(r.key); else r.deleted = true;
-      this.curImg = null; this.dirty = true;
+      this.curImg = null; this.cropMode = false; this.dirty = true;
       this.layers.forEach((o, n) => this.renderPage(n)); this.host.onChange(); this.host.onSelect(); return;
     }
     const r = this.cur; if (!r || !r.isNew || !this.edits.has(r.key)) return;

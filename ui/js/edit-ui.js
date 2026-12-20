@@ -126,11 +126,22 @@ export function renderProps(force) {
   const e = tab.edits.cur;
   const n = tab.edits.edits.size;
   const im = e ? null : tab.edits.imgCur;
+  const tip = (id) => t(id) + (C.shortcutLabel(id) ? `  (${C.shortcutLabel(id)})` : "");
   if (im) {
     const w = Math.round(im.x1 - im.x0), h = Math.round(im.y1 - im.y0);
     body.innerHTML = `<div class="prop-group"><h3>${esc(t("editImage"))}</h3>
         <div class="hint">${esc(t("editImageSize"))}: <b dir="ltr">${w} × ${h} pt</b></div>
         ${im.aligned === false ? `<div class="hint">${esc(t("editImageTurned"))}</div>` : ""}</div>
+      ${im.aligned === false ? "" : `<div class="prop-group"><h3>${esc(t("imgShape"))}</h3>
+        <div class="btn-grid">
+          <button class="secondary" data-act="imgRotL" title="${esc(tip("imgRotL"))}">↺ ${esc(t("imgRotL"))}</button>
+          <button class="secondary" data-act="imgRotR" title="${esc(tip("imgRotR"))}">↻ ${esc(t("imgRotR"))}</button>
+          <button class="secondary" data-act="imgFlipH" title="${esc(tip("imgFlipH"))}">⇋ ${esc(t("imgFlipH"))}</button>
+          <button class="secondary" data-act="imgFlipV" title="${esc(tip("imgFlipV"))}">⇅ ${esc(t("imgFlipV"))}</button>
+        </div>
+        <button class="secondary wide${tab.edits.imageShape.cropping ? " on" : ""}" data-act="imgCrop" title="${esc(tip("imgCrop"))}">${esc(t(tab.edits.imageShape.cropping ? "imgCropDone" : "imgCrop"))}</button>
+        ${tab.edits.imageShape.shaped ? `<button class="secondary wide" data-act="imgReset">${esc(t("imgReset"))}</button>` : ""}
+        ${tab.edits.imageShape.cropping ? `<div class="hint">${esc(t("imgCropHint"))}</div>` : ""}</div>`}
       <div class="prop-group">
         <button class="secondary wide" data-act="imgReplace">${esc(t("editImageReplace"))}</button>
         <button class="secondary wide" data-act="imgDuplicate">${esc(t("editImageDuplicate"))}</button>
@@ -205,6 +216,12 @@ function onClick(ev) {
   else if (b.dataset.act === "editDelete") tab.edits.deleteText();
   else if (b.dataset.act === "imgReplace") pickImageFor(tab, true);
   else if (b.dataset.act === "imgDuplicate") tab.edits.duplicateSelected();
+  else if (b.dataset.act === "imgRotL") tab.edits.rotateImage(-1);
+  else if (b.dataset.act === "imgRotR") tab.edits.rotateImage(1);
+  else if (b.dataset.act === "imgFlipH") tab.edits.flipImage("h");
+  else if (b.dataset.act === "imgFlipV") tab.edits.flipImage("v");
+  else if (b.dataset.act === "imgCrop") tab.edits.toggleCrop();
+  else if (b.dataset.act === "imgReset") tab.edits.resetImageShape();
   else if (b.dataset.act === "imgDelete") tab.edits.removeSelected();
 }
 

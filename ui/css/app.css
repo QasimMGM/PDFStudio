@@ -455,3 +455,11 @@ body.focus #tabbar, body.focus #modebar, body.focus #toolstrip, body.focus #side
 .eimg-cover { position: absolute; pointer-events: none; }
 .ehandle.n { left: 50%; top: 0; cursor: ns-resize; } .ehandle.s { left: 50%; top: 100%; cursor: ns-resize; }
 .ehandle.e { left: 100%; top: 50%; cursor: ew-resize; } .ehandle.w { left: 0; top: 50%; cursor: ew-resize; }
+
+.eimg-clip { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.eimg-pic { position: absolute; background-repeat: no-repeat; background-position: center; pointer-events: none; }
+.eimg-pic.dim { opacity: .35; }
+.eimg.cropping { outline: 2px solid var(--accent) !important; }
+.btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px; }
+.btn-grid button { white-space: nowrap; }
+button.secondary.on { background: var(--accent); color: #fff; border-color: var(--accent); }

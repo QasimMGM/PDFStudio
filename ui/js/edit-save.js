@@ -192,14 +192,14 @@ async function applyImages(doc, pages, recs, data) {
       if (r.srcIdx === -1) {                                   // a brand-new picture
         if (r.deleted) continue;
         const rp = await replOf(r.repl); if (!rp) continue;
-        extra += newImageOps(rp.name, rect(r)); report.images++;
+        extra += newImageOps(rp.name, rect(r), r.ori, r.crop); report.images++;
       } else if (r.isCopy) {
         if (r.deleted || !found[r.srcIdx]) continue;
-        get(r.srcIdx).copies.push({ rect: rect(r), repl: r.repl ? await replOf(r.repl) : null }); report.images++;
+        get(r.srcIdx).copies.push({ rect: rect(r), repl: r.repl ? await replOf(r.repl) : null, ori: r.ori, crop: r.crop }); report.images++;
       } else {
         if (!found[r.idx]) continue;
         const p = get(r.idx);
-        p.deleted = !!r.deleted; p.rect = rect(r); p.repl = r.repl ? await replOf(r.repl) : null; report.images++;
+        p.deleted = !!r.deleted; p.rect = rect(r); p.repl = r.repl ? await replOf(r.repl) : null; p.ori = r.ori; p.crop = r.crop; report.images++;
       }
     }
     const text = rewrite(src, found, plan);
