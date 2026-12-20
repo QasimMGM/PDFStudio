@@ -1,6 +1,6 @@
 {
   "name": "pdfstudio",
-  "version": "0.4.2",
+  "version": "0.4.1",
   "private": true,
   "description": "PDFStudio - PDF reader and editor for Windows (Arabic / English)",
   "scripts": {

@@ -142,6 +142,44 @@ export function buildModel(items) {
     line.glyphs.push(g);
   }
 
+  // Table columns: when text starts at the same x in several rows (and something else sits to its left in that row),
+  // that x is a column edge. The cells are separate lines even if the gap is short (a long number next to its title).
+  {
+    const starts = new Map();   // rounded x -> Set of lines that have a non-first glyph starting there
+    for (const L of lines) {
+      if (L.angle !== 0 || L.glyphs.length < 2) continue;
+      const gs = L.glyphs.slice().sort((p, q) => p.x - q.x);
+      for (let k = 1; k < gs.length; k++) {
+        const g = gs[k];
+        if (!g.it.str.trim() || /^[\s.,:;)\]]+$/.test(g.it.str)) continue;
+        const before = gs.slice(0, k).filter((q) => q.it.str.trim());
+        if (!before.length || before.some((q) => q.x + q.w > g.x + 0.5)) continue;   // overlapping: not a cell edge
+        if (g.x - Math.max(...before.map((q) => q.x + q.w)) < g.h * 0.45) continue;   // an ordinary word gap, not a cell gap
+        const key = Math.round(g.x);
+        (starts.get(key) || starts.set(key, new Set()).get(key)).add(L);
+      }
+    }
+    const edges = [...starts].filter(([, set]) => set.size >= 3).map(([k]) => k);
+    if (edges.length) {
+      for (const L of lines.slice()) {
+        if (L.angle !== 0 || L.glyphs.length < 2) continue;
+        const gs = L.glyphs.slice().sort((p, q) => p.x - q.x);
+        const cuts = [];
+        for (let k = 1; k < gs.length; k++) {
+          const prevEnd = Math.max(...gs.slice(0, k).filter((q) => q.it.str.trim()).map((q) => q.x + q.w), -Infinity);
+          if (gs[k].it.str.trim() && !/^[\s.,:;)\]]+$/.test(gs[k].it.str) && edges.includes(Math.round(gs[k].x)) && prevEnd <= gs[k].x + 0.5 && gs[k].x - prevEnd >= gs[k].h * 0.45) cuts.push(k);
+        }
+        if (!cuts.length) continue;
+        const parts = [];
+        let from = 0;
+        for (const c of [...cuts, gs.length]) { parts.push(gs.slice(from, c)); from = c; }
+        const idx = lines.indexOf(L);
+        const made = parts.map((p) => ({ angle: L.angle, y: L.y, h: L.h, glyphs: p }));
+        lines.splice(idx, 1, ...made);
+      }
+    }
+  }
+
   // Word draws some Arabic letters raised or lowered (joins done by vertical offsets): such a letter is a lone,
   // narrow item whose baseline is far from the line. Put it back into the line it hangs from.
   // Only Arabic LETTERS can be such floaters (never digits, dashes or Latin, which need their spaces).
