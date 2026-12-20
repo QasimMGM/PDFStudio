@@ -266,7 +266,8 @@ export class TextEdits {
       const pad = 1.5;
       el.style.left = (s.D.x0 - pad) * k + "px"; el.style.top = (s.D.y0 - pad) * k + "px";
       el.style.width = (s.D.x1 - s.D.x0 + 2 * pad) * k + "px"; el.style.height = (s.D.y1 - s.D.y0 + 2 * pad) * k + "px";
-      if (e) { el.style.background = e.bg; this.#paintText(el, s, e); }
+      if (e) { el.style.background = e.bg; if (!s.isNew) this.#addCover(el, o, s, e.bg); this.#paintText(el, s, e); }
+      if (!s.isNew) this.#addEdges(el, s);
       o.box.append(el);
       if (e && e.isNew) { this.#fitNew(el, s, e, o); if (this.cur && this.cur.key === s.key && !this.editor) this.#addHandles(el, e, num); }
     }
@@ -758,9 +759,69 @@ export class TextEdits {
     });
   }
 
+  /** How far (page points) the cover may reach above and below the line box: descenders (ج ع ق) and marks poke out of it. */
+  #reach(o, s) {
+    let up = s.size * 0.12, down = s.size * 0.28;
+    for (const n of o.segs || []) {
+      if (n === s || n.D.x1 < s.D.x0 || n.D.x0 > s.D.x1) continue;
+      if (n.D.y0 >= s.D.y1 - 0.5) down = Math.min(down, Math.max(0, n.D.y0 - s.D.y1 - 0.5));
+      else if (n.D.y1 <= s.D.y0 + 0.5) up = Math.min(up, Math.max(0, s.D.y0 - n.D.y1 - 0.5));
+    }
+    return { up, down };
+  }
+  #addCover(el, o, s, bg) {
+    const { up, down } = this.#reach(o, s), k = this.#k;
+    const c = document.createElement("div");
+    c.className = "ecover";
+    c.style.cssText = `position:absolute;left:0;right:0;top:${-up * k}px;bottom:${-down * k}px;background:${bg};pointer-events:none`;
+    el.prepend(c);
+  }
+  /** Grab bars along the frame of a line: dragging them moves the line (Ctrl: a copy). */
+  #addEdges(el, s) {
+    for (const c of ["t", "b", "l", "r"]) {
+      const g = document.createElement("div");
+      g.className = "eedge " + c; g.dataset.key = s.key;
+      el.append(g);
+    }
+  }
+
+  /** Drag a line by its frame: the old text is removed and the line becomes a free text at the new place. */
+  async #lineMove(ev, s, num) {
+    this.#commitEditor();
+    const start = { x: ev.clientX, y: ev.clientY };
+    const rec0 = this.edits.get(s.key) || await this.#newRecord(s);
+    const copy = ev.ctrlKey || ev.metaKey;
+    let done = false;
+    const mv = (m) => {
+      if (done || Math.hypot(m.clientX - start.x, m.clientY - start.y) < 3) return;
+      done = true; clean();
+      this.#push();
+      const o = this.layers.get(num);
+      const w = Math.max(rec0.size * 0.6, s.D.x1 - s.D.x0);
+      const nr = {
+        ...rec0, key: `new:${num}:${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, page: num, isNew: true,
+        orig: "", dirLocked: true, bg: "transparent", regions: [], touched: true, w,
+      };
+      if (!(m.ctrlKey || m.metaKey)) { rec0.text = ""; this.edits.set(rec0.key, rec0); }   // moved: the old text goes away
+      this.edits.set(nr.key, nr); this.cur = nr; this.curImg = null; this.dirty = true;
+      this.renderPage(num); this.host.onChange(); this.host.onSelect();
+      this.#startDrag({ clientX: start.x, clientY: start.y }, nr, num, "move", true);
+      // hand the pointer over: replay this move so the drag follows it from here
+      document.dispatchEvent(new PointerEvent("pointermove", { clientX: m.clientX, clientY: m.clientY, shiftKey: m.shiftKey, bubbles: true }));
+    };
+    const up = () => { if (!done) { done = true; clean(); this.#beginEdit(s); } };
+    const clean = () => { document.removeEventListener("pointermove", mv, true); document.removeEventListener("pointerup", up, true); };
+    document.addEventListener("pointermove", mv, true); document.addEventListener("pointerup", up, true);
+  }
+
   #onDown(e, num) {
     if (!this.active) return;
     if (e.button === 2) { if (this.#adding) { e.preventDefault(); this.setAdding(false); } return; }
+    const edge = e.button === 0 && !this.#adding ? e.target.closest?.(".eedge") : null;
+    if (edge) {                                                      // frame of an existing line: move it
+      const se = [...(this.layers.get(num).segs || [])].find((x) => x.key === edge.dataset.key);
+      if (se) { e.preventDefault(); e.stopPropagation(); this.#lineMove(e, se, num); return; }
+    }
     if (this.editor && this.editor.el.contains(e.target)) return;   // clicking inside the open editor
     const el = e.target.closest(".eseg");
     const s = el ? [...(this.layers.get(num).segs || []), ...this.#newSegs(num)].find((x) => x.key === el.dataset.key) : null;
@@ -815,7 +876,7 @@ export class TextEdits {
    * Drag a new text: "move" (Shift keeps a straight line, Ctrl copies it) or a corner (scales the size).
    * The whole drag is one undo step.
    */
-  #startDrag(ev, rec0, num, how) {
+  #startDrag(ev, rec0, num, how, handed = false) {
     const o = this.layers.get(num), k = this.#k;
     const start = { x: ev.clientX, y: ev.clientY };
     const orig = { x0: rec0.x0, x1: rec0.x1, baseline: rec0.baseline, size: rec0.size, w: rec0.w };
@@ -828,8 +889,8 @@ export class TextEdits {
       if (!moved) {
         if (Math.hypot(dx, dy) * k < 3) return;
         moved = true;
-        this.#push();
-        if (how === "move" && (m.ctrlKey || m.metaKey)) {                       // Ctrl: copy, and drag the copy
+        if (!handed) this.#push();
+        if (how === "move" && !handed && (m.ctrlKey || m.metaKey)) {                       // Ctrl: copy, and drag the copy
           target = { ...rec0, key: `new:${num}:${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}` };
           this.edits.set(target.key, target); this.cur = target;
         }
@@ -920,6 +981,7 @@ export class TextEdits {
     el.style.left = (s.D.x0 - pad) * k + "px"; el.style.top = (s.D.y0 - pad) * k + "px";
     el.style.width = (s.D.x1 - s.D.x0 + 2 * pad) * k + "px"; el.style.height = (s.D.y1 - s.D.y0 + 2 * pad) * k + "px";
     el.style.background = rec.bg;
+    if (!rec.isNew) { this.#addCover(el, o, s, rec.bg); this.#addEdges(el, s); }
     const ed = document.createElement("div");
     ed.className = "etxt etxt-edit";
     ed.contentEditable = "plaintext-only";
@@ -997,7 +1059,7 @@ export class TextEdits {
       Object.assign(rec, patch);
       rec.touched = true; if ("dir" in patch) rec.dirLocked = true;
       this.#styleText(ed.ed, ed.seg, rec);
-      ed.el.style.background = rec.bg;
+      ed.el.style.background = rec.bg; const cv = ed.el.querySelector(".ecover"); if (cv) cv.style.background = rec.bg;
       ed.ed.textContent = typed;
       this.edits.set(rec.key, rec);
       if (!this.edits.has(rec.key)) this.edits.set(rec.key, rec);

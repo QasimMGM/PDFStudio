@@ -11,8 +11,8 @@ import { loadLib, saveLib, uid, FONTS, finish, removeBackground, guessBackground
 let C = null; // context from app.js
 const TOOLS = [
   ["select", "toolSelect", "select"], ["highlight", "toolHighlight", "highlight"], ["underline", "toolUnderline", "underline"],
-  ["strike", "toolStrike", "strike"], "|", ["note", "toolNote", "note"], ["textbox", "toolText", "textbox"], ["ink", "toolPen", "pen"],
-  ["rect", "toolRect", "rect"], ["ellipse", "toolEllipse", "ellipse"], ["polygon", "toolPolygon", "polygon"], ["star", "toolStar", "star"], ["line", "toolLine", "line"], ["arrow", "toolArrow", "arrow"], "|",
+  ["strike", "toolStrike", "strike"], "|", ["note", "toolNote", "note"], ["textbox", "toolText", "textbox"], ["ink", "toolPen", "pen"], ["line", "toolLine", "line"], ["arrow", "toolArrow", "arrow"],
+  ["rect", "toolRect", "rect"], ["ellipse", "toolEllipse", "ellipse"], ["polygon", "toolPolygon", "polygon"], ["star", "toolStar", "star"], "|",
   ["stamp", "toolStamp", "stamp"], ["signature", "toolSignature", "signature"], ["image", "toolImage", "image"],
 ];
 export const TOOL_CMD = { select: "toolSelect", highlight: "toolHighlight", underline: "toolUnderline", strike: "toolStrike", note: "toolNote",

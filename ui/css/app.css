@@ -472,3 +472,14 @@ button.secondary.on { background: var(--accent); color: #fff; border-color: var(
 .btn-row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .btn-row3 button { white-space: normal; line-height: 1.25; padding: 6px 4px; min-height: 40px; font-size: 12px; }
 button.secondary.small { font-size: 12px; padding: 5px 8px; }
+
+.eseg .eedge { position: absolute; z-index: 4; display: none; }
+.edit-layer.on .eseg:not(.sel) .eedge { display: block; cursor: move; }
+.eedge.t { left: 0; right: 0; top: -4px; height: 8px; }
+.eedge.b { left: 0; right: 0; bottom: -4px; height: 8px; }
+.eedge.l { top: 0; bottom: 0; left: -4px; width: 8px; }
+.eedge.r { top: 0; bottom: 0; right: -4px; width: 8px; }
+
+/* skew cursors (Alt over side handles) */
+body.alt-key .handle[data-h="n"], body.alt-key .handle[data-h="s"] { cursor: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 26 26'%3E%3Cg fill='black' stroke='white' stroke-width='2' paint-order='stroke' stroke-linejoin='round'%3E%3Cpath d='M8 17h12l-3 5H5z' fill='none' stroke='black' stroke-width='1.4'/%3E%3Cpath d='M3 9l4-4v3h12V5l4 4-4 4v-3H7v3z'/%3E%3C/g%3E%3C/svg%3E") 13 13, ew-resize !important; }
+body.alt-key .handle[data-h="e"], body.alt-key .handle[data-h="w"] { cursor: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 26 26'%3E%3Cg fill='black' stroke='white' stroke-width='2' paint-order='stroke' stroke-linejoin='round'%3E%3Cpath d='M17 8v12l5-3V5z' fill='none' stroke='black' stroke-width='1.4'/%3E%3Cpath d='M9 3l4 4h-3v12h3l-4 4-4-4h3V7H5z'/%3E%3C/g%3E%3C/svg%3E") 13 13, ns-resize !important; }

@@ -6,6 +6,14 @@
 
 import { PX } from "./viewer.js";
 
+// Alt held => side handles become skew handles (cursor changes via CSS class)
+{
+  const set = (on) => document.body && document.body.classList.toggle("alt-key", on);
+  addEventListener("keydown", (e) => { if (e.key === "Alt") set(true); });
+  addEventListener("keyup", (e) => { if (e.key === "Alt") set(false); });
+  addEventListener("blur", () => set(false));
+}
+
 const SVGNS = "http://www.w3.org/2000/svg";
 const XHTML = "http://www.w3.org/1999/xhtml";
 const mk = (tag, attrs = {}) => {
