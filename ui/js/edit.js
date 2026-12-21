@@ -7,6 +7,8 @@
 
 import { PX } from "./viewer.js";
 import { buildModel } from "./textmodel.js";
+import { isCtrl } from "./modkeys.js";
+import { normalize, normalizeWithMap, findAll } from "./arabic.js";
 import { describeFont, paraDir, isArabicCp, LINE_H } from "./textwrite.js";
 import * as FS from "./fontsrc.js";
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
@@ -82,15 +84,17 @@ export class TextEdits {
     this.imgs = new Map();          // pictures changed by the user: key -> record (page space, y up)
     this.imgData = new Map();       // replacement / new pictures: id -> {bytes, mime, w, h, url}
     this.imgBmp = new Map();        // preview bitmaps cut from the page: original key -> {url, bg}
+    this.hitKeys = new Set(); this.hitCur = null;   // lines holding find results (Ctrl+H bar)
     this.curImg = null;             // key of the selected picture
     this.cropMode = false;          // the handles of the selected picture move the crop edges
     this.ro = new ResizeObserver(() => this.layers.forEach((o, n) => this.layout(n)));
     this.warned = false;
     // fonts finish loading (installed list read, a font file decoded): redraw with the right ones
     this.docDown = (ev) => {
-      if (!this.active || this.editor || this.#adding) return;
-      if (!(this.cur && this.cur.isNew) && !this.curImg) return;
-      if (ev.target.closest && ev.target.closest(".eseg, .eimg, .ehandle, #propsBody, #toolstrip, .modal, #palette")) return;
+      if (!this.active || this.#adding) return;
+      if (!this.cur && !this.curImg && !this.editor) return;
+      if (ev.target.closest && ev.target.closest(".eseg, .eimg, .ehandle, #propsBody, #toolstrip, .modal, #palette, #findbar")) return;
+      this.#commitEditor();        // a click outside any line: finish typing, then nothing stays selected
       this.deselect();
     };
     document.addEventListener("pointerdown", this.docDown, true);
@@ -166,7 +170,13 @@ export class TextEdits {
   get #k() { return PX * this.view.scale; }   // CSS pixels per PDF point
 
   /** Find the editable text lines of a page (once). */
-  async #ensureSegments(num) {
+  #ensureSegments(num) {
+    const o = this.layers.get(num); if (!o) return Promise.resolve();
+    if (!o.segP) o.segP = this.#buildSegs(num);
+    return o.segP;
+  }
+
+  async #buildSegs(num) {
     const o = this.layers.get(num); if (!o || o.segs) return;
     o.segs = [];                                   // mark as started
     try {
@@ -261,7 +271,8 @@ export class TextEdits {
       const e = this.edits.get(s.key);
       if (this.editor && this.editor.seg.key === s.key) continue;
       const el = document.createElement("div");
-      el.className = "eseg" + (e ? " edited" : "") + (this.cur && this.cur.key === s.key ? " sel" : "");
+      el.className = "eseg" + (e ? " edited" : "") + (this.cur && this.cur.key === s.key ? " sel" : "") +
+        (this.hitKeys.has(s.key) ? (this.hitCur === s.key ? " hit hit-cur" : " hit") : "");
       el.dataset.key = s.key;
       const pad = 1.5;
       el.style.left = (s.D.x0 - pad) * k + "px"; el.style.top = (s.D.y0 - pad) * k + "px";
@@ -271,6 +282,99 @@ export class TextEdits {
       o.box.append(el);
       if (e && e.isNew) { this.#fitNew(el, s, e, o); if (this.cur && this.cur.key === s.key && !this.editor) this.#addHandles(el, e, num); }
     }
+  }
+
+  // ------------------------------------------------------------ find & replace
+  /** Every match of `query` in the text of the lines as they would be saved (edited lines with their new text). */
+  async findText(query, loose = true) {
+    const needle = normalize(query, loose);
+    if (!needle) return [];
+    const hits = [];
+    const n = this.view.pdf.numPages;
+    for (let num = 1; num <= n; num++) {
+      const p = this.view.pages[num - 1];
+      if (!this.layers.has(num)) this.attach(p);
+      await this.view.modelOf(num);
+      await this.#ensureSegments(num);
+      const o = this.layers.get(num);
+      for (const s of [...(o.segs || []), ...this.#newSegs(num)]) {
+        const e = this.edits.get(s.key);
+        const text = e ? e.text : s.text;
+        if (!text || !text.trim()) continue;
+        const { text: hay0, map } = normalizeWithMap(text, loose);
+        const hay = hay0.replace(/\n/g, " ");
+        for (const at of findAll(hay, needle)) {
+          const start = map[at], end = map[at + needle.length - 1] + 1;
+          hits.push({ page: num, key: s.key, start, end, before: text.slice(Math.max(0, start - 24), start), match: text.slice(start, end), after: text.slice(end, end + 24) });
+        }
+      }
+    }
+    return hits;
+  }
+
+  /** Mark the lines holding results (current one stronger) and bring the current one into view. */
+  setHits(hits, cur) {
+    this.hitKeys = new Set(hits.map((h) => h.key));
+    this.hitCur = cur ? cur.key : null;
+    this.layers.forEach((o, n) => this.renderPage(n));
+    if (cur) {
+      const o = this.layers.get(cur.page);
+      const el = o && o.box.querySelector(`.eseg[data-key="${CSS.escape(cur.key)}"]`);
+      if (el) el.scrollIntoView({ block: "center", inline: "nearest" });
+    }
+  }
+  clearHits() { if (this.hitKeys.size || this.hitCur) { this.hitKeys = new Set(); this.hitCur = null; this.layers.forEach((o, n) => this.renderPage(n)); } }
+
+  /** The page picture the line colours are read from: the one on screen, or a small one drawn off screen. */
+  async #canvasOf(num) {
+    const p = this.view.pages[num - 1];
+    const c = p && p.div.querySelector("canvas");
+    if (c && c.width > 8) return c;
+    this.offCanvas ||= new Map();
+    if (this.offCanvas.has(num)) return this.offCanvas.get(num);
+    try {
+      const page = await this.view.pdf.getPage(num);
+      const vp = page.getViewport({ scale: 1.5 });
+      const cv = document.createElement("canvas"); cv.width = Math.ceil(vp.width); cv.height = Math.ceil(vp.height);
+      await page.render({ canvasContext: cv.getContext("2d"), viewport: vp }).promise;
+      this.offCanvas.set(num, cv);
+      return cv;
+    } catch { return null; }
+  }
+
+  /** Replace the given hits by `repl`: one undo step. Returns how many were replaced. */
+  async replaceHits(hits, repl) {
+    this.#commitEditor();
+    const byKey = new Map();
+    for (const h of hits) { if (!byKey.has(h.key)) byKey.set(h.key, []); byKey.get(h.key).push(h); }
+    const prepared = [];
+    for (const [key, list] of byKey) {
+      const num = list[0].page;
+      const o = this.layers.get(num);
+      const seg = [...(o.segs || []), ...this.#newSegs(num)].find((q) => q.key === key);
+      if (!seg) continue;
+      let rec = this.edits.get(key);
+      if (!rec) rec = await this.#newRecord(seg, await this.#canvasOf(num));
+      prepared.push({ key, num, rec, list });
+    }
+    if (!prepared.length) return 0;
+    this.#push();
+    let count = 0;
+    for (const { key, num, rec, list } of prepared) {
+      let text = rec.text;
+      for (const h of list.slice().sort((a, b) => b.start - a.start)) {
+        text = text.slice(0, h.start) + repl + text.slice(h.end);
+        count++;
+      }
+      rec.text = text;
+      if (!rec.dirLocked) rec.dir = paraDir(text || rec.orig);
+      if (rec.isNew) { if (text.trim()) this.edits.set(key, rec); else { this.edits.delete(key); if (this.cur === rec) this.cur = null; } }
+      else if (text === rec.orig && !this.#propsChanged(rec)) this.edits.delete(key);
+      else this.edits.set(key, rec);
+      this.renderPage(num);
+    }
+    this.dirty = true; this.host.onChange(); this.host.onSelect();
+    return count;
   }
 
   // ------------------------------------------------------------ pictures
@@ -424,7 +528,7 @@ export class TextEdits {
         if (Math.hypot(dx, dy) * k < 3) return;
         moved = true; if (!this.cropMode) this.#push();
         const base = this.#recOf(key);
-        if (how === "move" && (m.ctrlKey || m.metaKey)) {                 // Ctrl: copy, drag the copy
+        if (how === "move" && isCtrl(m)) {                 // Ctrl: copy, drag the copy
           const ck = `p${num}:c${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
           target = { ...base, key: ck, isCopy: true, idx: -1, srcIdx: base.srcIdx === undefined ? base.idx : base.srcIdx, deleted: false, repl: base.repl };
           if (base.srcIdx === -1) { target.srcIdx = -1; target.isCopy = false; }
@@ -704,7 +808,7 @@ export class TextEdits {
   }
 
   // ------------------------------------------------------------ editing
-  async #newRecord(s) {
+  async #newRecord(s, canvasIn) {
     await FS.initFonts();            // installed fonts known before the line's font is matched
     const o = this.layers.get(s.num);
     const page = await this.view.pdf.getPage(s.num);
@@ -716,7 +820,7 @@ export class TextEdits {
       mono: fobj?.isMonospace || /monospace/.test(css), serif: fobj?.isSerifFont || /\bserif\b/.test(css) && !/sans/.test(css),
     });
     let col = { bg: "#ffffff", color: "#000000" };
-    const canvas = o.p.div.querySelector("canvas");
+    const canvas = canvasIn || o.p.div.querySelector("canvas");
     if (canvas && this.view.rotation === 0) col = sampleColors(canvas, ...s.fx);
     // the same font installed in Windows (or one the user chose for it before) is used for the role of this line's text
     const hasAr = [...s.text].some((c) => isArabicCp(c.codePointAt(0)));
@@ -790,7 +894,7 @@ export class TextEdits {
     this.#commitEditor();
     const start = { x: ev.clientX, y: ev.clientY };
     const rec0 = this.edits.get(s.key) || await this.#newRecord(s);
-    const copy = ev.ctrlKey || ev.metaKey;
+    const copy = isCtrl(ev);
     let done = false;
     const mv = (m) => {
       if (done || Math.hypot(m.clientX - start.x, m.clientY - start.y) < 3) return;
@@ -802,7 +906,7 @@ export class TextEdits {
         ...rec0, key: `new:${num}:${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, page: num, isNew: true,
         orig: "", dirLocked: true, bg: "transparent", regions: [], touched: true, w,
       };
-      if (!(m.ctrlKey || m.metaKey)) { rec0.text = ""; this.edits.set(rec0.key, rec0); }   // moved: the old text goes away
+      if (!isCtrl(m)) { rec0.text = ""; this.edits.set(rec0.key, rec0); }   // moved: the old text goes away
       this.edits.set(nr.key, nr); this.cur = nr; this.curImg = null; this.dirty = true;
       this.renderPage(num); this.host.onChange(); this.host.onSelect();
       this.#startDrag({ clientX: start.x, clientY: start.y }, nr, num, "move", true);
@@ -890,7 +994,7 @@ export class TextEdits {
         if (Math.hypot(dx, dy) * k < 3) return;
         moved = true;
         if (!handed) this.#push();
-        if (how === "move" && !handed && (m.ctrlKey || m.metaKey)) {                       // Ctrl: copy, and drag the copy
+        if (how === "move" && !handed && isCtrl(m)) {                       // Ctrl: copy, and drag the copy
           target = { ...rec0, key: `new:${num}:${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}` };
           this.edits.set(target.key, target); this.cur = target;
         }

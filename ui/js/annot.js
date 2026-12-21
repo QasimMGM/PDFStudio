@@ -5,12 +5,13 @@
 // kept in an undo history and written into the PDF by annot-save.js.
 
 import { PX } from "./viewer.js";
+import { isAlt, isCtrl, isAltKeyEvent } from "./modkeys.js";
 
 // Alt held => side handles become skew handles (cursor changes via CSS class)
 {
   const set = (on) => document.body && document.body.classList.toggle("alt-key", on);
-  addEventListener("keydown", (e) => { if (e.key === "Alt") set(true); });
-  addEventListener("keyup", (e) => { if (e.key === "Alt") set(false); });
+  addEventListener("keydown", (e) => { if (isAltKeyEvent(e)) set(true); });
+  addEventListener("keyup", (e) => { if (isAltKeyEvent(e)) set(false); });
   addEventListener("blur", () => set(false));
 }
 
@@ -493,7 +494,7 @@ export class Annots {
     const T0 = orig.tf || IDM, Ti = tfInv(T0);
     const ratio = orig.w && orig.h ? orig.w / orig.h : 1;
     const cx = (orig.x ?? 0) + (orig.w ?? 0) / 2, cy = (orig.y ?? 0) + (orig.h ?? 0) / 2;
-    const alt = e.altKey, side = hname.length === 1 && "nsew".includes(hname);
+    const alt = isAlt(e), side = hname.length === 1 && "nsew".includes(hname);
     const pv0 = orig.pv || [0, 0];
     const pivPage = BOXED.has(it.type) ? tfApply(T0, cx + pv0[0], cy + pv0[1]) : null;
     const a0 = (() => { const [px, py] = this.#pt(num, e); return pivPage ? Math.atan2(py - pivPage[1], px - pivPage[0]) : 0; })();
@@ -514,7 +515,7 @@ export class Annots {
         if (Math.hypot(it.pv[0], it.pv[1]) < 0.5) delete it.pv;
       } else if (alt && side) {                                         // Alt + side handle: skew
         const [lx, ly] = tfApply(Ti, px, py);
-        const x0 = orig.x, y0 = orig.y, x1 = orig.x + orig.w, y1 = orig.y + orig.h, fixed = ev.ctrlKey || ev.metaKey;
+        const x0 = orig.x, y0 = orig.y, x1 = orig.x + orig.w, y1 = orig.y + orig.h, fixed = isCtrl(ev);
         let S;
         if (hname === "n" || hname === "s") {
           const hy = hname === "n" ? y0 : y1, ref = fixed ? (hname === "n" ? y1 : y0) : cy;
@@ -530,7 +531,7 @@ export class Annots {
       else if (hname === "p2") { it.x2 = px; it.y2 = py; if (ev.shiftKey) { const dx = px - it.x1, dy = py - it.y1; if (Math.abs(dx) > Math.abs(dy) * 2) it.y2 = it.y1; else if (Math.abs(dy) > Math.abs(dx) * 2) it.x2 = it.x1; } }
       else {
         const [x, y] = tfApply(Ti, px, py);                              // pointer in the item's own (un-turned) coordinates
-        const sym = ev.ctrlKey || ev.metaKey;                            // Ctrl: grow/shrink from both opposite sides
+        const sym = isCtrl(ev);                            // Ctrl: grow/shrink from both opposite sides
         let x0 = orig.x, y0 = orig.y, x1 = orig.x + orig.w, y1 = orig.y + orig.h;
         if (sym) {
           if (hname.includes("w") || hname.includes("e")) { const d = Math.max(Math.abs(x - cx), 3); x0 = cx - d; x1 = cx + d; }
