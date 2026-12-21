@@ -2,6 +2,7 @@
 import { addStrings } from "./i18n.js";
 
 addStrings({
+  findReplace: "بحث واستبدال", fbPrev: "السابق", fbNext: "التالي", fbFind: "بحث في النص…", fbReplace: "استبدال بـ…", fbReplaceOne: "استبدال", fbReplaceAll: "استبدال الكل", fbLoose: "تجاهل التشكيل والفروق الإملائية", fbClose: "إغلاق (Esc)", fbDone: "تم استبدال {n} موضع.",
   editHint: "انقر على أي سطر نص في الصفحة لتحريره. اضغط Enter للتأكيد أو Esc للإلغاء.",
   editNone: "لم يُحدَّد سطر. انقر على نص في الصفحة لتحريره.",
   editLine: "السطر المحدد", editDetected: "الخط الأصلي المكتشف", editUnknownFont: "غير معروف",
@@ -19,6 +20,7 @@ addStrings({
   editOrigText: "النص الأصلي", editFontsSection: "الخط", editTextSection: "التنسيق",
   editUndoHint: "التراجع والإعادة يعملان على تعديلات النص.",
 }, {
+  findReplace: "Find and replace", fbPrev: "Previous", fbNext: "Next", fbFind: "Find in text…", fbReplace: "Replace with…", fbReplaceOne: "Replace", fbReplaceAll: "Replace all", fbLoose: "Ignore diacritics and spelling variants", fbClose: "Close (Esc)", fbDone: "{n} replaced.",
   editHint: "Click any line of text on the page to edit it. Press Enter to confirm or Esc to cancel.",
   editNone: "No line selected. Click some text on the page to edit it.",
   editLine: "Selected line", editDetected: "Detected original font", editUnknownFont: "unknown",

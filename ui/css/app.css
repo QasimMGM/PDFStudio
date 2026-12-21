@@ -483,3 +483,22 @@ button.secondary.small { font-size: 12px; padding: 5px 8px; }
 /* skew cursors (Alt over side handles) */
 body.alt-key .handle[data-h="n"], body.alt-key .handle[data-h="s"] { cursor: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 26 26'%3E%3Cg fill='black' stroke='white' stroke-width='2' paint-order='stroke' stroke-linejoin='round'%3E%3Cpath d='M8 17h12l-3 5H5z' fill='none' stroke='black' stroke-width='1.4'/%3E%3Cpath d='M3 9l4-4v3h12V5l4 4-4 4v-3H7v3z'/%3E%3C/g%3E%3C/svg%3E") 13 13, ew-resize !important; }
 body.alt-key .handle[data-h="e"], body.alt-key .handle[data-h="w"] { cursor: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 26 26'%3E%3Cg fill='black' stroke='white' stroke-width='2' paint-order='stroke' stroke-linejoin='round'%3E%3Cpath d='M17 8v12l5-3V5z' fill='none' stroke='black' stroke-width='1.4'/%3E%3Cpath d='M9 3l4 4h-3v12h3l-4 4-4-4h3V7H5z'/%3E%3C/g%3E%3C/svg%3E") 13 13, ns-resize !important; }
+
+/* find & replace bar (Edit mode) */
+#viewerHost { position: relative; }
+#findbar { position: absolute; top: 10px; inset-inline-end: 18px; z-index: 30; width: 330px; padding: 10px; display: flex; flex-direction: column; gap: 7px;
+  background: var(--panel, #fff); color: var(--text, #222); border: 1px solid var(--border, #ccc); border-radius: 10px; box-shadow: 0 6px 22px rgba(0,0,0,.22); }
+#findbar[hidden] { display: none; }
+#findbar .fb-row { display: flex; gap: 5px; align-items: center; }
+#findbar input[type=text] { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--border, #ccc); border-radius: 6px; background: var(--bg, #fff); color: inherit; font: inherit; }
+#findbar .fb-btn { width: 28px; height: 28px; border: 1px solid var(--border, #ccc); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+#findbar .fb-txt { padding: 5px 9px; border: 1px solid var(--border, #ccc); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; white-space: nowrap; font: inherit; }
+#findbar .fb-txt:disabled { opacity: .45; cursor: default; }
+#findbar .fb-btn:hover, #findbar .fb-txt:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+#findbar .fb-count { min-width: 52px; text-align: center; font-size: 12px; opacity: .8; }
+#findbar .fb-opts label { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+#findbar .fb-snip { font-size: 12.5px; opacity: .9; min-height: 1.3em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
+#findbar mark { background: #ffd94d; color: #000; border-radius: 2px; padding: 0 1px; }
+.edit-layer.on .eseg.hit { outline: 2px solid #f0a500; outline-offset: 0; background-color: color-mix(in srgb, #ffd94d 28%, transparent); }
+.edit-layer.on .eseg.hit.edited { background-color: inherit; }
+.edit-layer.on .eseg.hit-cur { outline: 2.5px solid #ff5a1f; box-shadow: 0 0 0 3px rgba(255,90,31,.28); }

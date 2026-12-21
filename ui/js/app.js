@@ -15,6 +15,7 @@ import { TextEdits } from "./edit.js";
 import { repairForReading } from "./repair.js";
 import * as FS from "./fontsrc.js";
 import * as EUI from "./edit-ui.js";
+import { initFindBar } from "./findbar.js";
 import { hasOurMarker, isEncrypted, extractOurs, buildPdf } from "./annot-save.js";
 
 const $ = (id) => document.getElementById(id);
@@ -32,7 +33,7 @@ const DEFAULT_SHORTCUTS = {
   toolSelect: "KeyV", toolHighlight: "KeyH", toolUnderline: "KeyU", toolStrike: "KeyS", toolNote: "KeyN", toolText: "KeyT", toolPen: "KeyP",
   toolRect: "KeyR", toolEllipse: "KeyE", toolPolygon: "Shift+KeyP", toolStar: "Shift+KeyS", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG", toolImage: "KeyI",
   undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
-  toolAddText: "KeyT", toolAddImage: "KeyI",
+  toolAddText: "KeyT", toolAddImage: "KeyI", findReplace: "Ctrl+KeyH",
   imgRotL: "BracketLeft", imgRotR: "BracketRight", imgFlipH: "Shift+KeyH", imgFlipV: "Shift+KeyV", imgCrop: "KeyC",
   modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4",
 };
@@ -96,6 +97,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if
 function applyLanguage() {
   setLang(settings.lang);
   applyI18n();
+  FB.relabel();
   $("kbdPalette").textContent = comboLabel(shortcutOf("palette")) || "";
   $("kbdPalette").hidden = !shortcutOf("palette");
   renderTabs();
@@ -243,6 +245,7 @@ $("tabs").addEventListener("auxclick", (e) => {
 
 function activateTab(tab) {
   if (!tab) return;
+  if (active && active !== tab) FB.hide();
   active = tab;
   for (const x of tabs) x.view.el.hidden = x !== tab;
   tab.view.show(true);
@@ -593,7 +596,11 @@ $("viewModes").addEventListener("click", (e) => {
 });
 
 // ===================================================================== modes
+let FBar = null;
+const FB = { show: () => (FBar ||= mkFindBar()).show(), hide: () => FBar && FBar.hide(), relabel: () => FBar && FBar.relabel() };
+function mkFindBar() { return initFindBar({ host: $("viewerHost"), getTab: () => active, isEdit: () => mode === "edit", toast: (m) => toast(m), goToPage: (n) => active?.view.goTo(n) }); }
 function setMode(m) {
+  if (m !== "edit") FB.hide();
   mode = m;
   for (const x of tabs) { x.ann.setActive(m === "annotate" && x === active); if (m !== "annotate") x.ann.setTool("select"); x.edits.setActive(m === "edit" && x === active); }
   document.querySelectorAll(".modes button").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
@@ -675,6 +682,7 @@ const COMMANDS = {
   switchLanguage: () => { settings.lang = settings.lang === "ar" ? "en" : "ar"; saveSettings(); applyLanguage(); },
   settings: () => openSettings(),
   about: () => openAbout(),
+  findReplace: () => { if (active && mode === "edit") FB.show(); },
   toolAddText: () => { if (active && mode === "edit") { active.edits.toggleAdding(); } },
   toolAddImage: () => { if (active && mode === "edit") EUI.pickImageFor(active, false); },
   imgRotL: () => active?.edits.rotateImage(-1), imgRotR: () => active?.edits.rotateImage(1),
@@ -686,10 +694,10 @@ const COMMANDS = {
   duplicateSel: () => (mode === "edit" ? active?.edits.duplicateSelected() : active?.ann.selected && active.ann.duplicate(active.ann.sel)),
   modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"),
 };
-const EDIT_ONLY = new Set(["toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop"]);
+const EDIT_ONLY = new Set(["findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop"]);
 const ANNOT_ONLY = new Set([...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
-const NATIVE_IN_FIELD = new Set(["toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
-const NEEDS_DOC = new Set(["toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", "save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
+const NATIVE_IN_FIELD = new Set(["findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
+const NEEDS_DOC = new Set(["findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", "save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
 const CMD_ICON = { open: "folder", find: "search", settings: "settings", rotateView: "rotate", toggleTheme: "sun", switchLanguage: "globe", about: "info", focusMode: "focus", zoomIn: "plus", zoomOut: "minus", toggleSidebar: "sidebar" };
 
 function toolCmd(tool) {
