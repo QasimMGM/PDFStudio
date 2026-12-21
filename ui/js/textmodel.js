@@ -16,6 +16,12 @@ const ET = new Set(["%", "‰", "°", "٪", "$", "€", "£", "+", "#"]);
 const CS = new Set([".", ",", ":", "/", "-", "٫", "٬"]);
 const MIRROR = { "(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "<": ">", ">": "<", "«": "»", "»": "«" };
 
+function isMarkChar(c) {
+  if (!c || !c.trim()) return false;
+  const n = c.normalize("NFKC").trim();
+  return n.length > 0 && /^\p{M}+$/u.test(n);
+}
+
 export function charClass(c) {
   if (RTL_RE.test(c)) return "R";
   if (LTR_RE.test(c)) return "L";
@@ -221,6 +227,20 @@ export function buildModel(items) {
       const floater = narrow(g);
       // a multi-character RTL item is already in logical order inside pdf.js → make it visual
       const chars = [...s].map((c, off) => ({ c, src: [g.idx, off], marks: null })).filter((o) => o.c !== "\u200b");
+      // a mark that sits right after a space belongs to the letter BEFORE the space (pdf.js places zero-width marks by position)
+      if (L.angle === 0 && chars.length > 2) {
+        for (let i = 2; i < chars.length; i++) {
+          if (isMarkChar(chars[i].c) && chars[i - 1].c.trim() === "" && chars[i - 2].c.trim() !== "" && !isMarkChar(chars[i - 2].c)) {
+            let j = i;
+            while (j + 1 < chars.length && isMarkChar(chars[j + 1].c)) j++;
+            const run = chars.splice(i, j - i + 1);
+            chars.splice(i - 1, 0, ...run);
+            const sp = i - 1 + run.length;   // the space we jumped over is now here; a second space right after it is a duplicate
+            if (sp + 1 < chars.length && chars[sp + 1].c.trim() === "") chars.splice(sp + 1, 1);
+            i = j;
+          }
+        }
+      }
       if (g.it.dir === "rtl" && chars.length > 1 && !/^[\p{N}\s]+$/u.test(s)) chars.reverse();   // digit runs are always drawn left-to-right
       if (L.angle === 0 && prevEnd !== null) {
         const gap = g.x - prevEnd;
@@ -256,13 +276,23 @@ export function buildModel(items) {
       }
       const mc = [...m.markStr].map((c, off) => ({ c, src: [m.idx, off] })).filter((x) => x.c.trim());
       if (best && bd < m.h) (best.marks ||= []).push(...mc);
-      else vis.push(...mc);
+      else if (vis.length && L.angle === 0 && L.glyphs.some((g) => !g.markStr && g.it.str.trim())) {
+        // no single-letter glyph is under the mark (the line is one long item): put it at the line end it sits at.
+        // visual left end = logical last letter; visual right end = logical first letter
+        const xs = L.glyphs.filter((g) => !g.markStr && g.it.str.trim());
+        const lo = Math.min(...xs.map((g) => g.x)), hi = Math.max(...xs.map((g) => g.x + g.w));
+        if (cx < lo + L.h * 0.6) vis.unshift(...mc);
+        else if (cx > hi - L.h * 0.6) vis.splice(vis.length - 1, 0, ...mc);
+        else vis.push(...mc);
+      } else vis.push(...mc);
     }
     const logical = L.angle === 0 ? visualToLogical(vis) : vis;
     const start = text.length;
     const emit = (ch) => {
       // presentation forms → normal letters (لا ligature becomes two letters)
-      const n = ch.c.normalize("NFKC");
+      let n = ch.c.normalize("NFKC");
+      // Arabic mark ligatures (shadda+fatha…) decompose to " َّ": the leading space is not a real space
+      if (n.length > 1 && /^\s\p{M}+$/u.test(n)) n = n.slice(1);
       for (const nc of n) { text += nc; src.push(ch.src); }
     };
     for (const ch of logical) {
