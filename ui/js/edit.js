@@ -7,6 +7,7 @@
 
 import { PX } from "./viewer.js";
 import { buildModel } from "./textmodel.js";
+import { isCtrl } from "./modkeys.js";
 import { normalize, normalizeWithMap, findAll } from "./arabic.js";
 import { describeFont, paraDir, isArabicCp, LINE_H } from "./textwrite.js";
 import * as FS from "./fontsrc.js";
@@ -90,9 +91,10 @@ export class TextEdits {
     this.warned = false;
     // fonts finish loading (installed list read, a font file decoded): redraw with the right ones
     this.docDown = (ev) => {
-      if (!this.active || this.editor || this.#adding) return;
-      if (!(this.cur && this.cur.isNew) && !this.curImg) return;
-      if (ev.target.closest && ev.target.closest(".eseg, .eimg, .ehandle, #propsBody, #toolstrip, .modal, #palette")) return;
+      if (!this.active || this.#adding) return;
+      if (!this.cur && !this.curImg && !this.editor) return;
+      if (ev.target.closest && ev.target.closest(".eseg, .eimg, .ehandle, #propsBody, #toolstrip, .modal, #palette, #findbar")) return;
+      this.#commitEditor();        // a click outside any line: finish typing, then nothing stays selected
       this.deselect();
     };
     document.addEventListener("pointerdown", this.docDown, true);
@@ -526,7 +528,7 @@ export class TextEdits {
         if (Math.hypot(dx, dy) * k < 3) return;
         moved = true; if (!this.cropMode) this.#push();
         const base = this.#recOf(key);
-        if (how === "move" && (m.ctrlKey || m.metaKey)) {                 // Ctrl: copy, drag the copy
+        if (how === "move" && isCtrl(m)) {                 // Ctrl: copy, drag the copy
           const ck = `p${num}:c${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
           target = { ...base, key: ck, isCopy: true, idx: -1, srcIdx: base.srcIdx === undefined ? base.idx : base.srcIdx, deleted: false, repl: base.repl };
           if (base.srcIdx === -1) { target.srcIdx = -1; target.isCopy = false; }
@@ -892,7 +894,7 @@ export class TextEdits {
     this.#commitEditor();
     const start = { x: ev.clientX, y: ev.clientY };
     const rec0 = this.edits.get(s.key) || await this.#newRecord(s);
-    const copy = ev.ctrlKey || ev.metaKey;
+    const copy = isCtrl(ev);
     let done = false;
     const mv = (m) => {
       if (done || Math.hypot(m.clientX - start.x, m.clientY - start.y) < 3) return;
@@ -904,7 +906,7 @@ export class TextEdits {
         ...rec0, key: `new:${num}:${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, page: num, isNew: true,
         orig: "", dirLocked: true, bg: "transparent", regions: [], touched: true, w,
       };
-      if (!(m.ctrlKey || m.metaKey)) { rec0.text = ""; this.edits.set(rec0.key, rec0); }   // moved: the old text goes away
+      if (!isCtrl(m)) { rec0.text = ""; this.edits.set(rec0.key, rec0); }   // moved: the old text goes away
       this.edits.set(nr.key, nr); this.cur = nr; this.curImg = null; this.dirty = true;
       this.renderPage(num); this.host.onChange(); this.host.onSelect();
       this.#startDrag({ clientX: start.x, clientY: start.y }, nr, num, "move", true);
@@ -992,7 +994,7 @@ export class TextEdits {
         if (Math.hypot(dx, dy) * k < 3) return;
         moved = true;
         if (!handed) this.#push();
-        if (how === "move" && !handed && (m.ctrlKey || m.metaKey)) {                       // Ctrl: copy, and drag the copy
+        if (how === "move" && !handed && isCtrl(m)) {                       // Ctrl: copy, and drag the copy
           target = { ...rec0, key: `new:${num}:${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}` };
           this.edits.set(target.key, target); this.cur = target;
         }
