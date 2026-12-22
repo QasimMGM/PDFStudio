@@ -115,32 +115,43 @@ function fieldRows(kind, v) {
   if (F.includes("fillOpacity")) pctRow("fillOpacity", t("fillOpacity"), 1);
   if (F.includes("stroke")) rows.push(row(t("strokeColor"), ctl.color("", "stroke", v.stroke)));
   if (F.includes("strokeW")) rows.push(row(kind === "underline" || kind === "strike" ? t("thickness") : t("strokeWidth"), ctl.range("strokeW", v.strokeW, kind === "textbox" || kind === "rect" || kind === "ellipse" || kind === "polygon" || kind === "star" ? 0 : 0.5, 20, 0.5)));
+  if (F.includes("dash")) rows.push(row(t("strokeStyle"), `<select data-f="dash">${[["solid", "ssSolid"], ["dot", "ssDot"], ["dash", "ssDash"]].map(([k, l]) => `<option value="${k}"${(v.dash || "solid") === k ? " selected" : ""}>${esc(t(l))}</option>`).join("")}</select>`));
   if (F.includes("strokeOpacity")) pctRow("strokeOpacity", t("strokeOpacity"), 1);
   if (F.includes("opacity")) rows.push(row(t("opacity"), ctl.range("opacity", v.opacity ?? 1, 5, 100, 1, 100)));
   return rows.join("");
+}
+
+const IBTN = (act, label, ic, dis = false) => `<button class="secondary ibtn" data-act="${act}" title="${esc(t(label))}"${dis ? " disabled" : ""}>${icon(ic)}</button>`;
+function arrangeHtml(n) {
+  return `<div class="prop-group"><h3>${esc(t("arrangeTitle"))}</h3><div class="ibtns">
+      ${IBTN("ord:front", "toFront", "front")}${IBTN("ord:forward", "forwardOne", "fwd")}${IBTN("ord:backward", "backwardOne", "bwd")}${IBTN("ord:back", "toBack", "back")}</div></div>
+    <div class="prop-group"><h3>${esc(t("alignTitle"))}</h3><div class="ibtns">
+      ${IBTN("al:l", "alL", "alL")}${IBTN("al:hc", "alHC", "alHC")}${IBTN("al:r", "alR", "alR")}${IBTN("al:t", "alT", "alT")}${IBTN("al:vc", "alVC", "alVC")}${IBTN("al:b", "alB", "alB")}</div>
+      <div class="sub">${esc(t(n > 1 ? "alignRelSel" : "alignRelPage"))}</div></div>
+    <div class="prop-group"><h3>${esc(t("distTitle"))}</h3><div class="ibtns">
+      ${IBTN("dist:h", "distH", "distH", n < 3)}${IBTN("dist:v", "distV", "distV", n < 3)}</div>
+      ${n < 3 ? `<div class="sub">${esc(t("distNeed3"))}</div>` : ""}</div>`;
 }
 
 export function renderProps() {
   Eye.stop();
   const body = $("propsBody"); const tab = C.active();
   if (!tab) { body.innerHTML = ""; return; }
-  const ann = tab.ann, it = ann.selected;
+  const ann = tab.ann, it = ann.selected, n = ann.selIds.length;
+  if (n > 1) {
+    body.innerHTML = `<div class="prop-group"><h3>${esc(t("selectedN", { n }))}</h3><div class="sub">${esc(t("multiHint"))}</div></div>` + arrangeHtml(n);
+    return;
+  }
   const kind = it ? it.type : ann.tool !== "select" ? ann.tool : null;
   if (!kind) { body.innerHTML = `<div class="empty-note">${esc(t("noSelection"))}</div>`; return; }
   const v = it || defaults(kind);
   let h = `<div class="prop-group"><h3>${esc(t(it ? "elementSettings" : "toolSettings"))} — ${esc(t(TYPE_LABEL[kind]))}</h3>${fieldRows(kind, v)}</div>`;
   if (it && !MARKUP.has(kind) && kind !== "note") h += placementHtml(tab, it);
-  if (it) {
+  if (it && kind === "note") {
     h += `<div class="prop-group"><h3>${esc(t("comment"))}</h3>
-      <textarea id="pComment" dir="auto" rows="3" placeholder="${esc(t("commentPh"))}">${esc(it.comment || "")}</textarea>
-      <div class="replies">${(it.replies || []).map((r) => `<div class="reply" dir="auto">${esc(r.text)}</div>`).join("")}</div>
-      <div class="reply-add"><input id="pReply" dir="auto" placeholder="${esc(t("replyPh"))}"><button class="secondary" data-act="reply">${esc(t("addReplyShort"))}</button></div></div>
-    <div class="prop-group actions">
-      <button class="secondary" data-act="front" title="${esc(t("toFront"))}">${icon("front")}</button>
-      <button class="secondary" data-act="back" title="${esc(t("toBack"))}">${icon("back")}</button>
-      <button class="secondary" data-act="dup" title="${esc(t("duplicateIt"))}">${icon("copy")}</button>
-      <button class="secondary danger" data-act="del" title="${esc(t("deleteIt"))}">${icon("trash")}</button></div>`;
+      <textarea id="pComment" dir="auto" rows="3" placeholder="${esc(t("commentPh"))}">${esc(it.comment || "")}</textarea></div>`;
   }
+  if (it) h += arrangeHtml(1);
   body.innerHTML = h;
 }
 
@@ -203,8 +214,13 @@ function onPropClick(e) {
     if (it) { ann.update(it.id, { [f]: !cur }, "p" + f); setDefault(it.type, { [f]: !cur }); } else setDefault(ann.tool, { [f]: !cur });
     renderProps(); return;
   }
-  const b = e.target.closest("[data-act]"); if (!b || !it) return;
-  switch (b.dataset.act) {
+  const b = e.target.closest("[data-act]"); if (!b) return;
+  const act = b.dataset.act;
+  if (act.startsWith("ord:")) { ann.orderSel(act.slice(4)); return; }
+  if (act.startsWith("al:")) { ann.alignSel(act.slice(3)); return; }
+  if (act.startsWith("dist:")) { ann.distributeSel(act.slice(5)); return; }
+  if (!it) return;
+  switch (act) {
     case "del": ann.removeSelected(); break;
     case "dup": ann.duplicate(it.id); break;
     case "front": ann.order(it.id, true); break;

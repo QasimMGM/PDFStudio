@@ -2,6 +2,10 @@
 import { addStrings } from "./i18n.js";
 
 addStrings({
+  strokeStyle: "نوع الخط", ssSolid: "مستمر", ssDot: "منقط", ssDash: "منقط طويل",
+  arrangeTitle: "ترتيب", forwardOne: "تقدّم خطوة", backwardOne: "تراجع خطوة", alignTitle: "محاذاة", alL: "يسار", alHC: "وسط أفقي", alR: "يمين", alT: "أعلى", alVC: "وسط عمودي", alB: "أسفل",
+  alignRelPage: "بالنسبة للصفحة", alignRelSel: "بالنسبة للعناصر المحددة", distTitle: "توزيع", distH: "توزيع أفقي", distV: "توزيع عمودي", distNeed3: "التوزيع يحتاج ثلاثة عناصر فأكثر.",
+  selectedN: "{n} عناصر محددة", multiHint: "Shift+نقر لإضافة عنصر، أو اسحب مستطيلًا على فراغ. اسحب أي عنصر لتحريكها معًا.",
   // tools / commands (ids double as shortcut names)
   toolSelect: "تحديد وتحريك", toolHighlight: "تمييز النص", toolUnderline: "تسطير النص", toolStrike: "شطب النص",
   toolNote: "ملاحظة", toolText: "مربع نص", toolPen: "قلم حر", toolRect: "مستطيل", toolEllipse: "شكل بيضاوي", toolPolygon: "مضلع", toolStar: "نجمة", typePolygon: "مضلع", typeStar: "نجمة", polySides: "عدد الأضلاع", starPoints: "عدد الرؤوس", starInner: "نصف القطر الداخلي",
@@ -59,6 +63,10 @@ addStrings({
   h_keys_t: "الاختصارات", h_keys: "كلها قابلة للتغيير من الإعدادات ← الاختصارات وتعمل بأي لغة لوحة مفاتيح. في العرض: ← → للصفحة السابقة/التالية، 0 ملاءمة العرض، 9 ملاءمة الصفحة، 1 الحجم الفعلي، + و − للتكبير والتصغير. في التعليق: V تحديد، H تمييز، U تسطير، S شطب، N ملاحظة، T نص، P قلم، R مستطيل، E بيضاوي، L خط، A سهم، M ختم، G توقيع، I صورة، Ctrl+Z تراجع، Ctrl+S حفظ.",
   h_tips_t: "نصائح", h_tips: "زر الفأرة الأيمن في وضع التعليق يُنهي الأداة الحالية ويعود إلى التحديد. السحب من مقابض الزوايا يحافظ على النسبة، ومن مقابض الجوانب يغيّر الحجم بحرية. Shift عند السحب من زاوية يلغي الحفاظ على النسبة.",
 }, {
+  strokeStyle: "Line style", ssSolid: "Solid", ssDot: "Dotted", ssDash: "Long dash",
+  arrangeTitle: "Arrange", forwardOne: "Forward one step", backwardOne: "Back one step", alignTitle: "Align", alL: "Left", alHC: "Centre horizontally", alR: "Right", alT: "Top", alVC: "Centre vertically", alB: "Bottom",
+  alignRelPage: "Relative to the page", alignRelSel: "Relative to the selected items", distTitle: "Distribute", distH: "Distribute horizontally", distV: "Distribute vertically", distNeed3: "Distribute needs three or more items.",
+  selectedN: "{n} items selected", multiHint: "Shift+click to add an item, or drag a rectangle on empty space. Drag any item to move them together.",
   toolSelect: "Select / move", toolHighlight: "Highlight text", toolUnderline: "Underline text", toolStrike: "Strike out text",
   toolNote: "Note", toolText: "Text box", toolPen: "Freehand pen", toolRect: "Rectangle", toolEllipse: "Ellipse", toolPolygon: "Polygon", toolStar: "Star", typePolygon: "Polygon", typeStar: "Star", polySides: "Number of sides", starPoints: "Number of points", starInner: "Inner radius",
   toolLine: "Line", toolArrow: "Arrow", toolStamp: "Stamp", toolSignature: "Signature",

@@ -49,16 +49,23 @@ export const FIELDS = {
   underline: ["color", "strokeW", "opacity"],
   strike: ["color", "strokeW", "opacity"],
   note: ["color", "opacity"],
-  textbox: ["text", "fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
-  ink: ["stroke", "strokeW", "opacity"],
-  rect: ["fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
-  ellipse: ["fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
-  polygon: ["sides", "fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
-  star: ["sides", "inner", "fill", "fillOpacity", "stroke", "strokeW", "strokeOpacity"],
-  line: ["stroke", "strokeW", "opacity"],
-  arrow: ["stroke", "strokeW", "opacity"],
+  textbox: ["text", "fill", "fillOpacity", "stroke", "strokeW", "dash", "strokeOpacity"],
+  ink: ["stroke", "strokeW", "dash", "opacity"],
+  rect: ["fill", "fillOpacity", "stroke", "strokeW", "dash", "strokeOpacity"],
+  ellipse: ["fill", "fillOpacity", "stroke", "strokeW", "dash", "strokeOpacity"],
+  polygon: ["sides", "fill", "fillOpacity", "stroke", "strokeW", "dash", "strokeOpacity"],
+  star: ["sides", "inner", "fill", "fillOpacity", "stroke", "strokeW", "dash", "strokeOpacity"],
+  line: ["stroke", "strokeW", "dash", "opacity"],
+  arrow: ["stroke", "strokeW", "dash", "opacity"],
   stamp: ["opacity"], signature: ["opacity"], image: ["opacity"],
 };
+/** Dash pattern (in stroke widths) for the line types: null = continuous. */
+export function dashPattern(it) {
+  const w = Math.max(it.strokeW || 1, 1);
+  if (it.dash === "dot") return [w, w * 1.7];
+  if (it.dash === "dash") return [w * 4.5, w * 2.5];
+  return null;
+}
 export const MARKUP = new Set(["highlight", "underline", "strike"]);
 export const BOXED = new Set(["textbox", "rect", "ellipse", "polygon", "star", "stamp", "signature", "image"]);
 export const PIC = new Set(["stamp", "signature", "image"]);
@@ -93,6 +100,16 @@ export function bboxOf(it) {
   }
 }
 
+
+/** Box a boxed item really covers on the page (after its turn / skew). */
+export function visBox(it) {
+  if (BOXED.has(it.type) && it.tf) {
+    const cs = cornersOf(it);
+    const xs = cs.map((p) => p[0]), ys = cs.map((p) => p[1]);
+    return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+  }
+  return bboxOf(it);
+}
 
 // ---- transform (turn / skew) of boxed items: it.tf = SVG matrix [a b c d e f] in page space, it.pv = pivot offset from the box centre
 export const IDM = [1, 0, 0, 1, 0, 0];
@@ -154,7 +171,7 @@ export function textboxDiv(it) {
     `font-family:${fam};font-size:${it.size}px;font-weight:${it.bold ? 700 : 400};font-style:${it.italic ? "italic" : "normal"};` +
     `color:${it.color};text-align:${it.align === "auto" ? "start" : it.align};` +
     `background:${it.fillOn ? rgba(it.fill, it.fillOpacity ?? it.opacity ?? 1) : "transparent"};` +
-    (it.strokeW > 0 ? `border:${it.strokeW}px solid ${rgba(it.stroke, it.strokeOpacity ?? it.opacity ?? 1)};` : "");
+    (it.strokeW > 0 ? `border:${it.strokeW}px ${it.dash === "dot" ? "dotted" : it.dash === "dash" ? "dashed" : "solid"} ${rgba(it.stroke, it.strokeOpacity ?? it.opacity ?? 1)};` : "");
   d.textContent = it.text || "";
   return d;
 }
@@ -166,6 +183,7 @@ export class Annots {
     this.items = [];
     this.imgs = new Map();         // imageId -> data URL
     this.undoStack = []; this.redoStack = [];
+    this.more = new Set();         // further selected ids (Shift-click / marquee); `sel` is the first one
     this.sel = null;               // selected item id
     this.tool = "select";
     this.toolArg = null;           // e.g. library item to place
@@ -189,6 +207,9 @@ export class Annots {
   newId() { return "a" + Date.now().toString(36) + (this.seq++).toString(36); }
   find(id) { return this.items.find((i) => i.id === id) || null; }
   get selected() { return this.sel ? this.find(this.sel) : null; }
+  get selIds() { return this.sel ? [this.sel, ...this.more] : []; }
+  get selItems() { return this.selIds.map((i) => this.find(i)).filter(Boolean); }
+  isSel(id) { return id === this.sel || this.more.has(id); }
   pageDims(num) {
     const p = this.view.pages[num - 1];
     return [p.baseW / PX, p.baseH / PX];
@@ -226,7 +247,8 @@ export class Annots {
     this.#afterHistory();
   }
   #afterHistory() {
-    if (this.sel && !this.find(this.sel)) this.sel = null;
+    for (const id of [...this.more]) if (!this.find(id)) this.more.delete(id);
+    if (this.sel && !this.find(this.sel)) { this.sel = this.more.size ? [...this.more][0] : null; this.more.delete(this.sel); }
     this.renderAll();
     this.dirty = true;
     this.host.onChange(); this.host.onSelect();
@@ -237,7 +259,7 @@ export class Annots {
   /** Replace the whole model (used when a file is opened). */
   load(items, imgs) {
     this.items = items; this.imgs = imgs || this.imgs;
-    this.undoStack = []; this.redoStack = []; this.sel = null; this.dirty = false;
+    this.undoStack = []; this.redoStack = []; this.sel = null; this.more.clear(); this.dirty = false;
     this.renderAll();
   }
 
@@ -286,14 +308,14 @@ export class Annots {
 
   setActive(on) {
     this.active = on;
-    if (!on) { this.sel = null; this.hideBar(); }
+    if (!on) { this.sel = null; this.more.clear(); this.hideBar(); }
     this.ov.forEach((o, n) => { this.#applyInteractivity(o); this.renderUi(n); });
     this.host.onSelect();
   }
   setTool(tool, arg = null) {
     this.tool = tool; this.toolArg = arg;
     if (tool !== "select" || !this.sel) { /* keep selection only for select tool */ }
-    if (tool !== "select") this.sel = null;
+    if (tool !== "select") { this.sel = null; this.more.clear(); }
     this.ov.forEach((o, n) => { this.#applyInteractivity(o); this.renderUi(n); });
     this.hideBar();
     this.host.onTool(); this.host.onSelect();
@@ -372,6 +394,11 @@ export class Annots {
         g.append(mk("image", { x: it.x, y: it.y, width: it.w, height: it.h, href: this.imgs.get(it.imgId) || "", preserveAspectRatio: "none" }));
         break;
     }
+    const dp = dashPattern(it);
+    if (dp && it.type !== "textbox") g.querySelectorAll("[stroke]").forEach((el) => {
+      const st = el.getAttribute("stroke");
+      if (st && st !== "none" && st !== "transparent") el.setAttribute("stroke-dasharray", dp.join(" "));
+    });
     if (it.tf && BOXED.has(it.type)) g.setAttribute("transform", `matrix(${it.tf.join(" ")})`);
     return g;
   }
@@ -380,9 +407,11 @@ export class Annots {
   renderUi(num) {
     const o = this.ov.get(num); if (!o) return;
     o.uiG.replaceChildren();
-    const it = this.active ? this.selected : null;
-    if (!it || it.page !== num) return;
+    const sels = this.active ? this.selItems.filter((i) => i.page === num) : [];
+    if (!sels.length) return;
     const s = this.view.scale * PX;
+    if (this.selIds.length > 1) { this.#drawGroup(o, sels); return; }
+    const it = sels[0];
     const hs = 9 / s;
     const b = bboxOf(it);
     const T = it.tf || IDM, boxed = BOXED.has(it.type);
@@ -414,12 +443,37 @@ export class Annots {
     }
   }
 
-  select(id) {
-    const prev = this.selected;
-    this.sel = id;
-    if (prev) this.renderUi(prev.page);
-    const cur = this.selected;
-    if (cur) { this.renderUi(cur.page); }
+  /** Frames of several selected items plus one box round all of them (no handles). */
+  #drawGroup(o, sels) {
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    for (const it of sels) {
+      const b = visBox(it); x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h);
+      const cs = BOXED.has(it.type) ? cornersOf(it) : [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]];
+      o.uiG.append(mk("polygon", { points: cs.map((p) => p.join(",")).join(" "), fill: "none", stroke: "#0F8FFF", "stroke-width": 1, "stroke-dasharray": "4 3", "vector-effect": "non-scaling-stroke", "pointer-events": "none" }));
+    }
+    o.uiG.append(mk("rect", { x: x0, y: y0, width: x1 - x0, height: y1 - y0, fill: "rgba(15,143,255,.05)", stroke: "#0F8FFF", "stroke-width": 1.4, "vector-effect": "non-scaling-stroke", "pointer-events": "none" }));
+  }
+
+  /** Select an item; with `add` (Shift) it is added to / removed from the selection (same page only). */
+  select(id, add = false) {
+    const pages = new Set(this.selItems.map((i) => i.page));
+    if (add && id && this.sel) {
+      const it = this.find(id), cur = this.selected;
+      if (!it || (cur && it.page !== cur.page)) return;
+      if (this.isSel(id)) {
+        if (id === this.sel) { const nx = [...this.more][0]; this.sel = nx || null; if (nx) this.more.delete(nx); }
+        else this.more.delete(id);
+      } else this.more.add(id);
+    } else { this.sel = id; this.more = new Set(); }
+    this.selItems.forEach((i) => pages.add(i.page));
+    pages.forEach((n) => this.renderUi(n));
+    this.host.onSelect();
+  }
+  selectMany(ids) {
+    const pages = new Set(this.selItems.map((i) => i.page));
+    this.sel = ids[0] || null; this.more = new Set(ids.slice(1));
+    this.selItems.forEach((i) => pages.add(i.page));
+    pages.forEach((n) => this.renderUi(n));
     this.host.onSelect();
   }
 
@@ -439,7 +493,11 @@ export class Annots {
   #bgDown(e) {
     if (!this.active) return;
     if (e.target.closest(".annot-svg [data-id], .annot-svg .handle, .selbar, .tbx-editing")) return;
-    if (this.sel && this.tool === "select") { this.sel = null; this.host.onSelect(); this.ov.forEach((o, n) => this.renderUi(n)); }
+    if (this.tool === "select" && e.button === 0) {
+      const num = this.#pageOfEvent(e);
+      if (num && !e.target.closest(".textLayer span, .selbar, input, textarea")) this.#marquee(e, num);
+    }
+    if (this.sel && this.tool === "select" && !e.shiftKey) { this.sel = null; this.more.clear(); this.host.onSelect(); this.ov.forEach((o, n) => this.renderUi(n)); }
     if (!e.target.closest(".selbar")) this.hideBar();
   }
 
@@ -453,29 +511,73 @@ export class Annots {
       const it = this.find(g.dataset.id);
       if (!it) return;
       if (this.editing === it.id) return;
-      this.select(it.id);
       e.preventDefault(); e.stopPropagation();
+      if (e.shiftKey) {                       // Shift: add to / take from the selection (a drag still moves, straight)
+        const was = this.isSel(it.id);
+        if (!was) this.select(it.id, true);
+        this.#startMove(e, num, it, was);
+        return;
+      }
+      if (!(this.isSel(it.id) && this.selIds.length > 1)) this.select(it.id);
       this.#startMove(e, num, it);
     }
   }
 
-  #startMove(e, num, it) {
+  #startMove(e, num, it, toggleOff = false) {
     this.pushUndo();
-    const orig = clone(it);
+    let group = this.selItems.filter((i) => i.page === num);
+    if (!group.includes(it)) group = [it];
+    let origs = group.map(clone);
     const [x0, y0] = this.#pt(num, e);
     let moved = false;
     const move = (ev) => {
       const [x, y] = this.#pt(num, ev);
-      const dx = x - x0, dy = y - y0;
+      let dx = x - x0, dy = y - y0;
       if (!moved && Math.hypot(dx, dy) * this.view.scale * PX < 3) return;
+      if (!moved && isCtrl(ev)) {            // Ctrl: the copies are what moves
+        const copies = group.map((g) => { const c = clone(g); c.id = this.newId(); this.items.push(c); return c; });
+        group = copies; origs = copies.map(clone);
+        this.sel = copies[0].id; this.more = new Set(copies.slice(1).map((c) => c.id));
+        this.renderPage(num); this.host.onSelect();
+      }
       moved = true;
-      this.#translate(it, orig, dx, dy);
-      this.refresh(it);
+      if (ev.shiftKey) { if (Math.abs(dx) >= Math.abs(dy)) dy = 0; else dx = 0; }       // Shift: straight line
+      group.forEach((g, i) => this.#translate(g, origs[i], dx, dy));
+      group.forEach((g) => this.refresh(g));
     };
     const up = () => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
-      if (!moved) { this.undoStack.pop(); return; }
+      if (!moved) { this.undoStack.pop(); if (toggleOff) this.select(it.id, true); return; }
       this.changed(); this.host.onSelect();
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+  }
+
+  /** Drag a rectangle on empty page space: everything it touches becomes the selection (Shift adds). */
+  #marquee(e, num) {
+    const o = this.ov.get(num); if (!o) return;
+    const [x0, y0] = this.#pt(num, e);
+    const s = this.view.scale * PX;
+    const add = e.shiftKey, base = add ? this.selIds : [];
+    let box = null, on = false, x1 = x0, y1 = y0;
+    const move = (ev) => {
+      [x1, y1] = this.#pt(num, ev);
+      if (!on && Math.hypot(x1 - x0, y1 - y0) * s < 5) return;
+      if (!on) { on = true; document.body.classList.add("marquee"); box = mk("rect", { fill: "rgba(15,143,255,.12)", stroke: "#0F8FFF", "stroke-width": 1, "stroke-dasharray": "4 3", "vector-effect": "non-scaling-stroke", "pointer-events": "none" }); o.uiG.append(box); }
+      getSelection()?.removeAllRanges();
+      box.setAttribute("x", Math.min(x0, x1)); box.setAttribute("y", Math.min(y0, y1));
+      box.setAttribute("width", Math.abs(x1 - x0)); box.setAttribute("height", Math.abs(y1 - y0));
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+      document.body.classList.remove("marquee");
+      if (!on) return;
+      box?.remove();
+      const rx0 = Math.min(x0, x1), rx1 = Math.max(x0, x1), ry0 = Math.min(y0, y1), ry1 = Math.max(y0, y1);
+      const hit = this.items.filter((i) => i.page === num).filter((i) => { const b = visBox(i); return b.x < rx1 && b.x + b.w > rx0 && b.y < ry1 && b.y + b.h > ry0; }).map((i) => i.id);
+      const ids = add && this.selected && this.selected.page === num ? [...new Set([...base, ...hit])] : hit;
+      if (ids.length) this.selectMany(ids);
+      else { this.sel = null; this.more.clear(); this.host.onSelect(); this.ov.forEach((oo, n) => this.renderUi(n)); }
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   }
@@ -573,34 +675,41 @@ export class Annots {
     const prev = mk("g", { "pointer-events": "none" });
     o.uiG.append(prev);
     const s = this.view.scale * PX;
+    let shift = false, center = false;
     const draw = () => {
       prev.replaceChildren();
-      if (tool === "ink") prev.append(mk("path", { d: inkPathD(pts), fill: "none", stroke: d.stroke, "stroke-width": d.strokeW, "stroke-linecap": "round", "stroke-linejoin": "round", opacity: d.opacity }));
-      else if (tool === "line" || tool === "arrow") prev.append(mk("line", { x1: x0, y1: y0, x2: x1, y2: y1, stroke: d.stroke, "stroke-width": d.strokeW, opacity: d.opacity }));
-      else {
-        const r = mk("rect", { x: Math.min(x0, x1), y: Math.min(y0, y1), width: Math.abs(x1 - x0), height: Math.abs(y1 - y0), fill: tool === "rect" || tool === "ellipse" || tool === "polygon" || tool === "star" ? "rgba(15,143,255,.08)" : "none", stroke: "#0F8FFF", "stroke-width": 1, "stroke-dasharray": "4 3", "vector-effect": "non-scaling-stroke" });
-        prev.append(r);
-      }
+      if (tool === "ink") { prev.append(mk("path", { d: inkPathD(pts), fill: "none", stroke: d.stroke, "stroke-width": d.strokeW, "stroke-linecap": "round", "stroke-linejoin": "round", opacity: d.opacity })); return; }
+      // the real shape, with its own colour / width / fill, grows under the mouse
+      const it = this.#buildItem(tool, num, { x0, y0, x1, y1, pts, dragged: true, shift, center });
+      if (it) { it.id = "tmp"; prev.append(this.build(it)); }
     };
     const move = (ev) => {
       [x1, y1] = this.#pt(num, ev);
+      shift = ev.shiftKey; center = isCtrl(ev);
       if (Math.hypot(x1 - x0, y1 - y0) * s > 3) dragged = true;
       if (tool === "ink") pts.push([x1, y1]);
       if (ev.shiftKey && (tool === "line" || tool === "arrow")) { if (Math.abs(x1 - x0) > Math.abs(y1 - y0) * 2) y1 = y0; else if (Math.abs(y1 - y0) > Math.abs(x1 - x0) * 2) x1 = x0; }
-      draw();
+      if (dragged) draw();
     };
     const up = (ev) => {
       window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
       prev.remove();
-      this.#finishCreate(tool, num, { x0, y0, x1, y1, pts, dragged, shift: ev.shiftKey });
+      this.#finishCreate(tool, num, { x0, y0, x1, y1, pts, dragged, shift: ev.shiftKey, center: isCtrl(ev) });
     };
     window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
   }
 
-  #finishCreate(tool, num, g) {
+  /** The item a drag would create (also used for the live preview while drawing). */
+  #buildItem(tool, num, g) {
     const d = clone(this.host.defaults(tool));
     const [W, H] = this.pageDims(num);
     let it = null;
+    if (g.center && g.dragged && ["rect", "ellipse", "polygon", "star", "line", "arrow", "textbox"].includes(tool)) {
+      // Ctrl: the first point is the centre
+      let dx = g.x1 - g.x0, dy = g.y1 - g.y0;
+      if (g.shift && tool !== "line" && tool !== "arrow") { const m = Math.max(Math.abs(dx), Math.abs(dy)); dx = (dx < 0 ? -1 : 1) * m; dy = (dy < 0 ? -1 : 1) * m; }
+      g = { ...g, x0: g.x0 - dx, y0: g.y0 - dy, x1: g.x0 + dx, y1: g.y0 + dy, shift: false };
+    }
     const bx = Math.min(g.x0, g.x1), by = Math.min(g.y0, g.y1), bw = Math.abs(g.x1 - g.x0), bh = Math.abs(g.y1 - g.y0);
     switch (tool) {
       case "ink": {
@@ -630,7 +739,7 @@ export class Annots {
         break;
       case "stamp": case "signature": case "image": {
         const lib = this.toolArg;
-        if (!lib) return;
+        if (!lib) return null;
         const iw = lib.defW || d.defW || Math.min(160, W * 0.28);
         const ratio = lib.w / lib.h;
         let w = iw, h = iw / ratio, x = g.x0 - w / 2, y = g.y0 - h / 2;
@@ -639,7 +748,13 @@ export class Annots {
         break;
       }
     }
+    return it;
+  }
+
+  #finishCreate(tool, num, g) {
+    const it = this.#buildItem(tool, num, g);
     if (!it) return;
+    const [W, H] = this.pageDims(num);
     delete it.defW; delete it.defH; delete it.defLen;
     it.id = this.newId(); it.page = num; it.date = new Date().toISOString();
     if (it.x != null && BOXED.has(it.type)) { it.x = Math.max(-5, Math.min(it.x, W - 10)); it.y = Math.max(-5, Math.min(it.y, H - 10)); }
@@ -808,35 +923,92 @@ export class Annots {
     const it = this.find(id); if (!it) return;
     this.pushUndo();
     this.items = this.items.filter((i) => i !== it);
-    if (this.sel === id) this.sel = null;
+    if (this.sel === id) { this.sel = null; this.more.clear(); } else this.more.delete(id);
     this.renderPage(it.page);
     this.changed(); this.host.onSelect();
   }
-  removeSelected() { if (this.sel) this.remove(this.sel); }
-  duplicate(id) {
-    const it = this.find(id); if (!it) return;
+  removeSelected() {
+    const its = this.selItems; if (!its.length) return;
     this.pushUndo();
-    const c = clone(it); c.id = this.newId();
-    const off = 12;
-    if (c.quads) c.quads.forEach((q) => { q.x += off; q.y += off; });
-    else if (c.points) c.points = c.points.map(([x, y]) => [x + off, y + off]);
-    else if (c.x1 != null) { c.x1 += off; c.x2 += off; c.y1 += off; c.y2 += off; }
-    else { c.x += off; c.y += off; }
-    this.items.push(c);
-    this.refresh(c); this.changed(); this.select(c.id);
+    const ids = new Set(its.map((i) => i.id)), pages = new Set(its.map((i) => i.page));
+    this.items = this.items.filter((i) => !ids.has(i.id));
+    this.sel = null; this.more.clear();
+    pages.forEach((n) => this.renderPage(n));
+    this.changed(); this.host.onSelect();
   }
-  order(id, front) {
-    const i = this.items.findIndex((x) => x.id === id); if (i < 0) return;
+  duplicate(id) {
+    const base = this.selIds.length > 1 && this.isSel(id) ? this.selItems : [this.find(id)].filter(Boolean);
+    if (!base.length) return;
     this.pushUndo();
-    const [it] = this.items.splice(i, 1);
-    if (front) this.items.push(it); else this.items.unshift(it);
-    this.renderPage(it.page); this.changed();
+    const off = 12, copies = [];
+    for (const it of base) {
+      const c = clone(it); c.id = this.newId();
+      if (c.quads) c.quads.forEach((q) => { q.x += off; q.y += off; });
+      else if (c.points) c.points = c.points.map(([x, y]) => [x + off, y + off]);
+      else if (c.x1 != null) { c.x1 += off; c.x2 += off; c.y1 += off; c.y2 += off; }
+      else if (c.tf) c.tf = [c.tf[0], c.tf[1], c.tf[2], c.tf[3], c.tf[4] + off, c.tf[5] + off];
+      else { c.x += off; c.y += off; }
+      this.items.push(c); copies.push(c);
+    }
+    copies.forEach((c) => this.refresh(c)); this.changed(); this.selectMany(copies.map((c) => c.id));
+  }
+  /** Arrange: "front" | "forward" | "backward" | "back" for the selected items (relative order is kept). */
+  orderSel(op) {
+    const its = this.selItems; if (!its.length) return;
+    const ids = new Set(its.map((i) => i.id)), page = its[0].page;
+    const slots = []; this.items.forEach((it, i) => { if (it.page === page) slots.push(i); });
+    let list = slots.map((i) => this.items[i]);
+    const S = (i) => ids.has(list[i].id);
+    if (op === "front") list = [...list.filter((i) => !ids.has(i.id)), ...list.filter((i) => ids.has(i.id))];
+    else if (op === "back") list = [...list.filter((i) => ids.has(i.id)), ...list.filter((i) => !ids.has(i.id))];
+    else if (op === "forward") { for (let i = list.length - 2; i >= 0; i--) if (S(i) && !S(i + 1)) [list[i], list[i + 1]] = [list[i + 1], list[i]]; }
+    else if (op === "backward") { for (let i = 1; i < list.length; i++) if (S(i) && !S(i - 1)) [list[i], list[i - 1]] = [list[i - 1], list[i]]; }
+    this.pushUndo();
+    slots.forEach((si, k) => { this.items[si] = list[k]; });
+    this.renderPage(page); this.changed();
+  }
+  order(id, front) { this.orderSel(front ? "front" : "back"); }
+  /** Align the selected items: "l" "hc" "r" "t" "vc" "b". One item aligns to the page, several to each other. */
+  alignSel(mode) {
+    const its = this.selItems; if (!its.length) return;
+    const boxes = its.map(visBox);
+    let R;
+    if (its.length === 1) { const [W, H] = this.pageDims(its[0].page); R = { x0: 0, y0: 0, x1: W, y1: H }; }
+    else R = { x0: Math.min(...boxes.map((b) => b.x)), y0: Math.min(...boxes.map((b) => b.y)), x1: Math.max(...boxes.map((b) => b.x + b.w)), y1: Math.max(...boxes.map((b) => b.y + b.h)) };
+    this.pushUndo();
+    its.forEach((it, i) => {
+      const b = boxes[i]; let dx = 0, dy = 0;
+      if (mode === "l") dx = R.x0 - b.x; else if (mode === "r") dx = R.x1 - (b.x + b.w); else if (mode === "hc") dx = (R.x0 + R.x1) / 2 - (b.x + b.w / 2);
+      else if (mode === "t") dy = R.y0 - b.y; else if (mode === "b") dy = R.y1 - (b.y + b.h); else if (mode === "vc") dy = (R.y0 + R.y1) / 2 - (b.y + b.h / 2);
+      if (dx || dy) this.#translate(it, clone(it), dx, dy);
+      this.refresh(it);
+    });
+    this.changed(); this.host.onSelect();
+  }
+  /** Equal gaps between three or more items: "h" or "v". */
+  distributeSel(axis) {
+    const its = this.selItems; if (its.length < 3) return;
+    const h = axis === "h";
+    const list = its.map((it) => ({ it, b: visBox(it) })).sort((a, b) => (h ? a.b.x - b.b.x : a.b.y - b.b.y));
+    const first = list[0].b, last = list[list.length - 1].b;
+    const span = h ? last.x + last.w - first.x : last.y + last.h - first.y;
+    const sum = list.reduce((a, q) => a + (h ? q.b.w : q.b.h), 0);
+    const gap = (span - sum) / (list.length - 1);
+    this.pushUndo();
+    let pos = h ? first.x : first.y;
+    for (const q of list) {
+      const d = pos - (h ? q.b.x : q.b.y);
+      if (d) this.#translate(q.it, clone(q.it), h ? d : 0, h ? 0 : d);
+      this.refresh(q.it);
+      pos += (h ? q.b.w : q.b.h) + gap;
+    }
+    this.changed(); this.host.onSelect();
   }
   nudge(dx, dy) {
-    const it = this.selected; if (!it || this.editing) return false;
-    this.pushUndo("nudge" + it.id);
-    this.#translate(it, clone(it), dx, dy);
-    this.refresh(it); this.changed();
+    const its = this.selItems; if (!its.length || this.editing) return false;
+    this.pushUndo("nudge" + its.map((i) => i.id).join());
+    its.forEach((it) => { this.#translate(it, clone(it), dx, dy); this.refresh(it); });
+    this.changed();
     return true;
   }
 

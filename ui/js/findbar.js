@@ -51,14 +51,19 @@ export function initFindBar({ host, getTab, isEdit, toast, goToPage }) {
     st.hits = []; st.i = -1;
   }
 
-  function paint(go) {
+  async function paint(go) {
     const tab = getTab(); if (!tab) return;
     const cur = st.hits[st.i];
     $("fbCount").textContent = st.hits.length ? `${st.i + 1} / ${st.hits.length}` : ($("fbFind").value ? t("searchNone") : "");
     $("fbSnip").innerHTML = cur ? `${esc(cur.before)}<mark>${esc(cur.match)}</mark>${esc(cur.after)}` : "";
     $("fbOne").disabled = !cur; $("fbAll").disabled = !st.hits.length;
+    if (go && cur) {
+      // first bring the page up, wait for its layout, then centre the line that holds the result
+      goToPage(cur.page);
+      const id = st.run; await new Promise((r) => setTimeout(r, 160));
+      if (id !== st.run || st.hits[st.i] !== cur) return;
+    }
     tab.edits.setHits(st.hits, cur);
-    if (go && cur) goToPage(cur.page);
   }
 
   async function refresh(keepAfter) {

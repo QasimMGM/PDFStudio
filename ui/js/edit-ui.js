@@ -41,6 +41,7 @@ export function renderToolstrip(el) {
       <button class="tool" data-act="redo" title="${esc(tip("redo"))}">${icon("redo")}</button>
       <span class="sep"></span>
       <button class="tool" data-act="toolAddText" title="${esc(tip("toolAddText"))}">${icon("textbox")}</button>
+      <button class="tool" data-act="findReplace" title="${esc(tip("findReplace"))}">${icon("search")}</button>
       <button class="tool" data-act="toolAddImage" title="${esc(tip("toolAddImage"))}">${icon("image")}</button></div>
      <span class="notice edit-hint">${icon("edit")}<span>${esc(t("editHint"))}</span></span>
      <span class="grow"></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>

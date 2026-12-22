@@ -5,7 +5,7 @@
 // be edited again when the file is reopened here.
 
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
-import { arrowHead, inkPathD, NOTE_SIZE, polyPoints, tfApply } from "./annot.js";
+import { arrowHead, dashPattern, inkPathD, NOTE_SIZE, polyPoints, tfApply } from "./annot.js";
 import { rasterTextbox } from "./raster.js";
 import { applyEdits } from "./edit-save.js";
 import { resolveFont } from "./fontsrc.js";
@@ -186,7 +186,9 @@ async function buildItem(it, map, embed, ctx, doc) {
     rect = boxOf([M(x, y), M(x + w, y), M(x, y + h), M(x + w, y + h)]);
   };
   const quadPts = (q) => [M(q.x, q.y), M(q.x + q.w, q.y), M(q.x, q.y + q.h), M(q.x + q.w, q.y + q.h)];
-  const strokeStyle = (w, col) => `${num(w)} w\n${rgbOp(col, true)}\n1 J 1 j\n`;
+  const dashOps = (d) => { const a = d && dashPattern(d); return a ? `[${a.map(num).join(" ")}] 0 d\n` : ""; };
+  const strokeStyle = (w, col, d) => `${num(w)} w\n${rgbOp(col, true)}\n${d && dashPattern(d) ? "0 J" : "1 J"} 1 j\n` + dashOps(d);
+  const bs = (it) => { const a = dashPattern(it); return a ? { W: it.strokeW, S: "D", D: a } : { W: it.strokeW, S: "S" }; };
 
   switch (it.type) {
     case "highlight": {
@@ -246,9 +248,9 @@ async function buildItem(it, map, embed, ctx, doc) {
       subtype = "Ink";
       const pts = it.points;
       const mapped = pts.map(([x, y]) => M(x, y));
-      c = "q\n" + withGs() + strokeStyle(it.strokeW, it.stroke) + inkOps(pts, M) + "S\nQ\n";
+      c = "q\n" + withGs() + strokeStyle(it.strokeW, it.stroke, it) + inkOps(pts, M) + "S\nQ\n";
       rect = boxOf(mapped, it.strokeW / 2 + 1);
-      extra = { C: hex(it.stroke), CA: op, BS: { W: it.strokeW, S: "S" }, InkList: [mapped.flat()] };
+      extra = { C: hex(it.stroke), CA: op, BS: bs(it), InkList: [mapped.flat()] };
       break;
     }
     case "rect": case "ellipse": {
@@ -258,12 +260,12 @@ async function buildItem(it, map, embed, ctx, doc) {
       res.ExtGState = { GS: ctx.obj({ Type: "ExtGState", ca: fOp, CA: sOp }) };
       c = "q\n/GS gs\n";
       if (it.fillOn) c += rgbOp(it.fill) + "\n";
-      if (it.strokeW > 0) c += strokeStyle(it.strokeW, it.stroke);
+      if (it.strokeW > 0) c += strokeStyle(it.strokeW, it.stroke, it);
       c += it.type === "rect" ? shapeRect(x, y, w, h, M) : shapeEllipse(x, y, w, h, M);
       c += it.fillOn && it.strokeW > 0 ? "B\n" : it.fillOn ? "f\n" : it.strokeW > 0 ? "S\n" : "n\n";
       c += "Q\n";
       rect = boxOf(corners, it.strokeW / 2 + 0.5);
-      extra = { C: hex(it.stroke), CA: it.fillOn ? fOp : sOp, BS: { W: it.strokeW, S: "S" } };
+      extra = { C: hex(it.stroke), CA: it.fillOn ? fOp : sOp, BS: bs(it) };
       if (it.fillOn) extra.IC = hex(it.fill);
       break;
     }
@@ -273,29 +275,29 @@ async function buildItem(it, map, embed, ctx, doc) {
       res.ExtGState = { GS: ctx.obj({ Type: "ExtGState", ca: fOp, CA: sOp }) };
       c = "q\n/GS gs\n";
       if (it.fillOn) c += rgbOp(it.fill) + "\n";
-      if (it.strokeW > 0) c += strokeStyle(it.strokeW, it.stroke) + "0 j\n";
+      if (it.strokeW > 0) c += strokeStyle(it.strokeW, it.stroke, it) + "0 j\n";
       c += vs.map((q, i) => `${num(q[0])} ${num(q[1])} ${i ? "l" : "m"}`).join(" ") + " h\n";
       c += it.fillOn && it.strokeW > 0 ? "B\n" : it.fillOn ? "f\n" : it.strokeW > 0 ? "S\n" : "n\n";
       c += "Q\n";
       rect = boxOf(vs, it.strokeW * 1.5 + 0.5);
-      extra = { C: hex(it.stroke), CA: it.fillOn ? fOp : sOp, BS: { W: it.strokeW, S: "S" }, Vertices: vs.flat() };
+      extra = { C: hex(it.stroke), CA: it.fillOn ? fOp : sOp, BS: bs(it), Vertices: vs.flat() };
       if (it.fillOn) extra.IC = hex(it.fill);
       break;
     }
     case "line": case "arrow": {
       subtype = "Line";
       const a = M(it.x1, it.y1), b = M(it.x2, it.y2);
-      c = "q\n" + withGs() + strokeStyle(it.strokeW, it.stroke);
+      c = "q\n" + withGs() + strokeStyle(it.strokeW, it.stroke, it);
       const pts = [a, b];
       if (it.type === "arrow") {
         const h = arrowHead(it), base = M(...h.base), tip = M(...h.tip), p1 = M(...h.a), p2 = M(...h.b);
-        c += `${num(a[0])} ${num(a[1])} m ${num(base[0])} ${num(base[1])} l S\n${rgbOp(it.stroke)}\n`;
+        c += `${num(a[0])} ${num(a[1])} m ${num(base[0])} ${num(base[1])} l S\n[] 0 d\n${rgbOp(it.stroke)}\n`;
         c += `${num(tip[0])} ${num(tip[1])} m ${num(p1[0])} ${num(p1[1])} l ${num(p2[0])} ${num(p2[1])} l h f\n`;
         pts.push(tip, p1, p2);
       } else c += `${num(a[0])} ${num(a[1])} m ${num(b[0])} ${num(b[1])} l S\n`;
       c += "Q\n";
       rect = boxOf(pts, it.strokeW / 2 + 1);
-      extra = { C: hex(it.stroke), CA: op, L: [a[0], a[1], b[0], b[1]], BS: { W: it.strokeW, S: "S" }, LE: ["None", it.type === "arrow" ? "ClosedArrow" : "None"] };
+      extra = { C: hex(it.stroke), CA: op, L: [a[0], a[1], b[0], b[1]], BS: bs(it), LE: ["None", it.type === "arrow" ? "ClosedArrow" : "None"] };
       break;
     }
     default: return null;
