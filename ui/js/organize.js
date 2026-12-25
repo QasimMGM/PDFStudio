@@ -1,0 +1,651 @@
+// PDFStudio — Pages (Organize) mode.
+// Every open file is a section of page thumbnails. All changes live in a virtual page list
+// (nothing is written to a file until you leave the mode or save); undo/redo works on snapshots
+// of that list. Leaving the mode (or saving) builds the new files with pdf-lib and swaps them in.
+
+import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
+import { t } from "./i18n.js";
+import { icon } from "./icons.js";
+import { isEncrypted } from "./annot-save.js";
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+let C = null;                       // context given by app.js
+let secs = [];                      // sections: {id, tab, name, locked, src, pages:[rec]}
+let sel = new Set();                // selected page uids
+let anchor = null;                  // uid of the last plainly clicked page (for Shift ranges)
+let marker = null;                  // {sid, index}: the red insertion line
+let activeSid = null;
+let clip = [];                      // internal clipboard (page records)
+let hist = [], fut = [];
+let warned = false;
+let busy = false;
+let on = false;
+let uidSeq = 0, secSeq = 0, srcSeq = 0;
+const dims = new Map();             // "srcId:idx" -> [w, h] of the unrotated page
+const bitmaps = new Map();          // "srcId:idx:rot" -> canvas (small cache of rendered thumbnails)
+let io = null;
+let known = new Set();                // tabs that were open when the sections were built
+let orphans = [];                   // pdf.js documents of closed tabs that are still used by page lists
+
+export function init(ctx) { C = ctx; }
+export const isOn = () => on;
+
+// ---------------------------------------------------------------- state helpers
+const rec = (src, idx, extra = {}) => ({ uid: ++uidSeq, src, idx, rot: 0, blank: null, ...extra });
+const secById = (id) => secs.find((s) => s.id === id);
+const allRecs = () => secs.flatMap((s) => s.pages);
+const selRecs = () => secs.flatMap((s) => s.pages.filter((p) => sel.has(p.uid)));
+const activeSec = () => secById(activeSid) || secs[0] || null;
+
+function cloneState() {
+  return { secs: secs.map((s) => ({ ...s, pages: s.pages.slice() })), sel: [...sel], activeSid, anchor };
+}
+function restore(st) {
+  secs = st.secs.map((s) => ({ ...s, pages: s.pages.slice() }));
+  sel = new Set(st.sel); activeSid = st.activeSid; anchor = st.anchor; marker = null;
+}
+function snap() { hist.push(cloneState()); if (hist.length > 200) hist.shift(); fut = []; }
+
+function identity(s) {
+  if (s.locked) return true;
+  if (!s.tab) return false;
+  const n = s.tab.pdf.numPages;
+  return s.pages.length === n && s.pages.every((p, i) => !p.blank && p.src === s.src && p.idx === i && !p.rot);
+}
+const changedSec = (s) => !s.locked && !identity(s);
+export function hasChanges() {
+  if (!on) return false;
+  if (secs.some(changedSec)) return true;
+  return [...known].some((x) => !secs.some((s) => s.tab === x) && !x.closed);
+}
+/** True when this tab has page changes that are not applied yet (used for the unsaved dot / quit dialog). */
+export function dirtyTab(x) {
+  if (!on || !secs.length) return false;
+  const s = secs.find((q) => q.tab === x);
+  return s ? changedSec(s) : known.has(x) && !x.closed;
+}
+
+function buildSections() {
+  secs = []; known = new Set(C.tabs());
+  for (const tab of C.tabs()) {
+    const locked = isEncrypted(tab.baseBytes);
+    const src = { id: ++srcSeq, pdf: tab.pdf, bytes: tab.baseBytes, tab, flat: false };
+    const s = { id: ++secSeq, tab, name: tab.name, locked, src, pages: [] };
+    if (!locked) for (let i = 0; i < tab.pdf.numPages; i++) s.pages.push(rec(src, i));
+    secs.push(s);
+  }
+  activeSid = (secs.find((s) => s.tab === C.active()) || secs[0])?.id ?? null;
+  sel = new Set(); anchor = null; marker = null; hist = []; fut = []; clip = []; warned = false;
+}
+
+// ---------------------------------------------------------------- enter / leave / commit
+export function enter() {
+  on = true;
+  buildSections();
+  render();
+}
+export function leave() { on = false; destroyOrphans(); }
+export function reset() { if (on) { buildSections(); render(); } }
+
+function destroyOrphans() { for (const p of orphans) { try { p.destroy(); } catch { /* ignore */ } } orphans = []; }
+/** A tab is being closed while the mode is open: keep its pdf.js document if page lists still use it. */
+export function tabClosed(tab) {
+  if (!on) return false;
+  const used = secs.some((s) => s.tab !== tab && s.pages.some((p) => p.src.tab === tab));
+  secs = secs.filter((s) => s.tab !== tab);
+  if (!secs.some((s) => s.id === activeSid)) activeSid = secs[0]?.id ?? null;
+  if (used) { orphans.push(tab.pdf); }
+  render();
+  return used;
+}
+
+async function srcBytes(src) {
+  if (!src.flat) {
+    src.flat = true;
+    if (src.tab && !src.tab.closed) { try { src.bytes = await C.flattenBytes(src.tab); } catch (e) { console.warn(e); } }
+  }
+  return src.bytes;
+}
+
+async function materialize(sec) {
+  const out = await PL.PDFDocument.create();
+  const docs = new Map(), copies = new Map(), used = new Map();
+  const need = new Map();                         // src -> [idx in first-use order]
+  for (const p of sec.pages) {
+    if (p.blank) continue;
+    if (!need.has(p.src)) need.set(p.src, []);
+    const a = need.get(p.src);
+    if (!a.includes(p.idx)) a.push(p.idx);
+  }
+  for (const [src, idxs] of need) {
+    const d = await PL.PDFDocument.load(await srcBytes(src), { ignoreEncryption: true, updateMetadata: false });
+    docs.set(src, d);
+    const pgs = await out.copyPages(d, idxs);
+    idxs.forEach((ix, i) => copies.set(src.id + ":" + ix, pgs[i]));
+  }
+  for (const p of sec.pages) {
+    let pg;
+    if (p.blank) pg = out.addPage([p.blank.w, p.blank.h]);
+    else {
+      const key = p.src.id + ":" + p.idx;
+      if (!used.has(key)) { used.set(key, true); pg = copies.get(key); }
+      else pg = (await out.copyPages(docs.get(p.src), [p.idx]))[0];     // a duplicate needs its own copy
+      out.addPage(pg);
+    }
+    if (p.rot) pg.setRotation(PL.degrees((((pg.getRotation().angle + p.rot) % 360) + 360) % 360));
+  }
+  return out.save();
+}
+
+/** Build every changed file and swap it in for the open tab. Returns true when something was applied. */
+export async function commit() {
+  if (!on || busy || !hasChanges()) return false;
+  busy = true;
+  try {
+    C.toast(t("orgApplying"));
+    const built = [];
+    for (const s of secs) {
+      if (s.locked || !changedSec(s)) built.push({ s, bytes: null });
+      else built.push({ s, bytes: await materialize(s) });
+    }
+    const done = [];
+    for (const { s, bytes } of built) {
+      if (!bytes) { done.push(s.tab); continue; }
+      done.push(await C.replaceTab(s.tab, bytes, s.name));
+    }
+    for (const x of C.tabs().slice()) { if (known.has(x) && !done.includes(x) && !secs.some((s) => s.tab === x)) C.dropTab(x); }
+    C.setTabOrder(done);
+    destroyOrphans();
+    buildSections();
+    render();
+    return true;
+  } catch (e) {
+    console.error(e); C.toast(t("orgFailed", { e: e.message || e }));
+    return false;
+  } finally { busy = false; }
+}
+
+// ---------------------------------------------------------------- operations
+async function confirmFlatten() {
+  if (warned) return true;
+  const pending = C.tabs().some((x) => C.hasPendingEdits(x));
+  if (!pending) { warned = true; return true; }
+  return new Promise((resolve) => {
+    C.openModal(t("orgWarnTitle"), `<p>${esc(t("orgWarnBody"))}</p>`, [
+      { label: t("orgContinue"), cls: "primary", run: () => { C.closeModal(); warned = true; resolve(true); } },
+      { label: t("cancel"), cls: "secondary", run: () => { C.closeModal(); resolve(false); } },
+    ], () => resolve(false));
+  });
+}
+async function begin() { if (busy) return false; if (!(await confirmFlatten())) return false; snap(); return true; }
+function finish() { syncOrder(); render(); C.afterChange(); }
+function syncOrder() { C.setTabOrder(secs.filter((s) => s.tab).map((s) => s.tab)); }
+
+function dropEmpty(keepSid) {
+  secs = secs.filter((s) => s.pages.length || s.locked || s.id === keepSid);
+  if (!secs.some((s) => s.id === activeSid)) activeSid = secs[0]?.id ?? null;
+}
+
+async function opRotate(dir) {
+  const sr = selRecs(); if (!sr.length) return;
+  if (!(await begin())) return;
+  for (const s of secs) s.pages = s.pages.map((p) => (sel.has(p.uid) ? { ...p, rot: (((p.rot + 90 * dir) % 360) + 360) % 360 } : p));
+  finish();
+}
+async function opDelete(cut) {
+  const sr = selRecs(); if (!sr.length) return;
+  for (const s of secs) if (s.pages.length && s.pages.every((p) => sel.has(p.uid))) { C.toast(t("orgNoDeleteAll")); return; }
+  if (cut) clip = sr.slice();
+  if (!(await begin())) return;
+  for (const s of secs) s.pages = s.pages.filter((p) => !sel.has(p.uid));
+  sel.clear(); marker = null;
+  finish();
+}
+function opCopy() { const sr = selRecs(); if (!sr.length) return; clip = sr.slice(); C.toast(t("orgCopied", { n: sr.length })); C.afterChange(); }
+async function opDuplicate() {
+  if (!selRecs().length) return;
+  if (!(await begin())) return;
+  const ns = new Set();
+  for (const s of secs) {
+    const out = [];
+    for (const p of s.pages) { out.push(p); if (sel.has(p.uid)) { const c = { ...p, uid: ++uidSeq }; out.push(c); ns.add(c.uid); } }
+    s.pages = out;
+  }
+  sel = ns; finish();
+}
+function insertPoint() {
+  const s = activeSec(); if (!s) return null;
+  if (marker && marker.sid === s.id) return { s, index: Math.min(marker.index, s.pages.length) };
+  const last = s.pages.reduce((m, p, i) => (sel.has(p.uid) ? i : m), -1);
+  return { s, index: last >= 0 ? last + 1 : s.pages.length };
+}
+async function opPaste() {
+  if (!clip.length) { C.toast(t("orgClipEmpty")); return; }
+  const ip = insertPoint(); if (!ip || ip.s.locked) return;
+  if (!(await begin())) return;
+  const add = clip.map((p) => ({ ...p, uid: ++uidSeq }));
+  ip.s.pages.splice(ip.index, 0, ...add);
+  sel = new Set(add.map((p) => p.uid)); marker = { sid: ip.s.id, index: ip.index + add.length };
+  finish();
+}
+async function pageSize(p) {
+  if (!p) return [595, 842];
+  if (p.blank) return p.rot % 180 ? [p.blank.h, p.blank.w] : [p.blank.w, p.blank.h];
+  const k = p.src.id + ":" + p.idx;
+  if (!dims.has(k)) { try { const pg = await p.src.pdf.getPage(p.idx + 1); const v = pg.getViewport({ scale: 1 }); dims.set(k, [v.width, v.height]); } catch { return [595, 842]; } }
+  const d = dims.get(k); return p.rot % 180 ? [d[1], d[0]] : d;
+}
+async function opBlank() {
+  const ip = insertPoint(); if (!ip || ip.s.locked) return;
+  const nb = ip.s.pages[ip.index - 1] || ip.s.pages[ip.index];
+  const [w, h] = await pageSize(nb);
+  if (!(await begin())) return;
+  const r = rec(null, 0, { blank: { w, h } });
+  ip.s.pages.splice(ip.index, 0, r);
+  sel = new Set([r.uid]); marker = { sid: ip.s.id, index: ip.index + 1 };
+  finish();
+}
+async function opMerge() {
+  const live = secs.filter((s) => !s.locked);
+  if (live.length < 2) { C.toast(t("orgMergeNeed")); return; }
+  if (!(await begin())) return;
+  const first = live[0];
+  const merged = { id: ++secSeq, tab: null, name: first.name, locked: false, src: null, pages: live.flatMap((s) => s.pages) };
+  const at = secs.indexOf(first);
+  secs = secs.filter((s) => s.locked);
+  secs.splice(Math.min(at, secs.length), 0, merged);
+  activeSid = merged.id; sel.clear(); marker = null;
+  finish();
+}
+async function opMoveSection(dir) {
+  const s = activeSec(); if (!s) return;
+  const i = secs.indexOf(s), j = i + dir;
+  if (j < 0 || j >= secs.length) return;
+  if (!(await begin())) return;
+  [secs[i], secs[j]] = [secs[j], secs[i]];
+  finish();
+  scrollToSec(s.id);
+}
+function opSelectAll() { const s = activeSec(); if (!s) return; sel = new Set(s.pages.map((p) => p.uid)); anchor = s.pages[0]?.uid ?? null; render(); }
+function opPick(secId, text) {
+  const s = secById(secId); if (!s) return;
+  const digits = text.replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/[،;؛]/g, ",");
+  const ns = new Set(); const n = s.pages.length;
+  for (const part of digits.split(",")) {
+    const m = part.trim().match(/^(\d+)?\s*(?:[-–—]\s*(\d+)?)?$/);
+    if (!m || (!m[1] && !m[2])) continue;
+    const dash = /[-–—]/.test(part);
+    let a = m[1] ? +m[1] : 1, b = dash ? (m[2] ? +m[2] : n) : a;
+    if (a > b) [a, b] = [b, a];
+    for (let k = Math.max(1, a); k <= Math.min(n, b); k++) ns.add(s.pages[k - 1].uid);
+  }
+  sel = ns; activeSid = s.id; anchor = null; render();
+}
+
+/** Move (or copy) the selected pages into a section at `index`, or into a brand-new file when `target.kind === "new"`. */
+async function opDrop(target, copy) {
+  const sr = selRecs(); if (!sr.length || !target) return;
+  if (target.kind === "sec" && secById(target.sid)?.locked) return;
+  if (!(await begin())) return;
+  let moved = sr, tsec;
+  if (copy) moved = sr.map((p) => ({ ...p, uid: ++uidSeq }));
+  if (target.kind === "new") {
+    tsec = { id: ++secSeq, tab: null, name: newName(), locked: false, src: null, pages: [] };
+    if (!copy) for (const s of secs) s.pages = s.pages.filter((p) => !sel.has(p.uid));
+    tsec.pages = moved; secs.push(tsec);
+  } else {
+    tsec = secById(target.sid);
+    let idx = target.index;
+    if (!copy) {
+      const before = tsec.pages.slice(0, idx).filter((p) => sel.has(p.uid)).length;
+      idx -= before;
+      for (const s of secs) s.pages = s.pages.filter((p) => !sel.has(p.uid));
+    }
+    tsec.pages.splice(Math.max(0, idx), 0, ...moved);
+    marker = { sid: tsec.id, index: Math.max(0, idx) + moved.length };
+  }
+  sel = new Set(moved.map((p) => p.uid)); activeSid = tsec.id;
+  dropEmpty(tsec.id);
+  finish();
+  scrollToSec(tsec.id);
+}
+function newName() {
+  const base = t("orgNewName");
+  let n = 1; const names = new Set(secs.map((s) => s.name));
+  while (names.has(`${base} ${n}.pdf`)) n++;
+  return `${base} ${n}.pdf`;
+}
+
+export function undo() {
+  if (!hist.length) return;
+  fut.push(cloneState()); restore(hist.pop()); syncOrder(); render(); C.afterChange();
+}
+export function redo() {
+  if (!fut.length) return;
+  hist.push(cloneState()); restore(fut.pop()); syncOrder(); render(); C.afterChange();
+}
+
+// ---------------------------------------------------------------- commands (from app.js)
+export function cmd(id) {
+  if (!on) return;
+  switch (id) {
+    case "rotL": return opRotate(-1);
+    case "rotR": return opRotate(1);
+    case "delete": return opDelete(false);
+    case "cut": return opDelete(true);
+    case "copy": return opCopy();
+    case "paste": return opPaste();
+    case "dup": return opDuplicate();
+    case "blank": return opBlank();
+    case "merge": return opMerge();
+    case "secUp": return opMoveSection(-1);
+    case "secDown": return opMoveSection(1);
+    case "all": return opSelectAll();
+    case "addFile": return addFile();
+    case "view": C.settings.orgView = C.settings.orgView === "grid" ? "strip" : "grid"; C.saveSettings(); render(); C.afterChange(); return;
+    case "undo": return undo();
+    case "redo": return redo();
+    case "esc": sel.clear(); marker = null; render(); C.afterChange(); return;
+  }
+}
+async function addFile() {
+  if (await commit() === false && hasChanges()) return;
+  await C.addFiles();
+}
+export function hasSel() { return sel.size > 0; }
+export const canUndo = () => hist.length > 0;
+export const canRedo = () => fut.length > 0;
+
+// ---------------------------------------------------------------- toolstrip
+export function renderToolstrip(el) {
+  const tip = (id, key) => t(key) + (C.shortcutLabel(id) ? `  (${C.shortcutLabel(id)})` : "");
+  const b = (act, ic, key, id) => `<button class="tool" data-oact="${act}" title="${esc(tip(id || "", key))}">${icon(ic)}</button>`;
+  el.innerHTML = `<div class="tools">
+      ${b("addFile", "folderplus", "orgAddFile", "orgAddFile")}${b("blank", "pageplus", "orgBlank", "orgBlank")}
+      <span class="sep"></span>
+      ${b("rotL", "rotL", "orgRotL", "imgRotL")}${b("rotR", "rotR", "orgRotR", "imgRotR")}${b("delete", "trash", "orgDelete", "deleteSel")}${b("dup", "front", "orgDup", "duplicateSel")}
+      <span class="sep"></span>
+      ${b("cut", "cut", "orgCut", "orgCut")}${b("copy", "copy", "orgCopy", "orgCopy")}${b("paste", "paste", "orgPaste", "orgPaste")}${b("all", "grid", "orgSelectAll", "orgSelectAll")}
+      <span class="sep"></span>
+      ${b("secUp", "up", "orgSecUp", "orgSecUp")}${b("secDown", "down", "orgSecDown", "orgSecDown")}${b("merge", "merge", "orgMerge", "orgMerge")}
+      <span class="sep"></span>
+      ${b("undo", "undo", "undo", "undo")}${b("redo", "redo", "redo", "redo")}
+      <span class="sep"></span>
+      ${b("view", "viewgrid", "orgViewToggle", "orgViewToggle")}
+      <input id="orgSize" type="range" min="80" max="240" step="5" title="${esc(t("orgSize"))}" aria-label="${esc(t("orgSize"))}">
+    </div>
+    <span class="grow"></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>
+    <button class="secondary" data-oact="saveAll">${icon("save")}<span>${esc(t("save"))}</span></button>`;
+  el.onclick = (e) => { const x = e.target.closest("button"); if (!x || !x.dataset.oact) return; if (x.dataset.oact === "saveAll") saveSection(activeSec()); else cmd(x.dataset.oact); };
+  const sz = el.querySelector("#orgSize");
+  sz.value = C.settings.orgSize || 130;
+  sz.oninput = () => { C.settings.orgSize = +sz.value; C.saveSettings(); $("orgView").style.setProperty("--pgw", sz.value + "px"); };
+  refreshToolstrip();
+}
+export function refreshToolstrip() {
+  const el = $("toolstrip"); if (!on || !el) return;
+  const set = (a, dis) => { const x = el.querySelector(`[data-oact="${a}"]`); if (x) x.disabled = !!dis; };
+  const hs = sel.size > 0;
+  for (const a of ["rotL", "rotR", "delete", "dup", "cut", "copy"]) set(a, !hs);
+  set("paste", !clip.length); set("undo", !hist.length); set("redo", !fut.length);
+  set("secUp", secs.indexOf(activeSec()) <= 0); set("secDown", secs.indexOf(activeSec()) >= secs.length - 1);
+  set("merge", secs.filter((s) => !s.locked).length < 2);
+  const v = el.querySelector('[data-oact="view"]'); if (v) v.innerHTML = icon(C.settings.orgView === "grid" ? "viewstrip" : "viewgrid");
+  const dm = el.querySelector("#dirtyMark"); if (dm) dm.hidden = !(hasChanges() || C.tabs().some((x) => x.orgDirty));
+}
+
+// ---------------------------------------------------------------- saving from the mode
+async function saveSection(s) {
+  if (!s) return;
+  const old = s.tab;
+  await commit();
+  let tab = old; while (tab && tab.replacedBy) tab = tab.replacedBy;
+  if (!old) {            // a new file: it became the tab with the same name
+    tab = C.tabs().find((x) => x.name === s.name && x.orgDirty) || null;
+  }
+  if (tab && !tab.closed) await C.saveTab(tab);
+  render(); C.afterChange();
+}
+
+async function closeSection(s) {
+  if (!s) return;
+  if (!s.tab) { snap(); secs = secs.filter((x) => x !== s); if (!secs.some((x) => x.id === activeSid)) activeSid = secs[0]?.id ?? null; sel = new Set([...sel].filter((u) => allRecs().some((p) => p.uid === u))); finish(); return; }
+  const tab = s.tab;
+  await commit();
+  let t2 = tab; while (t2.replacedBy) t2 = t2.replacedBy;
+  C.closeTab(t2);
+}
+
+// ---------------------------------------------------------------- rendering
+function ratioOf(p) {
+  if (p.blank) { const [w, h] = p.rot % 180 ? [p.blank.h, p.blank.w] : [p.blank.w, p.blank.h]; return w / h; }
+  const d = dims.get(p.src.id + ":" + p.idx);
+  if (!d) return 0.707;
+  return p.rot % 180 ? d[1] / d[0] : d[0] / d[1];
+}
+
+export function render() {
+  const host = $("orgView"); if (!host || !on) return;
+  const grid = C.settings.orgView === "grid";
+  host.style.setProperty("--pgw", (C.settings.orgSize || 130) + "px");
+  host.classList.toggle("grid", grid);
+  const body = host.querySelector(".org-body") || (() => { const d = document.createElement("div"); d.className = "org-body"; d.id = "orgBody"; host.append(d); return d; })();
+  const keepScroll = body.scrollTop;
+  if (!secs.length) { body.innerHTML = `<div class="org-empty">${esc(t("orgEmpty"))}</div>`; refreshToolstrip(); return; }
+  const mk = marker && secById(marker.sid) ? marker : null;
+  body.innerHTML = secs.map((s) => {
+    const act = s.id === activeSid;
+    const dirty = changedSec(s) || !s.tab || s.tab.orgDirty || C.hasPendingEdits(s.tab);
+    const pages = s.locked ? `<div class="org-locked">${esc(t("orgLocked"))}</div>` : s.pages.map((p, i) => {
+      const cls = ["org-pg", sel.has(p.uid) ? "sel" : "", mk && mk.sid === s.id && mk.index === i ? "mk-before" : "", mk && mk.sid === s.id && mk.index === s.pages.length && i === s.pages.length - 1 ? "mk-after" : ""].join(" ");
+      return `<div class="${cls}" data-uid="${p.uid}"><div class="org-box${p.blank ? " blank" : ""}" style="aspect-ratio:${ratioOf(p).toFixed(4)}"></div><div class="org-num">${i + 1}</div></div>`;
+    }).join("");
+    return `<section class="org-sec${act ? " active" : ""}${s.locked ? " locked" : ""}" data-sid="${s.id}">
+      <header class="org-head">
+        <span class="org-grip" title="${esc(t("orgDragFile"))}">${icon("grip")}</span>
+        <b class="org-name" dir="auto">${dirty && !s.locked ? "• " : ""}${esc(s.name)}</b>
+        <span class="org-count">${esc(t("orgPages", { n: s.pages.length }))}</span>
+        <label class="org-pickw">${esc(t("orgPick"))} <input class="org-pick" dir="ltr" placeholder="1-5, 9" aria-label="${esc(t("orgPick"))}"></label>
+        <span class="grow"></span>
+        <button class="icon-btn small" data-hact="save" title="${esc(t("save"))}">${icon("save")}</button>
+        <button class="icon-btn small" data-hact="close" title="${esc(t("closeTab"))}">${icon("close")}</button>
+      </header>
+      <div class="org-pages${mk && mk.sid === s.id && !s.pages.length ? " mk-empty" : ""}">${pages}</div>
+    </section>`;
+  }).join("") + `<div class="org-newzone">${esc(t("orgNewZone"))}</div>`;
+  body.scrollTop = keepScroll;
+  // thumbnails
+  io?.disconnect();
+  io = new IntersectionObserver((es) => {
+    for (const en of es) if (en.isIntersecting) { io.unobserve(en.target); paintThumb(en.target); }
+  }, { rootMargin: "700px" });
+  const byUid = new Map(allRecs().map((p) => [p.uid, p]));
+  host._byUid = byUid;
+  body.querySelectorAll(".org-pg").forEach((el) => { if (!byUid.get(+el.dataset.uid)?.blank) io.observe(el); });
+  refreshToolstrip();
+}
+
+async function paintThumb(el) {
+  const host = $("orgView");
+  const p = host._byUid?.get(+el.dataset.uid); if (!p || p.blank) return;
+  const box = el.querySelector(".org-box"); if (!box || box.firstChild) return;
+  const key = `${p.src.id}:${p.idx}:${p.rot}`;
+  let bmp = bitmaps.get(key);
+  if (!bmp) {
+    try {
+      const page = await p.src.pdf.getPage(p.idx + 1);
+      const v0 = page.getViewport({ scale: 1, rotation: (page.rotate + p.rot) % 360 });
+      if (!dims.has(p.src.id + ":" + p.idx)) { const u = page.getViewport({ scale: 1 }); dims.set(p.src.id + ":" + p.idx, [u.width, u.height]); }
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const vp = page.getViewport({ scale: (260 * dpr) / v0.width, rotation: (page.rotate + p.rot) % 360 });
+      bmp = document.createElement("canvas");
+      bmp.width = Math.floor(vp.width); bmp.height = Math.floor(vp.height);
+      const ctx = bmp.getContext("2d", { alpha: false }); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, bmp.width, bmp.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      if (bitmaps.size > 500) bitmaps.clear();
+      bitmaps.set(key, bmp);
+    } catch (e) { console.warn(e); return; }
+  }
+  if (!el.isConnected || box.firstChild) return;
+  const c = document.createElement("canvas"); c.width = bmp.width; c.height = bmp.height;
+  c.getContext("2d").drawImage(bmp, 0, 0);
+  box.style.aspectRatio = (bmp.width / bmp.height).toFixed(4);
+  box.append(c);
+}
+
+function scrollToSec(id) { $("orgView")?.querySelector(`.org-sec[data-sid="${id}"]`)?.scrollIntoView({ block: "nearest" }); }
+
+// ---------------------------------------------------------------- mouse: selection, markers, dragging
+function nearestGap(secEl, x, y) {
+  const pages = [...secEl.querySelectorAll(".org-pg")];
+  if (!pages.length) return 0;
+  const rtl = getComputedStyle(secEl.querySelector(".org-pages")).direction === "rtl";
+  let best = 0, bd = Infinity, bx = 0;
+  pages.forEach((el, i) => {
+    const r = el.getBoundingClientRect();
+    const dx = Math.max(r.left - x, 0, x - r.right), dy = Math.max(r.top - y, 0, y - r.bottom);
+    const d = dx * dx + dy * dy * 4;
+    if (d < bd) { bd = d; best = i; bx = (r.left + r.right) / 2; }
+  });
+  const before = rtl ? x > bx : x < bx;
+  return before ? best : best + 1;
+}
+function targetAt(x, y) {
+  const el = document.elementFromPoint(x, y);
+  if (!el) return null;
+  if (el.closest(".org-newzone")) return { kind: "new" };
+  const se = el.closest(".org-sec");
+  if (se) return { kind: "sec", sid: +se.dataset.sid, index: nearestGap(se, x, y) };
+  if (el.closest(".org-body")) return { kind: "new" };
+  return null;
+}
+function showDrop(tg) {
+  const host = $("orgView");
+  host.querySelectorAll(".drop-before,.drop-after,.drop-sec,.drop-new").forEach((e) => e.classList.remove("drop-before", "drop-after", "drop-sec", "drop-new"));
+  if (!tg) return;
+  if (tg.kind === "new") { host.querySelector(".org-newzone")?.classList.add("drop-new"); return; }
+  const se = host.querySelector(`.org-sec[data-sid="${tg.sid}"]`); if (!se) return;
+  se.classList.add("drop-sec");
+  const pgs = se.querySelectorAll(".org-pg");
+  if (!pgs.length) return;
+  if (tg.index < pgs.length) pgs[tg.index].classList.add("drop-before"); else pgs[pgs.length - 1].classList.add("drop-after");
+}
+
+export function bind() {
+  const host = $("orgView");
+  host.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const grip = e.target.closest(".org-grip");
+    if (grip) { startSecDrag(e, +grip.closest(".org-sec").dataset.sid); return; }
+    if (e.target.closest("button, input, label, select")) return;
+    const pg = e.target.closest(".org-pg");
+    const se = e.target.closest(".org-sec");
+    if (se) activeSid = +se.dataset.sid;
+    if (pg) { startPageDown(e, +pg.dataset.uid, se); return; }
+    if (e.target.closest(".org-body")) startBand(e, se);
+  });
+  host.addEventListener("click", (e) => {
+    const hb = e.target.closest("[data-hact]");
+    if (!hb) return;
+    const s = secById(+hb.closest(".org-sec").dataset.sid);
+    if (hb.dataset.hact === "save") saveSection(s); else closeSection(s);
+  });
+  host.addEventListener("keydown", (e) => {
+    if (e.target.classList?.contains("org-pick") && e.key === "Enter") { e.preventDefault(); opPick(+e.target.closest(".org-sec").dataset.sid, e.target.value); }
+  });
+  host.addEventListener("focusin", (e) => { const se = e.target.closest?.(".org-sec"); if (se && +se.dataset.sid !== activeSid) { activeSid = +se.dataset.sid; host.querySelectorAll(".org-sec").forEach((x) => x.classList.toggle("active", x === se)); C.afterChange(); } });
+}
+
+function startPageDown(e, uid, se) {
+  const p = allRecs().find((q) => q.uid === uid); if (!p) return;
+  const s = secById(+se.dataset.sid);
+  const wasSel = sel.has(uid);
+  if (e.shiftKey && anchor != null && s.pages.some((q) => q.uid === anchor)) {
+    const a = s.pages.findIndex((q) => q.uid === anchor), b = s.pages.findIndex((q) => q.uid === uid);
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    if (!e.ctrlKey) sel = new Set();
+    for (let i = lo; i <= hi; i++) sel.add(s.pages[i].uid);
+  } else if (e.ctrlKey || e.metaKey) { if (!wasSel) sel.add(uid); anchor = uid; }
+  else { if (!wasSel) sel = new Set([uid]); anchor = uid; }
+  marker = null;
+  paintSel(); C.afterChange();
+  const st = { x: e.clientX, y: e.clientY, drag: false, ghost: null, tg: null };
+  const move = (ev) => {
+    if (!st.drag) {
+      if (Math.hypot(ev.clientX - st.x, ev.clientY - st.y) < 6) return;
+      if (!sel.has(uid)) return;
+      st.drag = true;
+      const g = document.createElement("div"); g.className = "org-ghost"; g.textContent = sel.size > 1 ? String(sel.size) : "1";
+      document.body.append(g); st.ghost = g;
+      $("orgView").classList.add("dragging");
+    }
+    st.ghost.style.left = ev.clientX + 12 + "px"; st.ghost.style.top = ev.clientY + 12 + "px";
+    st.ghost.classList.toggle("copy", ev.ctrlKey);
+    st.tg = targetAt(ev.clientX, ev.clientY);
+    showDrop(st.tg);
+  };
+  const up = (ev) => {
+    window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("keydown", esc2, true);
+    if (st.drag) {
+      st.ghost.remove(); $("orgView").classList.remove("dragging"); showDrop(null);
+      opDrop(st.tg, ev.ctrlKey);
+    } else if ((e.ctrlKey || e.metaKey) && wasSel) { sel.delete(uid); paintSel(); C.afterChange(); }
+    else if (!e.ctrlKey && !e.shiftKey && wasSel && sel.size > 1) { sel = new Set([uid]); paintSel(); C.afterChange(); }
+  };
+  const esc2 = (ev) => { if (ev.key === "Escape") { st.drag = false; st.tg = null; st.ghost?.remove(); $("orgView").classList.remove("dragging"); showDrop(null); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("keydown", esc2, true); ev.stopPropagation(); } };
+  window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("keydown", esc2, true);
+}
+function paintSel() {
+  const host = $("orgView");
+  host.querySelectorAll(".org-pg").forEach((el) => el.classList.toggle("sel", sel.has(+el.dataset.uid)));
+  host.querySelectorAll(".org-sec").forEach((el) => el.classList.toggle("active", +el.dataset.sid === activeSid));
+  host.querySelectorAll(".mk-before,.mk-after").forEach((el) => el.classList.remove("mk-before", "mk-after"));
+}
+
+function startBand(e, se) {
+  const host = $("orgView");
+  const st = { x: e.clientX, y: e.clientY, on: false, el: null };
+  const base = (e.ctrlKey || e.metaKey) ? new Set(sel) : new Set();
+  const move = (ev) => {
+    if (!st.on) {
+      if (Math.hypot(ev.clientX - st.x, ev.clientY - st.y) < 5) return;
+      st.on = true; st.el = document.createElement("div"); st.el.className = "org-band"; document.body.append(st.el);
+    }
+    const l = Math.min(st.x, ev.clientX), tp = Math.min(st.y, ev.clientY), r = Math.max(st.x, ev.clientX), b = Math.max(st.y, ev.clientY);
+    Object.assign(st.el.style, { left: l + "px", top: tp + "px", width: r - l + "px", height: b - tp + "px" });
+    const ns = new Set(base);
+    host.querySelectorAll(".org-pg").forEach((el) => { const q = el.getBoundingClientRect(); if (q.left < r && q.right > l && q.top < b && q.bottom > tp) ns.add(+el.dataset.uid); });
+    sel = ns; paintSel();
+  };
+  const up = (ev) => {
+    window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+    if (st.on) { st.el.remove(); C.afterChange(); return; }
+    // a plain click on empty space: clear the selection and put the insertion line in the nearest gap
+    if (!(e.ctrlKey || e.metaKey)) sel = new Set();
+    if (se) { const s = secById(+se.dataset.sid); if (s && !s.locked) marker = { sid: s.id, index: nearestGap(se, ev.clientX, ev.clientY) }; } else marker = null;
+    render(); C.afterChange();
+  };
+  window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+}
+
+function startSecDrag(e, sid) {
+  e.preventDefault();
+  activeSid = sid;
+  const host = $("orgView");
+  host.querySelectorAll(".org-sec").forEach((x) => x.classList.toggle("active", +x.dataset.sid === sid));
+  let started = false, snapped = false;
+  const move = (ev) => {
+    const els = [...host.querySelectorAll(".org-sec")];
+    const cur = secs.findIndex((s) => s.id === sid);
+    let to = cur;
+    els.forEach((el, i) => { const r = el.getBoundingClientRect(); if (i !== cur && ev.clientY > r.top && ev.clientY < r.bottom) to = i; });
+    if (to === cur) return;
+    if (!snapped) { snap(); snapped = true; }
+    const [s] = secs.splice(cur, 1); secs.splice(to, 0, s);
+    started = true; syncOrder(); render();
+  };
+  const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); if (started) C.afterChange(); };
+  window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+}

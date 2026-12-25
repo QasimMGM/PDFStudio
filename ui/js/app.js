@@ -18,6 +18,8 @@ import * as EUI from "./edit-ui.js";
 import { initFindBar } from "./findbar.js";
 import { LinkEdits } from "./link-edit.js";
 import { RedactEdits } from "./redact.js";
+import * as ORG from "./organize.js";
+import "./strings-org.js";
 import { hasOurMarker, isEncrypted, extractOurs, buildPdf } from "./annot-save.js";
 
 const $ = (id) => document.getElementById(id);
@@ -37,6 +39,8 @@ const DEFAULT_SHORTCUTS = {
   undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
   toolAddText: "KeyT", toolAddImage: "KeyI", toolLink: "Ctrl+KeyK", toolRedact: "Ctrl+Shift+KeyX", findReplace: "Ctrl+KeyH",
   imgRotL: "BracketLeft", imgRotR: "BracketRight", imgFlipH: "Shift+KeyH", imgFlipV: "Shift+KeyV", imgCrop: "KeyC",
+  orgCut: "Ctrl+KeyX", orgCopy: "Ctrl+KeyC", orgPaste: "Ctrl+KeyV", orgSelectAll: "Ctrl+KeyA", orgBlank: "Ctrl+Shift+KeyN", orgAddFile: "Ctrl+Shift+KeyO",
+  orgSecUp: "Alt+ArrowUp", orgSecDown: "Alt+ArrowDown", orgMerge: "", orgViewToggle: "",
   modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4",
 };
 // extra keys that do the same job (not shown in the settings list)
@@ -146,10 +150,12 @@ function askPassword(name, wrong) {
   });
 }
 
-async function openOne(ref) {
-  let bytes;
-  try { bytes = await platform.readBytes(ref); }
-  catch (e) { console.error(e); toast(t("openFailed", { f: ref.name })); return; }
+async function openOne(ref, o = {}) {
+  let bytes = o.bytes;
+  if (!bytes) {
+    try { bytes = await platform.readBytes(ref); }
+    catch (e) { console.error(e); toast(t("openFailed", { f: ref.name })); return; }
+  }
   const head = new TextDecoder("latin1").decode(bytes.subarray(0, 1024));
   if (!head.includes("%PDF")) { toast(t("notPdf", { f: ref.name })); return; }
   const size = bytes.length;
@@ -200,13 +206,23 @@ async function openOne(ref) {
   if (ours) tab.ann.load(ours.items, ours.imgs);
   tab.search = new DocSearch(pdf, (n) => tab.view.modelOf(n));
   tab.view.el.hidden = true;
-  tabs.push(tab);
+  if (o.replace) {
+    const at = tabs.indexOf(o.replace);
+    tab.orgDirty = !!o.orgDirty;
+    const wasActive = active === o.replace;
+    disposeTab(o.replace); o.replace.replacedBy = tab;
+    if (at < 0) tabs.push(tab); else tabs.splice(at, 1, tab);
+    if (wasActive) active = null;
+  } else { if (o.orgDirty) tab.orgDirty = true; tabs.push(tab); }
   await tab.view.init().catch((e) => console.error(e));
   pdf.getMetadata().then((m) => { tab.meta = m; if (tab === active) renderProps(); }).catch(() => {});
-  addRecent(ref);
+  if (!o.bytes) addRecent(ref);
+  if (o.replace || o.quiet) { if (!active && o.replace) activateTab(tab); else renderTabs(); return tab; }
+  if (mode === "organize") { await ORG.commit(); activateTab(tab); ORG.reset(); return tab; }
   activateTab(tab);
   // a file opens in Read mode with both side panels folded: a wide, clean page
   setMode("read"); setSideCollapsed(true); setPropsCollapsed(true);
+  return tab;
 }
 
 /** A link in the PDF: only web and mail addresses, and only after the user agrees. */
@@ -252,7 +268,8 @@ $("recentList").addEventListener("click", (e) => {
 
 // ===================================================================== tabs
 let homeOpen = false;   // the "Home" tab (the welcome screen) sits first in the tab bar once opened
-const isDirtyTab = (x) => !!(x.ann?.dirty || x.edits?.dirty || x.links?.dirty || x.redact?.dirty);
+const hasPendingEdits = (x) => !!(x.ann?.dirty || x.edits?.dirty || x.links?.dirty || x.redact?.dirty);
+const isDirtyTab = (x) => hasPendingEdits(x) || !!x.orgDirty || ORG.dirtyTab(x);
 function renderTabs() {
   platform.setDirty(tabs.some(isDirtyTab));
   const home = homeOpen ? `<div class="tab home${active ? "" : " active"}" role="tab" aria-selected="${!active}" data-home="1">
@@ -261,7 +278,7 @@ function renderTabs() {
     </div>` : "";
   $("tabs").innerHTML = home + tabs.map((x) => `
     <div class="tab${x === active ? " active" : ""}" role="tab" aria-selected="${x === active}" data-id="${x.id}" title="${esc(x.ref.path || x.name)}">
-      <span class="tab-name">${x.ann?.dirty || x.edits?.dirty || x.links?.dirty || x.redact?.dirty ? "• " : ""}${esc(x.name)}</span>
+      <span class="tab-name">${isDirtyTab(x) ? "• " : ""}${esc(x.name)}</span>
       <button class="tab-close" data-close="${x.id}" aria-label="${esc(t("closeTab"))}" title="${esc(t("closeTab"))}">${icon("close")}</button>
     </div>`).join("");
 }
@@ -305,6 +322,7 @@ function activateTab(tab) {
   active = tab;
   for (const x of tabs) x.view.el.hidden = x !== tab;
   tab.view.show(true);
+  if (mode === "organize") applyOrgView();
   for (const x of tabs) x.redact?.setShown(mode === "edit" && x === tab);
   syncDoc(tab);
   tab.ann.setActive(mode === "annotate");
@@ -324,24 +342,31 @@ function activateTab(tab) {
   tab.view.el.focus({ preventScroll: true });
 }
 
+/** Free everything a tab holds (does not touch the tabs array). */
+function disposeTab(tab, keepPdf) {
+  tab.ann?.destroy();
+  tab.edits?.destroy();
+  tab.search.cancel();
+  tab.thumbsEl?.remove();
+  tab.thumbIo?.disconnect();
+  tab.view.destroy();
+  if (!keepPdf) { try { tab.pdf.destroy(); } catch { /* ignore */ } }
+  try { tab.readPdf?.destroy(); } catch { /* ignore */ }
+}
+
 function closeTab(tab, force) {
   if (!tab) return;
-  if (!force && (tab.ann?.dirty || tab.edits?.dirty || tab.links?.dirty || tab.redact?.dirty)) {
+  if (!force && isDirtyTab(tab)) {
     openModal(t("unsaved"), esc(t("closeUnsaved", { f: tab.name })), [
       { label: t("keepOpen"), cls: "primary", run: () => closeModal() },
       { label: t("discard"), run: () => { closeModal(); closeTab(tab, true); } },
     ]);
     return;
   }
-  tab.ann?.destroy();
-  tab.edits?.destroy();
   const i = tabs.indexOf(tab);
-  tab.search.cancel();
-  tab.thumbsEl?.remove();
-  tab.thumbIo?.disconnect();
-  tab.view.destroy();
-  try { tab.pdf.destroy(); } catch { /* ignore */ }
-  try { tab.readPdf?.destroy(); } catch { /* ignore */ }
+  const keepPdf = ORG.tabClosed(tab);
+  disposeTab(tab, keepPdf);
+  tab.closed = true;
   tabs.splice(i, 1);
   if (active === tab) {
     active = null;
@@ -354,6 +379,7 @@ function closeTab(tab, force) {
 /** Open the Home tab (once) at the start of the tab bar, or just switch to it if it is already open. Files stay open. */
 function goHome() {
   homeOpen = true;
+  $("orgView").hidden = true;
   if (!active) { renderTabs(); $("welcome").hidden = false; return; }
   for (const x of tabs) x.view.el.hidden = true;
   active = null;
@@ -366,6 +392,7 @@ function closeHome() {
 }
 
 function showWelcome() {
+  $("orgView").hidden = true;
   $("welcome").hidden = false;
   renderTabs();
   $("sidePageCount").textContent = "";
@@ -661,12 +688,26 @@ let FBar = null;
 const FB = { show: () => (FBar ||= mkFindBar()).show(), hide: () => FBar && FBar.hide(), relabel: () => FBar && FBar.relabel() };
 function mkFindBar() { return initFindBar({ host: $("viewerHost"), getTab: () => active, isEdit: () => mode === "edit", toast: (m) => toast(m), goToPage: (n) => active?.view.goTo(n) }); }
 function setMode(m) {
+  if (mode === "organize" && m !== "organize" && ORG.hasChanges()) { ORG.commit().then(() => setModeNow(m)); return; }
+  setModeNow(m);
+}
+function applyOrgView() {
+  const org = mode === "organize";
+  $("orgView").hidden = !org;
+  if (org) { for (const x of tabs) x.view.el.hidden = true; $("welcome").hidden = true; }
+  else if (active) { for (const x of tabs) x.view.el.hidden = x !== active; }
+}
+function setModeNow(m) {
+  const prev = mode;
+  if (prev === "organize" && m !== "organize") ORG.leave();
   if (m !== "edit") { FB.hide(); for (const x of tabs) { x.links?.setActive(false); x.redact?.setActive(false); } }
   mode = m;
   for (const x of tabs) x.redact?.setShown(m === "edit" && x === active);
   syncDoc(active);
   for (const x of tabs) { x.ann.setActive(m === "annotate" && x === active); if (m !== "annotate") x.ann.setTool("select"); x.edits.setActive(m === "edit" && x === active); }
   document.querySelectorAll(".modes button").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
+  applyOrgView();
+  if (m === "organize" && prev !== "organize") { FB.hide(); ORG.enter(); }
   updateToolstrip();
   renderProps();
 }
@@ -675,6 +716,7 @@ function updateToolstrip() {
   if (mode === "read") { ts.hidden = true; ts.innerHTML = ""; return; }
   if (mode === "annotate") { ts.hidden = false; AUI.renderToolstrip(ts); return; }
   if (mode === "edit") { ts.hidden = false; EUI.renderToolstrip(ts); return; }
+  if (mode === "organize") { ts.hidden = false; ORG.renderToolstrip(ts); return; }
   ts.hidden = false;
   ts.innerHTML = `<span class="notice">${icon(mode === "annotate" ? "highlight" : mode === "edit" ? "edit" : "grid")}<b>${esc(t("modeSoonTitle"))}</b> ${esc(t("modeSoon"))}</span>`;
 }
@@ -750,18 +792,21 @@ const COMMANDS = {
   toolLink: () => { if (active && mode === "edit") { FB.hide(); active.redact.setActive(false); active.links.setActive(!active.links.active); } },
   toolRedact: () => { if (active && mode === "edit") { FB.hide(); active.links.setActive(false); active.redact.setActive(!active.redact.active); } },
   toolAddImage: () => { if (active && mode === "edit") { FB.hide(); EUI.pickImageFor(active, false); } },
-  imgRotL: () => active?.edits.rotateImage(-1), imgRotR: () => active?.edits.rotateImage(1),
+  imgRotL: () => (mode === "organize" ? ORG.cmd("rotL") : active?.edits.rotateImage(-1)), imgRotR: () => (mode === "organize" ? ORG.cmd("rotR") : active?.edits.rotateImage(1)),
+  orgCut: () => ORG.cmd("cut"), orgCopy: () => ORG.cmd("copy"), orgPaste: () => ORG.cmd("paste"), orgSelectAll: () => ORG.cmd("all"), orgBlank: () => ORG.cmd("blank"), orgAddFile: () => ORG.cmd("addFile"),
+  orgSecUp: () => ORG.cmd("secUp"), orgSecDown: () => ORG.cmd("secDown"), orgMerge: () => ORG.cmd("merge"), orgViewToggle: () => ORG.cmd("view"),
   imgFlipH: () => active?.edits.flipImage("h"), imgFlipV: () => active?.edits.flipImage("v"), imgCrop: () => active?.edits.toggleCrop(),
   ...Object.fromEntries(Object.entries(AUI.TOOL_CMD).map(([tool, id]) => [id, () => toolCmd(tool)])),
-  undo: () => (mode === "edit" ? histStep(active, "undo") : active?.ann.undo()), redo: () => (mode === "edit" ? histStep(active, "redo") : active?.ann.redo()),
+  undo: () => (mode === "organize" ? ORG.undo() : mode === "edit" ? histStep(active, "undo") : active?.ann.undo()), redo: () => (mode === "organize" ? ORG.redo() : mode === "edit" ? histStep(active, "redo") : active?.ann.redo()),
   save: () => saveTab(active, {}), saveAs: () => saveTab(active, { as: true }), saveFlat: () => saveTab(active, { flat: true }),
-  deleteSel: () => (mode === "edit" ? active?.edits.removeSelected() : active?.ann.removeSelected()),
-  duplicateSel: () => (mode === "edit" ? active?.edits.duplicateSelected() : active?.ann.selected && active.ann.duplicate(active.ann.sel)),
+  deleteSel: () => (mode === "organize" ? ORG.cmd("delete") : mode === "edit" ? active?.edits.removeSelected() : active?.ann.removeSelected()),
+  duplicateSel: () => (mode === "organize" ? ORG.cmd("dup") : mode === "edit" ? active?.edits.duplicateSelected() : active?.ann.selected && active.ann.duplicate(active.ann.sel)),
   modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"),
 };
+const ORG_ONLY = new Set(["orgCut", "orgCopy", "orgPaste", "orgSelectAll", "orgBlank", "orgAddFile", "orgSecUp", "orgSecDown", "orgMerge", "orgViewToggle"]);
 const EDIT_ONLY = new Set(["toolLink", "toolRedact", "findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop"]);
 const ANNOT_ONLY = new Set([...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
-const NATIVE_IN_FIELD = new Set(["toolLink", "toolRedact", "findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
+const NATIVE_IN_FIELD = new Set([...ORG_ONLY, "toolLink", "toolRedact", "findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
 const NEEDS_DOC = new Set(["toolLink", "toolRedact", "findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", "save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
 const CMD_ICON = { open: "folder", find: "search", settings: "settings", rotateView: "rotate", toggleTheme: "sun", switchLanguage: "globe", about: "info", focusMode: "focus", zoomIn: "plus", zoomOut: "minus", toggleSidebar: "sidebar" };
 
@@ -773,10 +818,23 @@ function toolCmd(tool) {
   else active.ann.setTool(tool);
 }
 
+/** The file with every pending change of the tab written in (used when pages are rearranged). */
+async function flattenBytes(tab) {
+  const has = tab.ann.items.length || hasPendingEdits(tab) || tab.redact.count();
+  if (!has) return tab.baseBytes;
+  let edits = tab.edits.list();
+  const redactEdits = tab.redact.count() ? await tab.redact.data() : null;
+  if (redactEdits) edits = edits.filter((e) => !redactEdits.marks.some((m) => m.page === e.page && e.x0 < m.x1 && e.x1 > m.x0 && (e.baseline - e.size * 0.3) < m.y1 && (e.baseline + e.size) > m.y0));
+  return buildPdf(tab.baseBytes, tab.ann.items, tab.ann.imgs, { flattenAll: false, edits, imageEdits: tab.edits.imageEdits(), linkEdits: tab.links.changes(), redactEdits });
+}
+
 async function saveTab(tab, { as = false, flat = false } = {}) {
   if (!tab) return;
+  if (ORG.hasChanges()) { await ORG.commit(); }     // page changes are applied first (they may replace this tab)
+  while (tab.replacedBy) tab = tab.replacedBy;
+  if (tab.closed) return true;
   if (isEncrypted(tab.baseBytes)) { toast(t("saveEncrypted")); return; }
-  if (!flat && !as && !tab.ann.dirty && !tab.edits.dirty && !tab.links.dirty && !tab.redact.dirty && tab.ref.path) { toast(t("nothingChanged")); return; }
+  if (!flat && !as && !tab.ann.dirty && !tab.edits.dirty && !tab.links.dirty && !tab.redact.dirty && !tab.orgDirty && tab.ref.path) { toast(t("nothingChanged")); return; }
   try {
     const base = tab.name.replace(/\.pdf$/i, "");
     let path = null;
@@ -797,7 +855,7 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
     const fb = (out.editReport && out.editReport.fallbacks) || [];
     const where = await platform.writeBytes(path, out);
     if (flat) { toast(t("flatDone")); return true; }
-    tab.ann.dirty = false; tab.edits.dirty = false; tab.links.markSaved(); tab.redact.markSaved();
+    tab.ann.dirty = false; tab.edits.dirty = false; tab.links.markSaved(); tab.redact.markSaved(); tab.orgDirty = false;
     if (droppedEdits) setTimeout(() => toast(t("redactEditDropped", { n: droppedEdits })), 600);
     tab.savedBytes = out; syncDoc(tab);                 // Read mode now shows what was saved
     if (tab.redact.pending()) setTimeout(() => toast(t("redPendingWarn", { n: tab.redact.pending() })), 1200);
@@ -900,11 +958,13 @@ document.addEventListener("keydown", (e) => {
     if (sstep && a.selected) { e.preventDefault(); a.nudge(sstep[0], sstep[1]); return; }
   }
   const inField = e.target.matches("input, textarea, select, [contenteditable]");
+  if (mode === "organize" && !inField && combo === "Escape") { ORG.cmd("esc"); return; }
   for (const id of Object.keys(DEFAULT_SHORTCUTS)) {
     if (shortcutOf(id) !== combo && !(ALIASES[id] || []).includes(combo)) continue;
     if (inField && (NATIVE_IN_FIELD.has(id) || !/^(Ctrl|Alt)\+|^F\d+$/.test(combo))) return;
-    if (EDIT_ONLY.has(id) && (mode !== "edit" || !active)) continue;
-    if (ANNOT_ONLY.has(id) && (mode !== "annotate" || !active) && !(mode === "edit" && active && ["undo", "redo", "deleteSel", "duplicateSel"].includes(id))) continue;
+    if (ORG_ONLY.has(id) && mode !== "organize") continue;
+    if (EDIT_ONLY.has(id) && (mode !== "edit" || !active) && !(mode === "organize" && (id === "imgRotL" || id === "imgRotR"))) continue;
+    if (ANNOT_ONLY.has(id) && (mode !== "annotate" || !active) && !((mode === "edit" || mode === "organize") && active && ["undo", "redo", "deleteSel", "duplicateSel"].includes(id))) continue;
     if (NEEDS_DOC.has(id) && !active) return;
     e.preventDefault();
     run(id);
@@ -1148,6 +1208,19 @@ platform.onFileDrop((refs) => { if (refs.length) openRefs(refs); }, (on) => { $(
   };
   AUI.init(ctx);
   EUI.init(ctx);
+  ORG.init({
+    settings, saveSettings, toast, openModal, closeModal,
+    shortcutLabel: ctx.shortcutLabel, tabs: () => tabs, active: () => active,
+    afterChange: () => { renderTabs(); ORG.refreshToolstrip(); },
+    hasPendingEdits,
+    flattenBytes,
+    replaceTab: (old, bytes, name) => openOne(old ? { ...old.ref, name } : { name }, { bytes, replace: old || undefined, quiet: !old, orgDirty: true }),
+    dropTab: (x) => { disposeTab(x); x.closed = true; const i = tabs.indexOf(x); if (i >= 0) tabs.splice(i, 1); if (active === x) active = null; },
+    setTabOrder: (list) => { const idx = (x) => { const i = list.indexOf(x); return i < 0 ? 1e6 : i; }; tabs.sort((a, b) => idx(a) - idx(b)); if (!active && tabs.length) activateTab(tabs[0]); else renderTabs(); },
+    addFiles: async () => { const refs = await platform.pickPdfFiles(); if (refs && refs.length) await openRefs(refs); },
+    saveTab: (x) => saveTab(x, {}), closeTab: (x) => closeTab(x),
+  });
+  ORG.bind();
   applyIcons();
   applyTheme();
   applyLanguage();
