@@ -839,7 +839,6 @@ platform.onCloseRequest(() => {
     { label: t("quitNoSave"), run: () => { closeModal(); platform.quitApp(); } },
     { label: t("cancel"), cls: "secondary", run: () => closeModal() },
   ]);
-  $("modalClose").hidden = true;   // the three buttons are the whole answer; Esc still cancels
 });
 
 function run(id) { const f = COMMANDS[id]; if (f) f(); }
@@ -967,7 +966,8 @@ $("palette").addEventListener("mousedown", (e) => { if (e.target === $("palette"
 // ===================================================================== modal / settings / about
 let modalOnClose = null;
 function openModal(title, bodyHtml, buttons = [], onClose = null) {
-  $("modalClose").hidden = false;
+  // a dialog that has its own Cancel / Close button does not also get the X in the title bar
+  $("modalClose").hidden = buttons.some((b) => [t("cancel"), t("close"), t("keepOpen")].includes(b.label));
   $("modalTitle").textContent = title;
   $("modalBody").innerHTML = bodyHtml;
   const foot = $("modalFoot");
