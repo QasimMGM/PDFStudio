@@ -2,6 +2,7 @@
 // Marks stay changeable (move, resize, delete, undo) until the file is saved; saving really removes
 // the text and picture pixels under them (see redact-save.js).
 
+import { makeDraggable } from "./dragbar.js";
 import { PX, pdfjsLib } from "./viewer.js";
 import { t } from "./i18n.js";
 import { itemInMark } from "./redact-save.js";
@@ -54,6 +55,7 @@ export class RedactEdits {
       <div class="rb-info" id="rbInfo"></div>`;
     this.host.barHost.append(bar);
     this.bar = bar;
+    makeDraggable(bar, "redact");
     const $ = (id) => bar.querySelector("#" + id);
     this.$ = $;
     $("rbFind").addEventListener("input", () => { clearTimeout(this.tm); this.tm = setTimeout(() => this.#search(), 250); });

@@ -27,7 +27,7 @@ export function init(ctx) {
 export function hostFor(tab) {
   return {
     onChange: () => { refreshToolstrip(); C.onDirty(tab); },
-    onSelect: () => { if (tab === C.active() && C.mode() === "edit") { renderProps(); refreshToolstrip(); } },
+    onSelect: () => { if (tab === C.active() && C.mode() === "edit") { renderProps(); refreshToolstrip(); if (tab.edits.cur || tab.edits.curImg || tab.edits.adding) C.showProps?.(); } },
     toast: (k) => C.toast(t(k)),
     bytes: () => tab.baseBytes,
     pickImage: (replace) => pickImageFor(tab, !!replace),
@@ -37,16 +37,15 @@ export function hostFor(tab) {
 export function renderToolstrip(el) {
   const tip = (id) => t(id) + (C.shortcutLabel(id) ? `  (${C.shortcutLabel(id)})` : "");
   el.innerHTML = `<div class="tools">
-      <button class="tool" data-act="undo" title="${esc(tip("undo"))}">${icon("undo")}</button>
-      <button class="tool" data-act="redo" title="${esc(tip("redo"))}">${icon("redo")}</button>
-      <span class="sep"></span>
       <button class="tool" data-act="toolAddText" title="${esc(tip("toolAddText"))}">${icon("textbox")}</button>
       <button class="tool" data-act="findReplace" title="${esc(tip("findReplace"))}">${icon("search")}</button>
       <button class="tool" data-act="toolAddImage" title="${esc(tip("toolAddImage"))}">${icon("image")}</button>
       <button class="tool" data-act="toolLink" title="${esc(tip("toolLink"))}">${icon("link")}</button>
-      <button class="tool" data-act="toolRedact" title="${esc(tip("toolRedact"))}">${icon("redact")}</button></div>
-     <span class="notice edit-hint">${icon("edit")}<span>${esc(t("editHint"))}</span></span>
-     <span class="grow"></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>
+      <button class="tool" data-act="toolRedact" title="${esc(tip("toolRedact"))}">${icon("redact")}</button>
+      <span class="sep"></span>
+      <button class="tool" data-act="undo" title="${esc(tip("undo"))}">${icon("undo")}</button>
+      <button class="tool" data-act="redo" title="${esc(tip("redo"))}">${icon("redo")}</button></div>
+     <span class="grow"></span><span id="redPend" class="dirty red-pend" hidden></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>
      <button class="secondary" data-act="save">${icon("save")}<span>${esc(t("save"))}</span></button>
      <button class="secondary" data-act="saveAs" title="${esc(tip("saveAs"))}">${icon("copy")}<span>${esc(t("saveAs").replace("…", ""))}</span></button>
      <button class="secondary" data-act="saveFlat" title="${esc(tip("saveFlat"))}">${esc(t("saveFlat").replace("…", ""))}</button>`;
@@ -64,6 +63,7 @@ export function refreshToolstrip() {
   const lk = el.querySelector('[data-act="toolLink"]'); if (lk) lk.classList.toggle("active", !!tab.links?.active);
   const ad = el.querySelector('[data-act="toolAddText"]'); if (ad) ad.classList.toggle("active", tab.edits.adding);
   const hint = el.querySelector(".edit-hint span"); if (hint) hint.textContent = t(tab.edits.adding ? "editAddHint" : "editHint");
+  const rp = $("redPend"); if (rp) { const n = tab.redact?.dirty ? tab.redact.count() : 0; rp.hidden = !n; if (n) rp.textContent = t("redPending", { n }); }
   const d = $("dirtyMark"); if (d) d.hidden = !(tab.edits.dirty || tab.ann.dirty || tab.links?.dirty || tab.redact?.dirty);
 }
 

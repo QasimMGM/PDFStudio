@@ -3,6 +3,7 @@
 // (same font/size/colour as the line, one undo step per action).
 
 import { t } from "./i18n.js";
+import { makeDraggable } from "./dragbar.js";
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -27,6 +28,7 @@ export function initFindBar({ host, getTab, isEdit, toast, goToPage }) {
     </div>
     <div id="fbSnip" class="fb-snip"></div>`;
   host.append(bar);
+  makeDraggable(bar, "find");
   const $ = (id) => bar.querySelector("#" + id);
   const st = { hits: [], i: -1, tab: null, run: 0 };
 

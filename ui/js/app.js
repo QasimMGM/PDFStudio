@@ -48,7 +48,7 @@ const ALIASES = {
 const SKEY = "pdfstudio.settings";
 const settings = Object.assign({
   lang: "ar", theme: "light", zoom: "fit-width", view: "continuous", spreadRtl: true, fixLigatures: true,
-  shortcuts: {}, sidePanel: "thumbs", sideCollapsed: false, propsCollapsed: false, recent: [],
+  shortcuts: {}, sidePanel: "thumbs", sideCollapsed: true, propsCollapsed: true, recent: [],
 }, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch { return {}; } })());
 function saveSettings() { try { localStorage.setItem(SKEY, JSON.stringify(settings)); } catch { /* ignore */ } }
 const shortcutOf = (id) => (id in settings.shortcuts ? settings.shortcuts[id] : DEFAULT_SHORTCUTS[id]) || "";
@@ -204,6 +204,8 @@ async function openOne(ref) {
   pdf.getMetadata().then((m) => { tab.meta = m; if (tab === active) renderProps(); }).catch(() => {});
   addRecent(ref);
   activateTab(tab);
+  // a file opens in Read mode with both side panels folded: a wide, clean page
+  setMode("read"); setSideCollapsed(true); setPropsCollapsed(true);
 }
 
 function addRecent(ref) {
@@ -698,10 +700,10 @@ const COMMANDS = {
   settings: () => openSettings(),
   about: () => openAbout(),
   findReplace: () => { if (active && mode === "edit") FB.show(); },
-  toolAddText: () => { if (active && mode === "edit") { active.edits.toggleAdding(); } },
-  toolLink: () => { if (active && mode === "edit") { active.redact.setActive(false); active.links.setActive(!active.links.active); } },
-  toolRedact: () => { if (active && mode === "edit") { active.links.setActive(false); active.redact.setActive(!active.redact.active); } },
-  toolAddImage: () => { if (active && mode === "edit") EUI.pickImageFor(active, false); },
+  toolAddText: () => { if (active && mode === "edit") { FB.hide(); active.edits.toggleAdding(); } },
+  toolLink: () => { if (active && mode === "edit") { FB.hide(); active.redact.setActive(false); active.links.setActive(!active.links.active); } },
+  toolRedact: () => { if (active && mode === "edit") { FB.hide(); active.links.setActive(false); active.redact.setActive(!active.redact.active); } },
+  toolAddImage: () => { if (active && mode === "edit") { FB.hide(); EUI.pickImageFor(active, false); } },
   imgRotL: () => active?.edits.rotateImage(-1), imgRotR: () => active?.edits.rotateImage(1),
   imgFlipH: () => active?.edits.flipImage("h"), imgFlipV: () => active?.edits.flipImage("v"), imgCrop: () => active?.edits.toggleCrop(),
   ...Object.fromEntries(Object.entries(AUI.TOOL_CMD).map(([tool, id]) => [id, () => toolCmd(tool)])),
@@ -1056,6 +1058,7 @@ platform.onFileDrop((refs) => { if (refs.length) openRefs(refs); }, (on) => { $(
     shortcutLabel: (id) => comboLabel(shortcutOf(id)),
     onDirty: () => renderTabs(),
     openLibraryPanel: () => { setSideCollapsed(false); setSidePanel("stamps"); },
+    showProps: () => { if (settings.propsCollapsed) setPropsCollapsed(false); },
   };
   AUI.init(ctx);
   EUI.init(ctx);

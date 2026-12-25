@@ -188,11 +188,11 @@ export class LinkEdits {
         if (!(pn >= 1 && pn <= n)) { err.textContent = t("linkBadPage", { n }); return; }
         this.#set(l, { url: null, destPage: pn });
       }
-      this.#closePop(false);
+      this.#closePop(false); this.setActive(false);   // done: the frames vanish, the tool ends
     };
     pop.querySelector(".lp-ok").addEventListener("click", apply);
     pop.querySelector(".lp-x").addEventListener("click", () => this.#closePop(true));
-    pop.querySelector(".lp-del").addEventListener("click", () => { this.#remove(l); this.#closePop(false); });
+    pop.querySelector(".lp-del").addEventListener("click", () => { this.#remove(l); this.#closePop(false); this.setActive(false); });
     val.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); apply(); } e.stopPropagation(); });
     this.pop = { el: pop, link: l, num };
     val.focus(); val.select();

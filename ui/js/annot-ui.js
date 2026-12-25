@@ -54,8 +54,8 @@ function setDefault(tool, patch) {
 export function hostFor(tab) {
   return {
     onChange: () => { refreshToolstrip(); renderComments(); C.onDirty(tab); },
-    onSelect: () => { if (tab === C.active()) { renderProps(); refreshToolstrip(); } },
-    onTool: () => { refreshToolstrip(); },
+    onSelect: () => { if (tab === C.active()) { renderProps(); refreshToolstrip(); if (C.mode() === "annotate" && tab.ann.selected) C.showProps?.(); } },
+    onTool: () => { refreshToolstrip(); if (tab === C.active() && C.mode() === "annotate" && tab.ann.tool !== "select") C.showProps?.(); },
     defaults, label: (k) => t(k), icon,
     focusComment: () => setTimeout(() => $("propsBody").querySelector("#pComment")?.focus(), 30),
   };

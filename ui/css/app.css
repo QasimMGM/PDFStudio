@@ -451,6 +451,7 @@ body.focus #tabbar, body.focus #modebar, body.focus #toolstrip, body.focus #side
 .edit-layer.on .eimg:hover { outline: 1.5px dashed var(--accent); }
 .edit-layer.on .eimg.sel { outline: 1.5px solid var(--accent); cursor: move; }
 .edit-layer.on.adding .eimg { pointer-events: none; }
+.eimg.user { z-index: 2; }
 .eimg.filled { background-repeat: no-repeat; background-position: center; }
 .eimg-cover { position: absolute; pointer-events: none; }
 .ehandle.n { left: 50%; top: 0; cursor: ns-resize; } .ehandle.s { left: 50%; top: 100%; cursor: ns-resize; }
@@ -552,3 +553,9 @@ body.link-mode .edit-layer { pointer-events: none; }
 #redbar .rb-lbl { display: flex; align-items: center; gap: 5px; font-size: 12px; }
 #redbar .rb-lbl input { width: 34px; height: 26px; padding: 0; border: 1px solid var(--border, #ccc); border-radius: 5px; background: transparent; }
 #redbar .rb-info { font-size: 12px; opacity: .85; min-height: 1.3em; }
+
+/* draggable floating bars: the top edge is the handle */
+#findbar, #redbar { padding-top: 16px; }
+.bar-grip { position: absolute; top: 0; left: 0; right: 0; height: 14px; cursor: move; border-radius: 10px 10px 0 0; }
+.bar-grip::after { content: ""; position: absolute; top: 5px; left: 50%; width: 28px; height: 3px; margin-left: -14px; border-radius: 2px; background: currentColor; opacity: .22; }
+.red-pend { color: #c0152b; }

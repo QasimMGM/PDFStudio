@@ -466,6 +466,7 @@ export class TextEdits {
     const show = (key, rect, rec) => {
       const el = mk("eimg" + (this.curImg === key ? " sel" : ""));
       el.dataset.key = key;
+      if (rec && (rec.isCopy || rec.srcIdx === -1)) el.classList.add("user");   // added by the user: sits above the text
       this.#place(el, this.#dRect(o, rect), k);
       const cropping = this.cropMode && this.curImg === key;
       if (rec) {
@@ -950,7 +951,10 @@ export class TextEdits {
       if (se) { e.preventDefault(); e.stopPropagation(); this.#lineMove(e, se, num); return; }
     }
     if (this.editor && this.editor.el.contains(e.target)) return;   // clicking inside the open editor
-    const el = e.target.closest(".eseg");
+    let el = e.target.closest(".eseg");
+    if (!el && e.altKey && e.button === 0 && !this.#adding && e.target.closest?.(".eimg.user")) {   // Alt: the text under a picture
+      el = document.elementsFromPoint(e.clientX, e.clientY).find((n) => n.classList?.contains("eseg")) || null;
+    }
     const s = el ? [...(this.layers.get(num).segs || []), ...this.#newSegs(num)].find((x) => x.key === el.dataset.key) : null;
     if (s && s.isNew && e.button === 0) {                           // a new text: select it, drag to move
       e.preventDefault(); e.stopPropagation();

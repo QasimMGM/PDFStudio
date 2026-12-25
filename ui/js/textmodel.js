@@ -125,7 +125,39 @@ function visualToLogicalM(chars, mirror) {
  * Returns { text, src } — src[i] = [itemIndex, offsetInItem] or null (inserted space / newline),
  * plus `lines` for copy.
  */
+/** Some producers store the word space as a control character (e.g. U+0003): it is a space. */
+const CTRL_T = /[\u0000-\u0008\u000b-\u001f\u007f]/, CTRL_G = /[\u0000-\u0008\u000b-\u001f\u007f]/g;
+export function cleanItems(items) {
+  for (const it of items) if (it.str && CTRL_T.test(it.str)) it.str = it.str.replace(CTRL_G, " ");
+}
+
+// Where does a word end? Three sources, most reliable first:
+//  1. the file itself wrote a space between the two items (even a squeezed, almost zero-width one):
+//     then any clearly positive gap is a word boundary (only measuring noise is below NOISE);
+//  2. otherwise the line's own gaps decide: letters of one word touch (gaps near 0), words are apart —
+//     when the two groups are clearly separate the limit lies between them, so a tight or a loose line sets its own limit;
+//  3. otherwise fixed fractions of the font size.
+const NOISE = 0.04;
+function lineGapNeed(L) {
+  const gl = L.glyphs.filter((g) => g.it.str.trim() && !/^\s*\p{M}+\s*$/u.test(g.it.str));
+  const gaps = [];
+  let end = null;
+  for (const g of gl) {
+    if (end !== null) gaps.push((g.x - end) / L.h);
+    end = end === null ? g.x + g.w : Math.max(end, g.x + g.w);
+  }
+  if (gaps.length < 4) return null;
+  gaps.sort((a, b) => a - b);
+  let k = -1;
+  while (k + 1 < gaps.length && gaps[k + 1] <= 0.07) k++;
+  if (k < 1 || k + 1 >= gaps.length) return null;       // no letter-joins group, or no word group
+  const diff = gaps[k + 1] - gaps[k];
+  if (diff < 0.04) return null;
+  return Math.max(NOISE, Math.max(0, gaps[k]) + diff / 2);
+}
+
 export function buildModel(items) {
+  cleanItems(items);
   const glyphs = [];
   items.forEach((it, idx) => {
     if (!it.str) return;
@@ -214,11 +246,12 @@ export function buildModel(items) {
     const vis = [];
     const bases = [];   // [entry, x0, x1] of real letters, for attaching marks
     const marks = [];
-    let prevEnd = null, prevFloater = false;
+    let prevEnd = null, prevFloater = false, blank = false;
+    const adapt = L.angle === 0 ? lineGapNeed(L) : null;
     for (const g of L.glyphs) {
       const s = g.it.str;
-      // zero-width "spaces" that pdf.js adds after repositioned diacritics are not real spaces
-      if (/^\s+$/.test(s) && g.w < L.h * 0.15) continue;
+      // a squeezed space item: not a character of its own, but the file says "a word ends here" (see NOISE above)
+      if (/^\s+$/.test(s) && g.w < L.h * 0.15) { blank = true; continue; }
       // a blank item that stretches across a whole gap is pdf.js bridging a jump: the gap check below adds the space
       if (/^\s+$/.test(s) && g.w > L.h * 0.6) continue;
       // diacritics (shadda, tanween, damma…) drawn as their own glyph: attach to their letter later
@@ -249,10 +282,18 @@ export function buildModel(items) {
         const arPair = last && first && /\p{Script=Arabic}/u.test(last.c) && /\p{Script=Arabic}/u.test(first.c);
         // next to a raised/lowered letter the gaps are unreliable, so only a clearly wide gap counts as a space;
         // between two Arabic letters even a small clear gap is a word boundary (letters that join touch each other)
-        const need = floater || prevFloater ? 0.4 : arPair ? 0.12 : 0.22;
-        if (gap > g.h * need && last && last.c !== " " && first && first.c !== " ") vis.push({ c: " ", src: null });
+        let need = floater || prevFloater ? 0.4 : arPair ? 0.12 : 0.22;
+        if (!(floater || prevFloater)) { if (adapt !== null && arPair) need = Math.min(need, adapt); if (blank) need = Math.min(need, NOISE); }
+        if (gap > g.h * need && last && last.c !== " " && first && first.c !== " ") {
+          // marks that end the previous item belong to the letter that follows them on the page (pdf.js moves a mark into the neighbouring item): the space goes before them
+          let j = vis.length;
+          while (j > 0 && isMarkChar(vis[j - 1].c)) j--;
+          if (j > 0) { if (vis[j - 1].c !== " ") vis.splice(j, 0, { c: " ", src: null }); }
+          else vis.push({ c: " ", src: null });
+        }
       }
       vis.push(...chars);
+      blank = false;
       if (chars.length === 1 && chars[0].c !== " ") bases.push([chars[0], g.x, g.x + g.w, g.idx]);
       // pdf.js adds blank "space" items that can stretch over a whole gap: they must not hide real gaps
       if (s.trim()) prevEnd = prevEnd === null ? g.x + g.w : Math.max(prevEnd, g.x + g.w);
