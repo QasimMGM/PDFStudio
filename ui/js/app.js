@@ -225,14 +225,15 @@ async function openOne(ref, o = {}) {
     disposeTab(o.replace); o.replace.replacedBy = tab;
     if (at < 0) tabs.push(tab); else tabs.splice(at, 1, tab);
     if (wasActive) active = null;
-  } else { if (o.orgDirty) tab.orgDirty = true; tabs.push(tab); }
+  } else { if (o.orgDirty) tab.orgDirty = true; tab.mode = mode; tabs.push(tab); }
   await tab.view.init().catch((e) => console.error(e));
   pdf.getMetadata().then((m) => { tab.meta = m; if (tab === active) renderProps(); }).catch(() => {});
   if (!o.bytes) addRecent(ref);
   if (o.replace || o.quiet) { if (!active && o.replace) activateTab(tab); else renderTabs(); return tab; }
   activateTab(tab);
-  // a file opens in Read mode with both side panels folded: a wide, clean page
-  setMode("read"); setSideCollapsed(true); setPropsCollapsed(true);
+  // a new file opens in the mode you are in now (Read also folds both side panels: a wide, clean page)
+  if (mode === "read") { setSideCollapsed(true); setPropsCollapsed(true); }
+  else if (mode === "organize") ORG.enter();
   return tab;
 }
 
@@ -301,14 +302,12 @@ $("tabs").addEventListener("auxclick", (e) => {
   if (tb && e.button === 1) closeTab(tabs.find((x) => x.id === +tb.dataset.id));
 });
 
-/** Go to another file: it comes back in the mode it was last used in (also when leaving Pages mode); new files start in Read. */
+/** Go to another file: it comes back in the mode it was last used in (read, annotate, edit or organize); a new file takes the mode you are in. */
 function switchTab(tab) {
-  if (!tab) return;
-  if (mode === "organize") { activateTab(tab); setMode(tab.mode || "read"); return; }
-  if (tab === active) return;
+  if (!tab || tab === active) return;
   activateTab(tab);
   const m = tab.mode || "read";
-  if (m !== mode) setMode(m);
+  if (m !== mode) setMode(m); else if (mode === "organize") ORG.enter();
 }
 
 /** Read mode shows the saved file (once there is one); Edit and Annotate work on the original with the pending changes. */
@@ -719,7 +718,7 @@ function applyOrgView() {
 }
 function setModeNow(m) {
   const prev = mode;
-  if (m !== "organize" && active) active.mode = m;
+  if (active) active.mode = m;
   if (prev === "organize" && m !== "organize") ORG.leave();
   if (m !== "edit") { FB.hide(); for (const x of tabs) { x.links?.setActive(false); x.redact?.setActive(false); } }
   mode = m;
