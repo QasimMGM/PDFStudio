@@ -122,7 +122,7 @@ export class RedactEdits {
     document.body.classList.toggle("red-mode", on);
     this.bar.hidden = !on;
     this.layers.forEach((o) => { o.layer.hidden = !on; });
-    if (on) { this.relabel(); this.$("rbFind").focus(); this.refresh(); }
+    if (on) { this.relabel(); this.#counter(); this.$("rbFind").focus(); this.refresh(); }
     else { this.hits = []; this.hi = -1; this.run++; this.sel = null; if (this.bar.contains(document.activeElement)) document.activeElement.blur(); }
     this.host.onToggle?.();
   }
@@ -356,6 +356,12 @@ export class RedactEdits {
     }
     if (id !== this.run) return;
     hits.sort((a, b) => a.page - b.page || b.r.y1 - a.r.y1 || a.r.x0 - b.r.x0);
+    // words already hidden are not offered again
+    const done = [...this.marks.values()].filter((m) => m.applied);
+    for (let q = hits.length - 1; q >= 0; q--) {
+      const c = hits[q].core || hits[q].r;
+      if (done.some((m) => m.page === hits[q].page && Math.min(c.x1, m.x1) - Math.max(c.x0, m.x0) > 0.5 * (c.x1 - c.x0) && Math.min(c.y1, m.y1) - Math.max(c.y0, m.y0) > 0)) hits.splice(q, 1);
+    }
     this.hits = hits;
     const cp = this.view.current;
     const j = hits.findIndex((h) => h.page >= cp);
