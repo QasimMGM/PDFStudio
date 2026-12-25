@@ -4,6 +4,7 @@ import { addStrings } from "./i18n.js";
 addStrings({
   orgAddFile: "إضافة ملف", orgBlank: "إضافة صفحة فارغة", orgRotL: "تدوير لليسار", orgRotR: "تدوير لليمين",
   orgDelete: "حذف المحدد", orgDup: "تكرار المحدد", orgCut: "قص", orgCopy: "نسخ", orgPaste: "لصق", orgSelectAll: "تحديد كل صفحات الملف",
+  closeSave: "حفظ التغييرات", closeNoSave: "إغلاق دون حفظ", orgViewStrip: "شريط", orgViewGrid: "شبكة",
   orgSecUp: "نقل الملف للأعلى", orgSecDown: "نقل الملف للأسفل", orgMerge: "دمج كل الملفات في ملف واحد",
   orgViewToggle: "تبديل طريقة العرض (شريط لكل ملف / شبكة)", orgSize: "حجم المصغرات",
   orgPick: "حدد:", orgPages: "{n} صفحة", orgDragFile: "اسحب لإعادة ترتيب الملفات", orgNewZone: "أسقط هنا لإنشاء ملف جديد من الصفحات المسحوبة",
@@ -15,6 +16,7 @@ addStrings({
 }, {
   orgAddFile: "Add file", orgBlank: "Add blank page", orgRotL: "Rotate left", orgRotR: "Rotate right",
   orgDelete: "Delete selected", orgDup: "Duplicate selected", orgCut: "Cut", orgCopy: "Copy", orgPaste: "Paste", orgSelectAll: "Select all pages of the file",
+  closeSave: "Save changes", closeNoSave: "Close without saving", orgViewStrip: "Strip", orgViewGrid: "Grid",
   orgSecUp: "Move file up", orgSecDown: "Move file down", orgMerge: "Merge all files into one",
   orgViewToggle: "Switch view (strip per file / grid)", orgSize: "Thumbnail size",
   orgPick: "Select:", orgPages: "{n} pages", orgDragFile: "Drag to reorder files", orgNewZone: "Drop here to create a new file from the dragged pages",

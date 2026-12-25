@@ -344,6 +344,8 @@ export function cmd(id) {
     case "secDown": return opMoveSection(1);
     case "all": return opSelectAll();
     case "addFile": return addFile();
+    case "viewStrip": C.settings.orgView = "strip"; C.saveSettings(); render(); C.afterChange(); return;
+    case "viewGrid": C.settings.orgView = "grid"; C.saveSettings(); render(); C.afterChange(); return;
     case "view": C.settings.orgView = C.settings.orgView === "grid" ? "strip" : "grid"; C.saveSettings(); render(); C.afterChange(); return;
     case "undo": return undo();
     case "redo": return redo();
@@ -373,7 +375,7 @@ export function renderToolstrip(el) {
       <span class="sep"></span>
       ${b("undo", "undo", "undo", "undo")}${b("redo", "redo", "redo", "redo")}
       <span class="sep"></span>
-      ${b("view", "viewgrid", "orgViewToggle", "orgViewToggle")}
+      <span class="org-seg"><button data-oact="viewStrip" title="${esc(t("orgViewStrip"))}">${esc(t("orgViewStrip"))}</button><button data-oact="viewGrid" title="${esc(t("orgViewGrid"))}">${esc(t("orgViewGrid"))}</button></span>
       <input id="orgSize" type="range" min="80" max="240" step="5" title="${esc(t("orgSize"))}" aria-label="${esc(t("orgSize"))}">
     </div>
     <span class="grow"></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>
@@ -392,7 +394,8 @@ export function refreshToolstrip() {
   set("paste", !clip.length); set("undo", !hist.length); set("redo", !fut.length);
   set("secUp", secs.indexOf(activeSec()) <= 0); set("secDown", secs.indexOf(activeSec()) >= secs.length - 1);
   set("merge", secs.filter((s) => !s.locked).length < 2);
-  const v = el.querySelector('[data-oact="view"]'); if (v) v.innerHTML = icon(C.settings.orgView === "grid" ? "viewstrip" : "viewgrid");
+  const gm = C.settings.orgView === "grid";
+  el.querySelector('[data-oact="viewStrip"]')?.classList.toggle("active", !gm); el.querySelector('[data-oact="viewGrid"]')?.classList.toggle("active", gm);
   const dm = el.querySelector("#dirtyMark"); if (dm) dm.hidden = !(hasChanges() || C.tabs().some((x) => x.orgDirty));
 }
 
@@ -409,14 +412,38 @@ async function saveSection(s) {
   render(); C.afterChange();
 }
 
+function askClose(s) {
+  return new Promise((resolve) => {
+    C.openModal(t("unsaved"), `<p dir="auto">${esc(t("closeUnsaved", { f: s.name }))}</p>`, [
+      { label: t("closeSave"), cls: "primary", run: () => { C.closeModal(); resolve("save"); } },
+      { label: t("closeNoSave"), run: () => { C.closeModal(); resolve("discard"); } },
+      { label: t("cancel"), cls: "secondary", run: () => { C.closeModal(); resolve("cancel"); } },
+    ], () => resolve("cancel"));
+  });
+}
 async function closeSection(s) {
   if (!s) return;
-  if (!s.tab) { snap(); secs = secs.filter((x) => x !== s); if (!secs.some((x) => x.id === activeSid)) activeSid = secs[0]?.id ?? null; sel = new Set([...sel].filter((u) => allRecs().some((p) => p.uid === u))); finish(); return; }
-  const tab = s.tab;
-  await commit();
-  let t2 = tab; while (t2.replacedBy) t2 = t2.replacedBy;
-  C.closeTab(t2);
+  const unsaved = !s.tab || changedSec(s) || (s.tab && (s.tab.orgDirty || C.hasPendingEdits(s.tab)));
+  if (unsaved) {
+    const a = await askClose(s);
+    if (a === "cancel") return;
+    if (a === "save") {
+      await saveSection(s);
+      let tab = s.tab; while (tab && tab.replacedBy) tab = tab.replacedBy;
+      if (!tab) tab = C.tabs().find((x) => x.name === s.name && !x.orgDirty) || null;
+      if (tab && !tab.closed && !C.isDirty(tab)) C.closeTab(tab);
+      render(); C.afterChange();
+      return;
+    }
+    // discard
+    if (!s.tab) { snap(); secs = secs.filter((x) => x !== s); if (!secs.some((x) => x.id === activeSid)) activeSid = secs[0]?.id ?? null; sel = new Set([...sel].filter((u) => allRecs().some((p) => p.uid === u))); finish(); return; }
+    C.closeTab(s.tab, true);
+    return;
+  }
+  C.closeTab(s.tab);
 }
+/** Names of new files (made by dragging pages out) that are not yet saved: they have no tab, so the quit dialog needs them separately. */
+export function newNames() { return on ? secs.filter((s) => !s.tab && s.pages.length).map((s) => s.name) : []; }
 
 // ---------------------------------------------------------------- rendering
 function ratioOf(p) {
@@ -433,6 +460,7 @@ export function render() {
   host.classList.toggle("grid", grid);
   const body = host.querySelector(".org-body") || (() => { const d = document.createElement("div"); d.className = "org-body"; d.id = "orgBody"; host.append(d); return d; })();
   const keepScroll = body.scrollTop;
+  const keepX = new Map([...body.querySelectorAll(".org-sec")].map((el) => [el.dataset.sid, el.querySelector(".org-pages")?.scrollLeft || 0]));
   if (!secs.length) { body.innerHTML = `<div class="org-empty">${esc(t("orgEmpty"))}</div>`; refreshToolstrip(); return; }
   const mk = marker && secById(marker.sid) ? marker : null;
   body.innerHTML = secs.map((s) => {
@@ -456,6 +484,7 @@ export function render() {
     </section>`;
   }).join("") + `<div class="org-newzone">${esc(t("orgNewZone"))}</div>`;
   body.scrollTop = keepScroll;
+  body.querySelectorAll(".org-sec").forEach((el) => { const x = keepX.get(el.dataset.sid); if (x) el.querySelector(".org-pages").scrollLeft = x; });
   // thumbnails
   io?.disconnect();
   io = new IntersectionObserver((es) => {
@@ -556,6 +585,16 @@ export function bind() {
     const grip = e.target.closest(".org-grip");
     if (grip) { startSecDrag(e, +grip.closest(".org-sec").dataset.sid); return; }
     if (e.target.closest("button, input, label, select")) return;
+    const rowEl = e.target.closest(".org-pages");
+    if (rowEl && e.target === rowEl) {            // a press on the row's own scroll bar must only scroll
+      const r = rowEl.getBoundingClientRect();
+      if (e.clientY - r.top > rowEl.clientHeight) return;
+    }
+    if (e.target.closest(".org-head")) {          // the bar of a file: just select the file (no page, no insertion line)
+      const he = e.target.closest(".org-sec");
+      activeSid = +he.dataset.sid; sel = new Set(); marker = null; paintSel(); C.afterChange();
+      return;
+    }
     const pg = e.target.closest(".org-pg");
     const se = e.target.closest(".org-sec");
     if (se) activeSid = +se.dataset.sid;

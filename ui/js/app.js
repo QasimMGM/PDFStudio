@@ -109,6 +109,7 @@ function applyLanguage() {
   renderTabs();
   renderRecent();
   updateToolstrip();
+  if (mode === "organize") ORG.render();
   $("annFilter").innerHTML = "";
   AUI.renderComments(); AUI.renderStamps();
   if (active) { renderProps(); renderOutline(active, true); renderSearchResults(); updateStatus(); }
@@ -218,7 +219,7 @@ async function openOne(ref, o = {}) {
   pdf.getMetadata().then((m) => { tab.meta = m; if (tab === active) renderProps(); }).catch(() => {});
   if (!o.bytes) addRecent(ref);
   if (o.replace || o.quiet) { if (!active && o.replace) activateTab(tab); else renderTabs(); return tab; }
-  if (mode === "organize") { await ORG.commit(); activateTab(tab); ORG.reset(); return tab; }
+  if (mode === "organize") await ORG.commit();      // page changes are applied before leaving the mode
   activateTab(tab);
   // a file opens in Read mode with both side panels folded: a wide, clean page
   setMode("read"); setSideCollapsed(true); setPropsCollapsed(true);
@@ -272,26 +273,20 @@ const hasPendingEdits = (x) => !!(x.ann?.dirty || x.edits?.dirty || x.links?.dir
 const isDirtyTab = (x) => hasPendingEdits(x) || !!x.orgDirty || ORG.dirtyTab(x);
 function renderTabs() {
   platform.setDirty(tabs.some(isDirtyTab));
-  const home = homeOpen ? `<div class="tab home${active ? "" : " active"}" role="tab" aria-selected="${!active}" data-home="1">
-      <span class="tab-name">${esc(t("homeTab"))}</span>
-      <button class="tab-close" data-close-home="1" aria-label="${esc(t("closeTab"))}" title="${esc(t("closeTab"))}">${icon("close")}</button>
-    </div>` : "";
-  $("tabs").innerHTML = home + tabs.map((x) => `
+  $("brand").classList.toggle("active", !active);
+  $("tabs").innerHTML = tabs.map((x) => `
     <div class="tab${x === active ? " active" : ""}" role="tab" aria-selected="${x === active}" data-id="${x.id}" title="${esc(x.ref.path || x.name)}">
       <span class="tab-name">${isDirtyTab(x) ? "• " : ""}${esc(x.name)}</span>
       <button class="tab-close" data-close="${x.id}" aria-label="${esc(t("closeTab"))}" title="${esc(t("closeTab"))}">${icon("close")}</button>
     </div>`).join("");
 }
 $("tabs").addEventListener("click", (e) => {
-  if (e.target.closest("[data-close-home]")) { closeHome(); return; }
-  if (e.target.closest("[data-home]")) { goHome(); return; }
   const c = e.target.closest("[data-close]");
   if (c) { closeTab(tabs.find((x) => x.id === +c.dataset.close)); return; }
   const tb = e.target.closest(".tab");
   if (tb) activateTab(tabs.find((x) => x.id === +tb.dataset.id));
 });
 $("tabs").addEventListener("auxclick", (e) => {
-  if (e.button === 1 && e.target.closest("[data-home]")) { closeHome(); return; }
   const tb = e.target.closest(".tab");
   if (tb && e.button === 1) closeTab(tabs.find((x) => x.id === +tb.dataset.id));
 });
@@ -358,8 +353,14 @@ function closeTab(tab, force) {
   if (!tab) return;
   if (!force && isDirtyTab(tab)) {
     openModal(t("unsaved"), esc(t("closeUnsaved", { f: tab.name })), [
-      { label: t("keepOpen"), cls: "primary", run: () => closeModal() },
-      { label: t("discard"), run: () => { closeModal(); closeTab(tab, true); } },
+      { label: t("closeSave"), cls: "primary", run: async () => {
+        closeModal();
+        const ok = await saveTab(tab, {});
+        let x = tab; while (x.replacedBy) x = x.replacedBy;
+        if (ok === true && !x.closed) closeTab(x, true);
+      } },
+      { label: t("closeNoSave"), run: () => { closeModal(); closeTab(tab, true); } },
+      { label: t("cancel"), cls: "secondary", run: () => closeModal() },
     ]);
     return;
   }
@@ -885,12 +886,14 @@ function histStep(tab, what) {
 // closing the whole program while something is unsaved: ask first
 platform.onCloseRequest(() => {
   const dirty = tabs.filter(isDirtyTab);
-  if (!dirty.length) { platform.quitApp(); return; }
+  const fresh = ORG.newNames();
+  if (!dirty.length && !fresh.length) { platform.quitApp(); return; }
   if (!$("modal").hidden) closeModal();
-  openModal(t("quitTitle"), `<p>${esc(t("quitBody", { n: dirty.length }))}</p><ul class="quit-list">${dirty.map((x) => `<li dir="auto">${esc(x.name)}</li>`).join("")}</ul>`, [
+  openModal(t("quitTitle"), `<p>${esc(t("quitBody", { n: dirty.length + fresh.length }))}</p><ul class="quit-list">${[...dirty.map((x) => x.name), ...fresh].map((n) => `<li dir="auto">${esc(n)}</li>`).join("")}</ul>`, [
     { label: t("saveAllQuit"), cls: "primary", run: async () => {
       closeModal();
-      for (const x of dirty) { await saveTab(x, {}); }
+      if (ORG.hasChanges()) await ORG.commit();
+      for (const x of tabs.filter(isDirtyTab)) { await saveTab(x, {}); }
       if (tabs.some(isDirtyTab)) { toast(t("quitSaveFailed")); return; }   // something did not save: stay open
       platform.quitApp();
     } },
@@ -1212,13 +1215,13 @@ platform.onFileDrop((refs) => { if (refs.length) openRefs(refs); }, (on) => { $(
     settings, saveSettings, toast, openModal, closeModal,
     shortcutLabel: ctx.shortcutLabel, tabs: () => tabs, active: () => active,
     afterChange: () => { renderTabs(); ORG.refreshToolstrip(); },
-    hasPendingEdits,
+    hasPendingEdits, isDirty: isDirtyTab,
     flattenBytes,
     replaceTab: (old, bytes, name) => openOne(old ? { ...old.ref, name } : { name }, { bytes, replace: old || undefined, quiet: !old, orgDirty: true }),
     dropTab: (x) => { disposeTab(x); x.closed = true; const i = tabs.indexOf(x); if (i >= 0) tabs.splice(i, 1); if (active === x) active = null; },
     setTabOrder: (list) => { const idx = (x) => { const i = list.indexOf(x); return i < 0 ? 1e6 : i; }; tabs.sort((a, b) => idx(a) - idx(b)); if (!active && tabs.length) activateTab(tabs[0]); else renderTabs(); },
     addFiles: async () => { const refs = await platform.pickPdfFiles(); if (refs && refs.length) await openRefs(refs); },
-    saveTab: (x) => saveTab(x, {}), closeTab: (x) => closeTab(x),
+    saveTab: (x) => saveTab(x, {}), closeTab: (x, force) => closeTab(x, force),
   });
   ORG.bind();
   applyIcons();

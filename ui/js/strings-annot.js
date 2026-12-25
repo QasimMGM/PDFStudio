@@ -51,7 +51,7 @@ addStrings({
   // saving
   saved: "تم الحفظ: {f}", saveFailed: "تعذّر الحفظ: {e}", saveEncrypted: "الملفات المحمية بكلمة مرور لا يمكن حفظ التعليقات فيها حالياً.",
   nothingChanged: "لا توجد تغييرات للحفظ.", unsaved: "تغييرات غير محفوظة", flatDone: "حُفظت النسخة المسطّحة",
-  closeUnsaved: "في «{f}» تغييرات غير محفوظة. هل تريد الإغلاق دون حفظ؟", discard: "إغلاق دون حفظ", keepOpen: "متابعة التحرير",
+  closeUnsaved: "في «{f}» تغييرات غير محفوظة. ماذا تريد أن تفعل؟", discard: "إغلاق دون حفظ", keepOpen: "متابعة التحرير",
   annotLoadFail: "تعذّر قراءة التعليقات القديمة من الملف.",
   rotateNote: "العرض مُدار — التعليقات تتبع الدوران.",
   help: "مساعدة", updCheck: "التحقق من التحديثات", updChecking: "جارٍ التحقق…", updLatest: "أنت تستخدم أحدث إصدار.", updNone: "لا توجد إصدارات منشورة بعد.",
@@ -105,7 +105,7 @@ addStrings({
   selBarHighlight: "Highlight", selBarComment: "Comment",
   saved: "Saved: {f}", saveFailed: "Could not save: {e}", saveEncrypted: "Comments cannot be saved into password-protected files yet.",
   nothingChanged: "Nothing to save.", unsaved: "Unsaved changes", flatDone: "Flattened copy saved",
-  closeUnsaved: "“{f}” has unsaved changes. Close without saving?", discard: "Close without saving", keepOpen: "Keep editing",
+  closeUnsaved: "“{f}” has unsaved changes. What would you like to do?", discard: "Close without saving", keepOpen: "Keep editing",
   annotLoadFail: "Could not read the old comments from the file.",
   rotateNote: "The view is rotated — comments follow the rotation.",
   help: "Help", updCheck: "Check for updates", updChecking: "Checking…", updLatest: "You have the latest version.", updNone: "No releases have been published yet.",
