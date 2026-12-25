@@ -467,27 +467,43 @@ export function render() {
   refreshToolstrip();
 }
 
+const inflight = new Map();         // key -> promise of the rendered bitmap (one render per page/rotation at a time)
+async function bitmapFor(p) {
+  const key = `${p.src.id}:${p.idx}:${p.rot}`;
+  if (bitmaps.has(key)) return bitmaps.get(key);
+  if (inflight.has(key)) return inflight.get(key);
+  const job = (async () => {
+    let lastErr;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const page = await p.src.pdf.getPage(p.idx + 1);
+        const rot = (page.rotate + p.rot) % 360;
+        const v0 = page.getViewport({ scale: 1, rotation: rot });
+        if (!dims.has(p.src.id + ":" + p.idx)) { const u = page.getViewport({ scale: 1 }); dims.set(p.src.id + ":" + p.idx, [u.width, u.height]); }
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const vp = page.getViewport({ scale: (260 * dpr) / v0.width, rotation: rot });
+        const bmp = document.createElement("canvas");
+        bmp.width = Math.floor(vp.width); bmp.height = Math.floor(vp.height);
+        const ctx = bmp.getContext("2d", { alpha: false }); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, bmp.width, bmp.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        if (bitmaps.size > 500) bitmaps.clear();
+        bitmaps.set(key, bmp);
+        return bmp;
+      } catch (e) { lastErr = e; await new Promise((r) => setTimeout(r, 150 * (attempt + 1))); }
+    }
+    console.warn(lastErr);
+    return null;
+  })();
+  inflight.set(key, job);
+  try { return await job; } finally { inflight.delete(key); }
+}
+
 async function paintThumb(el) {
   const host = $("orgView");
   const p = host._byUid?.get(+el.dataset.uid); if (!p || p.blank) return;
   const box = el.querySelector(".org-box"); if (!box || box.firstChild) return;
-  const key = `${p.src.id}:${p.idx}:${p.rot}`;
-  let bmp = bitmaps.get(key);
-  if (!bmp) {
-    try {
-      const page = await p.src.pdf.getPage(p.idx + 1);
-      const v0 = page.getViewport({ scale: 1, rotation: (page.rotate + p.rot) % 360 });
-      if (!dims.has(p.src.id + ":" + p.idx)) { const u = page.getViewport({ scale: 1 }); dims.set(p.src.id + ":" + p.idx, [u.width, u.height]); }
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const vp = page.getViewport({ scale: (260 * dpr) / v0.width, rotation: (page.rotate + p.rot) % 360 });
-      bmp = document.createElement("canvas");
-      bmp.width = Math.floor(vp.width); bmp.height = Math.floor(vp.height);
-      const ctx = bmp.getContext("2d", { alpha: false }); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, bmp.width, bmp.height);
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
-      if (bitmaps.size > 500) bitmaps.clear();
-      bitmaps.set(key, bmp);
-    } catch (e) { console.warn(e); return; }
-  }
+  const bmp = await bitmapFor(p);
+  if (!bmp) { setTimeout(() => { if (el.isConnected && !box.firstChild) io?.observe(el); }, 1500); return; }
   if (!el.isConnected || box.firstChild) return;
   const c = document.createElement("canvas"); c.width = bmp.width; c.height = bmp.height;
   c.getContext("2d").drawImage(bmp, 0, 0);
