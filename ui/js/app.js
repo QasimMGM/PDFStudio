@@ -822,6 +822,7 @@ platform.onCloseRequest(() => {
     { label: t("quitNoSave"), run: () => { closeModal(); platform.quitApp(); } },
     { label: t("cancel"), cls: "secondary", run: () => closeModal() },
   ]);
+  $("modalClose").hidden = true;   // the three buttons are the whole answer; Esc still cancels
 });
 
 function run(id) { const f = COMMANDS[id]; if (f) f(); }
@@ -949,6 +950,7 @@ $("palette").addEventListener("mousedown", (e) => { if (e.target === $("palette"
 // ===================================================================== modal / settings / about
 let modalOnClose = null;
 function openModal(title, bodyHtml, buttons = [], onClose = null) {
+  $("modalClose").hidden = false;
   $("modalTitle").textContent = title;
   $("modalBody").innerHTML = bodyHtml;
   const foot = $("modalFoot");
