@@ -48,7 +48,7 @@ const ALIASES = {
 const SKEY = "pdfstudio.settings";
 const settings = Object.assign({
   lang: "ar", theme: "light", zoom: "fit-width", view: "continuous", spreadRtl: true, fixLigatures: true,
-  shortcuts: {}, sidePanel: "thumbs", sideCollapsed: true, propsCollapsed: true, recent: [],
+  shortcuts: {}, sidePanel: "thumbs", sideCollapsed: true, propsCollapsed: true, recent: [], trustedSites: [],
 }, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch { return {}; } })());
 function saveSettings() { try { localStorage.setItem(SKEY, JSON.stringify(settings)); } catch { /* ignore */ } }
 const shortcutOf = (id) => (id in settings.shortcuts ? settings.shortcuts[id] : DEFAULT_SHORTCUTS[id]) || "";
@@ -179,6 +179,7 @@ async function openOne(ref) {
     onPageChange: (n) => { if (tab === active) onPageChanged(n); },
     onZoomChange: () => { if (tab === active) updateZoomUi(); },
     onTextLayer: (p) => onTextLayer(tab, p),
+    onOpenLink: (url) => askOpenUrl(url),
     onPage: (p) => { tab.ann.attach(p); tab.edits.attach(p); tab.links?.attach(p); tab.redact?.attach(p); },
   });
   tab.ann = new Annots(tab.view, AUI.hostFor(tab));
@@ -206,6 +207,22 @@ async function openOne(ref) {
   activateTab(tab);
   // a file opens in Read mode with both side panels folded: a wide, clean page
   setMode("read"); setSideCollapsed(true); setPropsCollapsed(true);
+}
+
+/** A link in the PDF: only web and mail addresses, and only after the user agrees. */
+function askOpenUrl(url) {
+  let u;
+  try { u = new URL(url); } catch { toast(t("linkBlocked")); return; }
+  if (!["http:", "https:", "mailto:"].includes(u.protocol)) { toast(t("linkBlocked")); return; }
+  const site = u.protocol === "mailto:" ? "" : u.hostname.toLowerCase();
+  if (site && (settings.trustedSites || []).includes(site)) { platform.openUrl(url); return; }
+  openModal(t("linkAskTitle"), `<p>${esc(t("linkAskBody"))}</p><p dir="ltr" style="overflow-wrap:anywhere;background:var(--bg-2, rgba(0,0,0,.05));padding:8px;border-radius:6px;font-size:13px">${esc(url)}</p>${site ? `<label style="display:flex;gap:6px;align-items:center;font-size:13px"><input type="checkbox" id="linkTrust"><span>${esc(t("linkTrust", { s: site }))}</span></label>` : ""}`, [
+    { label: t("linkOpen"), cls: "primary", run: () => {
+      if (site && $("linkTrust")?.checked) { settings.trustedSites = [...new Set([...(settings.trustedSites || []), site])]; saveSettings(); }
+      closeModal(); platform.openUrl(url);
+    } },
+    { label: t("cancel"), cls: "secondary", run: () => closeModal() },
+  ]);
 }
 
 function addRecent(ref) {
@@ -994,7 +1011,9 @@ function openSettings(tabName = "general") {
       <button class="secondary" id="fdAdd"${platform.isTauri ? "" : " disabled"}>${esc(t("addFolder"))}</button></div>
     <div id="fdList">${FS.fontDirs().length ? FS.fontDirs().map((d, i) => `<div class="sc-row"><span dir="ltr" style="overflow-wrap:anywhere;font-size:12px">${esc(d)}</span><button class="secondary" data-fd="${i}">${esc(t("removeFolder"))}</button></div>`).join("") : `<div style="color:var(--muted);font-size:12px">${esc(platform.isTauri ? t("fontFoldersNone") : t("fontFoldersDesktop"))}</div>`}</div>
     ${FS.fontDirs().length ? `<p style="margin:6px 0 0;color:var(--muted);font-size:12px">${esc(t("fontFoldersCount", { n: FS.folderFaceCount() }))}</p>` : ""}
-    <p style="margin:6px 0 0;color:var(--muted);font-size:12px">${esc(t("fontFoldersHint"))}</p>`;
+    <p style="margin:6px 0 0;color:var(--muted);font-size:12px">${esc(t("fontFoldersHint"))}</p>
+    <div class="form-row" style="margin-top:12px"><label>${esc(t("trustedSites"))}</label></div>
+    <div id="tsList">${(settings.trustedSites || []).length ? settings.trustedSites.map((d, i) => `<div class="sc-row"><span dir="ltr" style="font-size:12px">${esc(d)}</span><button class="secondary" data-ts="${i}">${esc(t("removeFolder"))}</button></div>`).join("") : `<div style="color:var(--muted);font-size:12px">${esc(t("trustedNone"))}</div>`}</div>`;
   const shortcuts = `
     <p style="margin:0 0 10px;color:var(--muted);font-size:13px;line-height:1.6">${esc(t("shortcutHint"))}</p>
     <div id="scList">${Object.keys(DEFAULT_SHORTCUTS).map((id) => `
@@ -1024,6 +1043,10 @@ function openSettings(tabName = "general") {
       const b = e.target.closest("[data-fd]"); if (!b) return;
       const cur = FS.fontDirs(); cur.splice(+b.dataset.fd, 1);
       await FS.setFontDirs(cur); openSettings("general");
+    });
+    $("tsList").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-ts]"); if (!b) return;
+      settings.trustedSites.splice(+b.dataset.ts, 1); saveSettings(); openSettings("general");
     });
     $("setLig").addEventListener("change", (e) => { settings.fixLigatures = e.target.value === "1"; saveSettings(); });
     $("setSpread").addEventListener("change", (e) => {

@@ -427,7 +427,7 @@ export class DocView {
       const el = document.createElement("a");
       el.style.left = x + "px"; el.style.top = y + "px";
       el.style.width = Math.abs(r[2] - r[0]) + "px"; el.style.height = Math.abs(r[3] - r[1]) + "px";
-      if (a.url) { el.title = a.url; el.href = a.url; el.target = "_blank"; el.rel = "noopener"; }
+      if (a.url) { el.title = a.url; el.href = "#"; el.addEventListener("click", (e) => { e.preventDefault(); this.opts.onOpenLink?.(a.url); }); }
       else { el.href = "#"; el.addEventListener("click", (e) => { e.preventDefault(); this.goToDest(a.dest); }); }
       layer.append(el);
     }

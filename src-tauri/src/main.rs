@@ -60,10 +60,13 @@ fn write_file(request: tauri::ipc::Request) -> Result<(), String> {
     })
 }
 
-/// Open a web page in the default browser (only the project's GitHub pages are allowed).
+/// Open a web or mail address in the default program (anything else is refused).
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    if !url.starts_with("https://github.com/QasimMGM/") {
+    // only web and mail addresses; nothing a PDF could use to start a program or open a local file
+    let low = url.to_lowercase();
+    let ok = low.starts_with("https://") || low.starts_with("http://") || low.starts_with("mailto:");
+    if !ok || url.len() > 4000 || url.chars().any(|c| c.is_control() || c == '"' || c == '<' || c == '>' || c == '|' || c == '^') {
         return Err("blocked".to_string());
     }
     std::process::Command::new("explorer")
