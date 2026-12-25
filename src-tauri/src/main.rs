@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod fonts;
+mod office;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -165,6 +166,15 @@ async fn match_font(request: tauri::ipc::Request<'_>) -> Result<Vec<fonts::Match
     tauri::async_runtime::spawn_blocking(move || fonts::match_embedded(&data, arabic)).await.map_err(|e| e.to_string())
 }
 
+/// Convert a Word / Excel / PowerPoint file to PDF with the installed Microsoft Office. Returns the PDF bytes.
+#[tauri::command]
+async fn convert_office(path: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || office::convert(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -200,6 +210,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             read_file,
+            convert_office,
             write_file,
             open_url,
             file_info,

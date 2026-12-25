@@ -6,13 +6,27 @@ export const isTauri = !!(T && T.core);
 
 function baseName(p) { return String(p).split(/[\\/]/).pop(); }
 
-/** Ask the user for PDF files. Returns [{name, path?, file?}] */
+/** Word / Excel / PowerPoint files that are converted to PDF by the installed Microsoft Office. */
+export const OFFICE_EXT = ["docx", "doc", "rtf", "odt", "xlsx", "xls", "xlsm", "ods", "csv", "pptx", "ppt", "pps", "odp"];
+export const isOfficeName = (n) => OFFICE_EXT.includes(String(n).split(".").pop().toLowerCase());
+
+/** Convert an Office file (by path) to PDF bytes. Rejects with a short code: NO_APP:<name>, PASSWORD, EMPTY, TIMEOUT, UNSUPPORTED, FAILED:<text>. */
+export async function convertOffice(path) {
+  if (!isTauri) throw "UNSUPPORTED";
+  const buf = await T.core.invoke("convert_office", { path });
+  return new Uint8Array(buf);
+}
+
+/** Ask the user for PDF (or Office) files. Returns [{name, path?, file?}] */
 export async function pickPdfFiles() {
   if (isTauri) {
     const res = await T.dialog.open({
       multiple: true,
       directory: false,
-      filters: [{ name: "PDF", extensions: ["pdf", "PDF"] }],
+      filters: [
+        { name: "PDF / Office", extensions: ["pdf", ...OFFICE_EXT] },
+        { name: "PDF", extensions: ["pdf", "PDF"] },
+      ],
     });
     if (!res) return [];
     const list = Array.isArray(res) ? res : [res];

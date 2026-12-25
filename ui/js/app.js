@@ -21,6 +21,7 @@ import { RedactEdits } from "./redact.js";
 import * as ORG from "./organize.js";
 import { initTooltips } from "./tooltip.js";
 import "./strings-org.js";
+import "./strings-office.js";
 import { hasOurMarker, isEncrypted, extractOurs, buildPdf } from "./annot-save.js";
 
 const $ = (id) => document.getElementById(id);
@@ -141,8 +142,31 @@ async function openRefs(refs) {
       const dup = tabs.find((x) => x.ref.path && x.ref.path.toLowerCase() === ref.path.toLowerCase());
       if (dup) { activateTab(dup); continue; }
     }
+    if (platform.isOfficeName(ref.name)) { await openOffice(ref); continue; }
     if (!/\.pdf$/i.test(ref.name)) { toast(t("notPdf", { f: ref.name })); continue; }
     await openOne(ref);
+  }
+}
+
+/** Word / Excel / PowerPoint file: the installed Microsoft Office turns it into a PDF in the background; it opens as a new, unsaved file. */
+async function openOffice(ref) {
+  if (!platform.isTauri || !ref.path) { toast(t("officeNeedsApp", { f: ref.name }), 4000); return; }
+  toast(t("officeConverting", { f: ref.name }), 600000);
+  try {
+    const bytes = await platform.convertOffice(ref.path);
+    $("toast").classList.remove("show");
+    await openOne({ name: ref.name.replace(/\.[^.]+$/, "") + ".pdf" }, { bytes, orgDirty: true });
+  } catch (err) {
+    const e = String(err?.message || err || "");
+    const f = ref.name;
+    let msg;
+    if (e.startsWith("NO_APP:")) msg = t("officeNoApp", { f, app: e.slice(7) });
+    else if (e === "PASSWORD") msg = t("officePassword", { f });
+    else if (e === "EMPTY") msg = t("officeEmpty", { f });
+    else if (e === "TIMEOUT") msg = t("officeTimeout", { f });
+    else if (e === "UNSUPPORTED") msg = t("officeNeedsApp", { f });
+    else msg = t("officeFailed", { f, e: e.replace(/^FAILED:/, "") });
+    toast(msg, 7000);
   }
 }
 
