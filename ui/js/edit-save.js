@@ -6,7 +6,7 @@
 
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { stripText, mul } from "./content-edit.js";
-import { shapeLine, lineOps, paraDir, LINE_H } from "./textwrite.js";
+import { shapeLine, lineOps, paraDir, LINE_H, fitWsp } from "./textwrite.js";
 import { listImages, rewrite, newImageOps } from "./image-edit.js";
 
 const { PDFName, PDFArray, PDFDict, PDFRawStream, PDFStream, PDFRef, decodePDFRawStream } = PL;
@@ -295,7 +295,12 @@ export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12
       // a new text may hold several lines (Shift+Enter); each is shaped and aligned on its own
       for (const [li, line] of String(e.text).split("\n").entries()) {
         if (!line.trim()) continue;
-        const shaped = shapeLine(line, base, e.size, fk, e.wsp || 0);
+        let wsp = e.wsp || 0;
+        if (e.flush && !e.isNew && !String(e.text).includes("\n")) {     // justified line: keep its width
+          const nsp = (line.match(/[ \u00a0]/g) || []).length;
+          if (nsp) wsp = fitWsp(shapeLine(line, base, e.size, fk, 0).width, e.x1 - e.x0, nsp, e.size, wsp);
+        }
+        const shaped = shapeLine(line, base, e.size, fk, wsp);
         for (const run of shaped.runs) {
           const f = run.role === "ar" ? arF : latF;
           run.glyphs.forEach((g, i) => {

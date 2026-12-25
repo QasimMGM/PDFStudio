@@ -42,7 +42,8 @@ export function renderToolstrip(el) {
       <span class="sep"></span>
       <button class="tool" data-act="toolAddText" title="${esc(tip("toolAddText"))}">${icon("textbox")}</button>
       <button class="tool" data-act="findReplace" title="${esc(tip("findReplace"))}">${icon("search")}</button>
-      <button class="tool" data-act="toolAddImage" title="${esc(tip("toolAddImage"))}">${icon("image")}</button></div>
+      <button class="tool" data-act="toolAddImage" title="${esc(tip("toolAddImage"))}">${icon("image")}</button>
+      <button class="tool" data-act="toolLink" title="${esc(tip("toolLink"))}">${icon("link")}</button></div>
      <span class="notice edit-hint">${icon("edit")}<span>${esc(t("editHint"))}</span></span>
      <span class="grow"></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>
      <button class="secondary" data-act="save">${icon("save")}<span>${esc(t("save"))}</span></button>
@@ -58,9 +59,10 @@ export function refreshToolstrip() {
   const u = el.querySelector('[data-act="undo"]'), r = el.querySelector('[data-act="redo"]');
   if (u) u.disabled = !tab.edits.canUndo();
   if (r) r.disabled = !tab.edits.canRedo();
+  const lk = el.querySelector('[data-act="toolLink"]'); if (lk) lk.classList.toggle("active", !!tab.links?.active);
   const ad = el.querySelector('[data-act="toolAddText"]'); if (ad) ad.classList.toggle("active", tab.edits.adding);
   const hint = el.querySelector(".edit-hint span"); if (hint) hint.textContent = t(tab.edits.adding ? "editAddHint" : "editHint");
-  const d = $("dirtyMark"); if (d) d.hidden = !(tab.edits.dirty || tab.ann.dirty);
+  const d = $("dirtyMark"); if (d) d.hidden = !(tab.edits.dirty || tab.ann.dirty || tab.links?.dirty);
 }
 
 const sel = (f, opts, v) => `<select data-f="${f}">${Object.entries(opts).map(([k, n]) => `<option value="${k}"${k === v ? " selected" : ""}>${esc(n)}</option>`).join("")}</select>`;

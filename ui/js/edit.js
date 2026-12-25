@@ -9,7 +9,7 @@ import { PX } from "./viewer.js";
 import { buildModel } from "./textmodel.js";
 import { isCtrl } from "./modkeys.js";
 import { normalize, normalizeWithMap, findAll } from "./arabic.js";
-import { describeFont, paraDir, isArabicCp, LINE_H } from "./textwrite.js";
+import { describeFont, paraDir, isArabicCp, LINE_H, fitWsp } from "./textwrite.js";
 import * as FS from "./fontsrc.js";
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { pageImages } from "./edit-save.js";
@@ -257,6 +257,10 @@ export class TextEdits {
         });
       }
     } catch (e) { console.warn(e); o.segs = []; }
+    // justified lines: both edges line up with at least two other lines (ragged lines never do)
+    for (const q of o.segs) {
+      q.flush = q.x1 - q.x0 > 40 && o.segs.filter((r) => r !== q && Math.abs(r.x0 - q.x0) < 1.2 && Math.abs(r.x1 - q.x1) < 1.2 && Math.abs(r.base - q.base) > q.size * 0.5).length >= 2;
+    }
     this.renderPage(num);
   }
 
@@ -282,6 +286,14 @@ export class TextEdits {
       o.box.append(el);
       if (e && e.isNew) { this.#fitNew(el, s, e, o); if (this.cur && this.cur.key === s.key && !this.editor) this.#addHandles(el, e, num); }
     }
+  }
+
+  /** Box (page points, from the top) of the text line under a point: used to give a whole line a link. */
+  async segBoxAt(num, x, y) {
+    await this.#ensureSegments(num);
+    const o = this.layers.get(num);
+    const s = o && (o.segs || []).find((q) => x >= q.D.x0 && x <= q.D.x1 && y >= q.D.y0 && y <= q.D.y1);
+    return s ? { x0: s.D.x0, y0: s.D.y0, x1: s.D.x1, y1: s.D.y1 } : null;
   }
 
   // ------------------------------------------------------------ find & replace
@@ -786,6 +798,7 @@ export class TextEdits {
     el.style.whiteSpace = "pre";
     el.style.wordSpacing = e.wsp ? (e.wsp * px) + "px" : "";
     el.dir = e.dir;
+    this.#fitFlush(el, e);
     el.style.top = ((s.D.y1 - s.D.y0) * 0 + (this.#baselineY(s) - s.D.y0 + 1.5) * k - ((lh - px * (asc.a + asc.d)) / 2 + px * asc.a)) + "px";
     const align = e.align || (e.dir === "rtl" ? "end" : "start");
     el.style.left = el.style.right = "auto"; el.style.transform = "";
@@ -794,6 +807,15 @@ export class TextEdits {
     else if (align === "center") { el.style.left = W / 2 + "px"; el.style.transform = "translateX(-50%)"; }
     else el.style.left = pad + "px";
     el.style.minWidth = "0";
+  }
+  /** A justified line keeps its width after an edit: the spaces take up the difference (preview). */
+  #fitFlush(el, e) {
+    if (!e.flush || e.isNew || !el.isConnected || !e.text || e.text.includes("\n")) return;
+    const n = (e.text.match(/[ \u00a0]/g) || []).length; if (!n) return;
+    const k = this.#k, px = e.size * k;
+    el.style.wordSpacing = "0px";
+    const nat = el.offsetWidth / k;
+    el.style.wordSpacing = (fitWsp(nat, e.x1 - e.x0, n, e.size, e.wsp || 0) * px) + "px";
   }
   #baselineY(s) {   // baseline of the line on screen (page points, from the top)
     if (s.by !== undefined) return s.by;
@@ -805,6 +827,7 @@ export class TextEdits {
     t.textContent = e.text;
     this.#styleText(t, s, e);
     box.append(t);
+    this.#fitFlush(t, e);
   }
 
   // ------------------------------------------------------------ editing
@@ -844,7 +867,7 @@ export class TextEdits {
       x0: s.x0, x1: s.x1, baseline: s.base, size: snapSize(s.size),
       color: col.color, bg: col.bg, bold: d.bold, italic: d.italic, ar, lat,
       detected: d.name || (fobj ? "?" : ""), detectedSize: snapSize(s.size),
-      regions: this.#regionsOf(s), wsp: s.wsp || 0,
+      regions: this.#regionsOf(s), wsp: s.wsp || 0, flush: !!s.flush,
     };
   }
 

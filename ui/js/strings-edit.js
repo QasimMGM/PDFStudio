@@ -2,6 +2,9 @@
 import { addStrings } from "./i18n.js";
 
 addStrings({
+  toolLink: "رابط", linkWeb: "رابط ويب / بريد", linkPage: "صفحة في هذا الملف", linkUrlPh: "https://… أو بريد إلكتروني", linkPagePh: "رقم الصفحة (1–{n})", linkApply: "تطبيق", linkDelete: "حذف الرابط",
+  linkBadUrl: "اكتب عنوان الرابط.", linkBadPage: "اكتب رقم صفحة بين 1 و{n}.", linkToPage: "إلى الصفحة {n}", linkNeedRot0: "أعد تدوير العرض إلى الوضع الأصلي أولًا لاستخدام أداة الروابط.",
+  linkHint: "اسحب مستطيلًا أو انقر سطرًا لإنشاء رابط. انقر رابطًا لتعديله. Esc للخروج.",
   findReplace: "بحث واستبدال", fbPrev: "السابق", fbNext: "التالي", fbFind: "بحث في النص…", fbReplace: "استبدال بـ…", fbReplaceOne: "استبدال", fbReplaceAll: "استبدال الكل", fbLoose: "تجاهل التشكيل والفروق الإملائية", fbClose: "إغلاق (Esc)", fbDone: "تم استبدال {n} موضع.",
   editHint: "انقر على أي سطر نص في الصفحة لتحريره. اضغط Enter للتأكيد أو Esc للإلغاء.",
   editNone: "لم يُحدَّد سطر. انقر على نص في الصفحة لتحريره.",
@@ -20,6 +23,9 @@ addStrings({
   editOrigText: "النص الأصلي", editFontsSection: "الخط", editTextSection: "التنسيق",
   editUndoHint: "التراجع والإعادة يعملان على تعديلات النص.",
 }, {
+  toolLink: "Link", linkWeb: "Web address / email", linkPage: "Page in this file", linkUrlPh: "https://… or an email address", linkPagePh: "Page number (1–{n})", linkApply: "Apply", linkDelete: "Delete link",
+  linkBadUrl: "Type the link address.", linkBadPage: "Type a page number between 1 and {n}.", linkToPage: "Go to page {n}", linkNeedRot0: "Reset the view rotation first to use the link tool.",
+  linkHint: "Drag a rectangle or click a line to make a link. Click a link to change it. Esc to leave.",
   findReplace: "Find and replace", fbPrev: "Previous", fbNext: "Next", fbFind: "Find in text…", fbReplace: "Replace with…", fbReplaceOne: "Replace", fbReplaceAll: "Replace all", fbLoose: "Ignore diacritics and spelling variants", fbClose: "Close (Esc)", fbDone: "{n} replaced.",
   editHint: "Click any line of text on the page to edit it. Press Enter to confirm or Esc to cancel.",
   editNone: "No line selected. Click some text on the page to edit it.",

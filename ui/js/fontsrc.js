@@ -114,7 +114,9 @@ const MIN_SHAPE = 0.15;               // below this nothing really resembles the
  */
 export async function matchFont(rawName, fontData, ar) {
   const out = {};
-  const mine = jget(MAP_KEY, {})[baseOf(rawName)];
+  let mine = jget(MAP_KEY, {})[baseOf(rawName)];
+  // a choice made while the original font was not installed gives way once it is installed
+  if (mine && mine.exact !== true && matchInstalled(rawName)) mine = null;
   if (mine) { if (mine.ar && keyKnown(mine.ar)) out.ar = mine.ar; if (mine.lat && keyKnown(mine.lat)) out.lat = mine.lat; }
   const s = matchInstalled(rawName);
   if (s) out.sys = s;
@@ -133,7 +135,7 @@ export async function matchFont(rawName, fontData, ar) {
 }
 export function rememberFor(rawName, role, key) {
   const b = baseOf(rawName); if (!b) return;
-  const m = jget(MAP_KEY, {}); m[b] = Object.assign(m[b] || {}, { [role]: key }); jset(MAP_KEY, m);
+  const m = jget(MAP_KEY, {}); m[b] = Object.assign(m[b] || {}, { [role]: key, exact: !!matchInstalled(rawName) }); jset(MAP_KEY, m);
 }
 function keyKnown(k) {
   if (!isExt(k)) return true;

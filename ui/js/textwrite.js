@@ -90,6 +90,12 @@ export function paraDir(text) {
  * Returns {runs:[{role, text, glyphs, positions, scale, width, logical}], width}
  * with runs in VISUAL order (left to right on the page) and widths in points.
  */
+/** Word spacing (in em) that makes a line of natural width `nat` fill `target`; falls back to `wsp0` when the change is too big. */
+export function fitWsp(nat, target, n, size, wsp0 = 0) {
+  if (!(target > 0) || !n || nat < target * 0.8 || nat > target * 1.25) return wsp0;
+  return Math.max(-0.1, Math.min(0.5, (target - nat) / (n * size)));
+}
+
 export function shapeLine(text, base, size, fk, wsp = 0) {
   const logical = dirRuns(text, base);
   const shapedRuns = [];

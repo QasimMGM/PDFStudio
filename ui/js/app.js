@@ -16,6 +16,7 @@ import { repairForReading } from "./repair.js";
 import * as FS from "./fontsrc.js";
 import * as EUI from "./edit-ui.js";
 import { initFindBar } from "./findbar.js";
+import { LinkEdits } from "./link-edit.js";
 import { hasOurMarker, isEncrypted, extractOurs, buildPdf } from "./annot-save.js";
 
 const $ = (id) => document.getElementById(id);
@@ -33,7 +34,7 @@ const DEFAULT_SHORTCUTS = {
   toolSelect: "KeyV", toolHighlight: "KeyH", toolUnderline: "KeyU", toolStrike: "KeyS", toolNote: "KeyN", toolText: "KeyT", toolPen: "KeyP",
   toolRect: "KeyR", toolEllipse: "KeyE", toolPolygon: "Shift+KeyP", toolStar: "Shift+KeyS", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG", toolImage: "KeyI",
   undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
-  toolAddText: "KeyT", toolAddImage: "KeyI", findReplace: "Ctrl+KeyH",
+  toolAddText: "KeyT", toolAddImage: "KeyI", toolLink: "Ctrl+KeyK", findReplace: "Ctrl+KeyH",
   imgRotL: "BracketLeft", imgRotR: "BracketRight", imgFlipH: "Shift+KeyH", imgFlipV: "Shift+KeyV", imgCrop: "KeyC",
   modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4",
 };
@@ -177,10 +178,16 @@ async function openOne(ref) {
     onPageChange: (n) => { if (tab === active) onPageChanged(n); },
     onZoomChange: () => { if (tab === active) updateZoomUi(); },
     onTextLayer: (p) => onTextLayer(tab, p),
-    onPage: (p) => { tab.ann.attach(p); tab.edits.attach(p); },
+    onPage: (p) => { tab.ann.attach(p); tab.edits.attach(p); tab.links?.attach(p); },
   });
   tab.ann = new Annots(tab.view, AUI.hostFor(tab));
   tab.edits = new TextEdits(tab.view, EUI.hostFor(tab));
+  tab.links = new LinkEdits(tab.view, {
+    onChange: () => { renderTabs(); EUI.refreshToolstrip(); },
+    onToggle: () => EUI.refreshToolstrip(),
+    toast: (m) => toast(m),
+    segBoxAt: (num, x, y) => tab.edits.segBoxAt(num, x, y),
+  });
   if (ours) tab.ann.load(ours.items, ours.imgs);
   tab.search = new DocSearch(pdf, (n) => tab.view.modelOf(n));
   tab.view.el.hidden = true;
@@ -225,7 +232,7 @@ function renderTabs() {
     </div>` : "";
   $("tabs").innerHTML = home + tabs.map((x) => `
     <div class="tab${x === active ? " active" : ""}" role="tab" aria-selected="${x === active}" data-id="${x.id}" title="${esc(x.ref.path || x.name)}">
-      <span class="tab-name">${x.ann?.dirty || x.edits?.dirty ? "• " : ""}${esc(x.name)}</span>
+      <span class="tab-name">${x.ann?.dirty || x.edits?.dirty || x.links?.dirty ? "• " : ""}${esc(x.name)}</span>
       <button class="tab-close" data-close="${x.id}" aria-label="${esc(t("closeTab"))}" title="${esc(t("closeTab"))}">${icon("close")}</button>
     </div>`).join("");
 }
@@ -268,7 +275,7 @@ function activateTab(tab) {
 
 function closeTab(tab, force) {
   if (!tab) return;
-  if (!force && (tab.ann?.dirty || tab.edits?.dirty)) {
+  if (!force && (tab.ann?.dirty || tab.edits?.dirty || tab.links?.dirty)) {
     openModal(t("unsaved"), esc(t("closeUnsaved", { f: tab.name })), [
       { label: t("keepOpen"), cls: "primary", run: () => closeModal() },
       { label: t("discard"), run: () => { closeModal(); closeTab(tab, true); } },
@@ -600,7 +607,7 @@ let FBar = null;
 const FB = { show: () => (FBar ||= mkFindBar()).show(), hide: () => FBar && FBar.hide(), relabel: () => FBar && FBar.relabel() };
 function mkFindBar() { return initFindBar({ host: $("viewerHost"), getTab: () => active, isEdit: () => mode === "edit", toast: (m) => toast(m), goToPage: (n) => active?.view.goTo(n) }); }
 function setMode(m) {
-  if (m !== "edit") FB.hide();
+  if (m !== "edit") { FB.hide(); for (const x of tabs) x.links?.setActive(false); }
   mode = m;
   for (const x of tabs) { x.ann.setActive(m === "annotate" && x === active); if (m !== "annotate") x.ann.setTool("select"); x.edits.setActive(m === "edit" && x === active); }
   document.querySelectorAll(".modes button").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
@@ -684,6 +691,7 @@ const COMMANDS = {
   about: () => openAbout(),
   findReplace: () => { if (active && mode === "edit") FB.show(); },
   toolAddText: () => { if (active && mode === "edit") { active.edits.toggleAdding(); } },
+  toolLink: () => { if (active && mode === "edit") active.links.setActive(!active.links.active); },
   toolAddImage: () => { if (active && mode === "edit") EUI.pickImageFor(active, false); },
   imgRotL: () => active?.edits.rotateImage(-1), imgRotR: () => active?.edits.rotateImage(1),
   imgFlipH: () => active?.edits.flipImage("h"), imgFlipV: () => active?.edits.flipImage("v"), imgCrop: () => active?.edits.toggleCrop(),
@@ -694,10 +702,10 @@ const COMMANDS = {
   duplicateSel: () => (mode === "edit" ? active?.edits.duplicateSelected() : active?.ann.selected && active.ann.duplicate(active.ann.sel)),
   modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"),
 };
-const EDIT_ONLY = new Set(["findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop"]);
+const EDIT_ONLY = new Set(["toolLink", "findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop"]);
 const ANNOT_ONLY = new Set([...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
-const NATIVE_IN_FIELD = new Set(["findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
-const NEEDS_DOC = new Set(["findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", "save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
+const NATIVE_IN_FIELD = new Set(["toolLink", "findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
+const NEEDS_DOC = new Set(["toolLink", "findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", "save", "saveAs", "saveFlat", ...ANNOT_ONLY, "closeTab", "zoomIn", "zoomOut", "fitWidth", "fitPage", "actualSize", "nextPage", "prevPage", "firstPage", "lastPage", "rotateView", "find"]);
 const CMD_ICON = { open: "folder", find: "search", settings: "settings", rotateView: "rotate", toggleTheme: "sun", switchLanguage: "globe", about: "info", focusMode: "focus", zoomIn: "plus", zoomOut: "minus", toggleSidebar: "sidebar" };
 
 function toolCmd(tool) {
@@ -711,7 +719,7 @@ function toolCmd(tool) {
 async function saveTab(tab, { as = false, flat = false } = {}) {
   if (!tab) return;
   if (isEncrypted(tab.baseBytes)) { toast(t("saveEncrypted")); return; }
-  if (!flat && !as && !tab.ann.dirty && !tab.edits.dirty && tab.ref.path) { toast(t("nothingChanged")); return; }
+  if (!flat && !as && !tab.ann.dirty && !tab.edits.dirty && !tab.links.dirty && tab.ref.path) { toast(t("nothingChanged")); return; }
   try {
     const base = tab.name.replace(/\.pdf$/i, "");
     let path = null;
@@ -721,12 +729,12 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
       if (!path) return;
     }
     const edits = tab.edits.list();
-    const out = await buildPdf(tab.baseBytes, tab.ann.items, tab.ann.imgs, { flattenAll: flat, edits, imageEdits: tab.edits.imageEdits() });
+    const out = await buildPdf(tab.baseBytes, tab.ann.items, tab.ann.imgs, { flattenAll: flat, edits, imageEdits: tab.edits.imageEdits(), linkEdits: tab.links.changes() });
     const covered = (out.editReport || []).filter((r) => r.covered).length;
     const fb = (out.editReport && out.editReport.fallbacks) || [];
     const where = await platform.writeBytes(path, out);
     if (flat) { toast(t("flatDone")); return; }
-    tab.ann.dirty = false; tab.edits.dirty = false;
+    tab.ann.dirty = false; tab.edits.dirty = false; tab.links.markSaved();
     if (as && platform.isTauri) {
       tab.ref = { name: where.split(/[\\/]/).pop(), path: where }; tab.name = tab.ref.name; updateTitle();
     }
