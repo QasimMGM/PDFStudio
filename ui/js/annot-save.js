@@ -5,7 +5,8 @@
 // be edited again when the file is reopened here.
 
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
-import { arrowHead, dashPattern, inkPathD, NOTE_SIZE, polyPoints, tfApply } from "./annot.js";
+import { arrowHead, dashPattern, inkPathD, NOTE_SIZE, polyPoints, tfApply, visBox } from "./annot.js";
+import { applyRedactions } from "./redact-save.js";
 import { rasterTextbox } from "./raster.js";
 import { applyEdits } from "./edit-save.js";
 import { applyLinks } from "./link-save.js";
@@ -116,7 +117,7 @@ function fromB64(dataUrl) { const s = atob(dataUrl.slice(dataUrl.indexOf(",") + 
  * Build the final PDF: base file + every annotation.
  * flattenAll: draw everything into the pages (no annotations left).
  */
-export async function buildPdf(baseBytes, items, imgs, { flattenAll = false, edits = [], imageEdits = null, linkEdits = [] } = {}) {
+export async function buildPdf(baseBytes, items, imgs, { flattenAll = false, edits = [], imageEdits = null, linkEdits = [], redactEdits = null } = {}) {
   const doc = await PDFDocument.load(baseBytes, { updateMetadata: false });
   const ctx = doc.context;
   const pages = doc.getPages();
@@ -131,10 +132,19 @@ export async function buildPdf(baseBytes, items, imgs, { flattenAll = false, edi
   };
   const keepImgs = new Set();
 
+  // comments lying under a redaction mark are left out of the file (they would show or reveal what is hidden)
+  const rm = redactEdits && redactEdits.marks.length ? redactEdits.marks : null;
+  const underMark = (it, page, map) => {
+    if (!rm) return false;
+    const b = visBox(it), p1 = map(b.x, b.y), p2 = map(b.x + b.w, b.y + b.h);
+    const r = { x0: Math.min(p1[0], p2[0]), x1: Math.max(p1[0], p2[0]), y0: Math.min(p1[1], p2[1]), y1: Math.max(p1[1], p2[1]) };
+    return rm.some((m) => m.page === it.page && r.x0 < m.x1 && r.x1 > m.x0 && r.y0 < m.y1 && r.y1 > m.y0);
+  };
   let z = 0;
   for (const it of items) {
     const page = pages[it.page - 1]; if (!page) continue;
     const map = pageMapper(page);
+    if (underMark(it, page, map)) continue;
     const built = await buildItem(it, map, embed, ctx, doc);
     if (!built) continue;
     const form = ctx.register(ctx.flateStream(built.content, {
@@ -158,6 +168,8 @@ export async function buildPdf(baseBytes, items, imgs, { flattenAll = false, edi
     else if (it.type === "textbox" && it.text) annot.Contents = PDFHexString.fromText(it.text);
     page.node.addAnnot(ctx.register(ctx.obj(annot)));
   }
+  let redactReport = null;
+  if (redactEdits && redactEdits.marks.length) redactReport = await applyRedactions(doc, redactEdits, resolveFont, globalThis.fontkit);
   if (keepImgs.size) {
     const d = {};
     for (const id of keepImgs) if (imgs.get(id)) d[id] = ctx.register(ctx.stream(fromB64(imgs.get(id))));
@@ -165,6 +177,7 @@ export async function buildPdf(baseBytes, items, imgs, { flattenAll = false, edi
   }
   const bytes = await doc.save({ useObjectStreams: false, updateFieldAppearances: false });
   bytes.editReport = editReport;
+  bytes.redactReport = redactReport;
   return bytes;
 }
 

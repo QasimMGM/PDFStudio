@@ -11,20 +11,20 @@ import { listImages, rewrite, newImageOps } from "./image-edit.js";
 
 const { PDFName, PDFArray, PDFDict, PDFRawStream, PDFStream, PDFRef, decodePDFRawStream } = PL;
 
-const L1 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return s; };
-const fromL1 = (s) => { const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u; };
+export const L1 = (u8) => { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return s; };
+export const fromL1 = (s) => { const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u; };
 const hexRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(h || "") || [0, "000000"]; const n = parseInt(m[1], 16); return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
 const n3 = (v) => String(Math.round(v * 1000) / 1000);
 
-function decodeStream(doc, obj) {
+export function decodeStream(doc, obj) {
   const st = obj instanceof PDFRef ? doc.context.lookup(obj) : obj;
   if (st instanceof PDFRawStream) return decodePDFRawStream(st).decode();
-  if (st instanceof PDFStream) return st.getContents();
+  if (st instanceof PDFStream) return typeof st.getUnencodedContents === "function" ? st.getUnencodedContents() : st.getContents();
   return new Uint8Array(0);
 }
 
 /** All of a page's content as one latin1 string. */
-function pageContent(doc, page) {
+export function pageContent(doc, page) {
   const c = page.node.Contents();
   if (!c) return "";
   const list = c instanceof PDFArray ? c.asArray() : [c];
@@ -32,7 +32,7 @@ function pageContent(doc, page) {
 }
 
 /** Strip regions from a form XObject (recursively). Returns replacement stream or null. */
-function stripForm(doc, formRef, regions, ctm, removedAll, depth, parentRes) {
+export function stripForm(doc, formRef, regions, ctm, removedAll, depth, parentRes) {
   if (depth > 4) return null;
   const form = doc.context.lookup(formRef);
   if (!(form instanceof PDFStream) || !form.dict) return null;
@@ -329,4 +329,51 @@ export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12
   for (const f of fontCache.values()) { patchToUnicode(doc, f); patchWidths(doc, f); }
   report.fallbacks = [...notes];
   return report;
+}
+
+/** Cut the show-text instructions that start inside `regions` out of a page (and out of the forms it draws).
+ *  regions: [{id,x0,y0,x1,y1,items}] in page space. Returns Map(regionId → count of removed instructions). */
+export function cutTextFromPage(doc, page, regions) {
+  const ctx = doc.context;
+  const src = pageContent(doc, page);
+  const r = stripText(src, regions);
+  const removedAll = new Map(r.removed);
+  const res = page.node.Resources();
+  const xo = res ? res.lookup(PDFName.of("XObject")) : null;
+  if (xo instanceof PDFDict && r.forms.length) {
+    const newXo = xo.clone(ctx); let any = false;
+    for (const f of r.forms) {
+      const ref = xo.get(PDFName.of(f.name)); if (!ref) continue;
+      const rep = stripForm(doc, ref, regions, f.ctm, removedAll, 1, res);
+      if (rep) { newXo.set(PDFName.of(f.name), ctx.register(rep)); any = true; }
+    }
+    if (any) { const nr = res.clone(ctx); nr.set(PDFName.of("XObject"), newXo); page.node.set(PDFName.of("Resources"), nr); }
+  }
+  if (r.out !== src) {
+    const q = ctx.register(ctx.flateStream(fromL1("q\n")));
+    const orig = ctx.register(ctx.flateStream(fromL1(r.out)));
+    const Q = ctx.register(ctx.flateStream(fromL1("\nQ\n")));
+    page.node.set(PDFName.of("Contents"), ctx.obj([q, orig, Q]));
+  }
+  return removedAll;
+}
+
+/** Like cutTextFromPage, but only for the form XObjects the page draws (the page's own text is handled elsewhere). Returns the number of removed instructions. */
+export function cutTextInForms(doc, page, regions) {
+  const ctx = doc.context;
+  const r = stripText(pageContent(doc, page), []);
+  const res = page.node.Resources();
+  const xo = res ? res.lookup(PDFName.of("XObject")) : null;
+  const removedAll = new Map();
+  if (xo instanceof PDFDict && r.forms.length) {
+    const newXo = xo.clone(ctx); let any = false;
+    for (const f of r.forms) {
+      const ref = xo.get(PDFName.of(f.name)); if (!ref) continue;
+      const rep = stripForm(doc, ref, regions, f.ctm, removedAll, 1, res);
+      if (rep) { newXo.set(PDFName.of(f.name), ctx.register(rep)); any = true; }
+    }
+    if (any) { const nr = res.clone(ctx); nr.set(PDFName.of("XObject"), newXo); page.node.set(PDFName.of("Resources"), nr); }
+  }
+  let n = 0; for (const v of removedAll.values()) n += v;
+  return n;
 }

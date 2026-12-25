@@ -522,3 +522,33 @@ body.marquee, body.marquee * { user-select: none !important; }
 .link-pop .lp-btns button { padding: 5px 10px; cursor: pointer; }
 .link-pop .lp-err { color: #d33; font-size: 12px; min-height: 0; }
 body.link-mode .edit-layer { pointer-events: none; }
+
+/* redaction (Edit mode) */
+.red-layer { position: absolute; inset: 0; z-index: 46; cursor: crosshair; }
+.red-layer[hidden] { display: none; }
+.red-layer .rm { position: absolute; box-sizing: border-box; background: color-mix(in srgb, var(--rf, #000) 55%, transparent); border: 1.5px solid #e03; cursor: move; }
+.red-layer .rm.sel { background: color-mix(in srgb, var(--rf, #000) 70%, transparent); box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px #e03; }
+.red-layer .rmh { position: absolute; width: 9px; height: 9px; background: #fff; border: 1.5px solid #e03; box-sizing: border-box; }
+.red-layer .rmh[data-h=nw] { left: -5px; top: -5px; cursor: nwse-resize; } .red-layer .rmh[data-h=ne] { right: -5px; top: -5px; cursor: nesw-resize; }
+.red-layer .rmh[data-h=sw] { left: -5px; bottom: -5px; cursor: nesw-resize; } .red-layer .rmh[data-h=se] { right: -5px; bottom: -5px; cursor: nwse-resize; }
+.red-layer .rmh[data-h=n] { left: calc(50% - 4px); top: -5px; cursor: ns-resize; } .red-layer .rmh[data-h=s] { left: calc(50% - 4px); bottom: -5px; cursor: ns-resize; }
+.red-layer .rmh[data-h=w] { left: -5px; top: calc(50% - 4px); cursor: ew-resize; } .red-layer .rmh[data-h=e] { right: -5px; top: calc(50% - 4px); cursor: ew-resize; }
+.red-layer .rrub { position: absolute; border: 1.5px dashed #e03; background: rgba(224,0,51,.12); pointer-events: none; }
+.red-layer .rh { position: absolute; box-sizing: border-box; pointer-events: none; border: 1.5px dashed #e03; background: rgba(224,0,51,.22); }
+.red-layer .rh.skip { border-color: #888; background: rgba(128,128,128,.22); }
+.red-layer .rh.skip::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1.5px solid #666; }
+.red-layer .rh.cur { border-style: solid; box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px #e03; }
+.red-layer .rh.skip.cur { box-shadow: 0 0 0 2px #fff, 0 0 0 3.5px #888; }
+#redbar { position: absolute; top: 10px; inset-inline-end: 18px; z-index: 90; width: 340px; padding: 10px; display: flex; flex-direction: column; gap: 7px;
+  background: var(--panel, #fff); color: var(--text, #222); border: 1px solid var(--border, #ccc); border-radius: 9px; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+#redbar[hidden] { display: none; }
+#redbar .rb-row { display: flex; gap: 5px; align-items: center; }
+#redbar input[type=text] { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--border, #ccc); border-radius: 6px; background: var(--bg, #fff); color: inherit; font: inherit; }
+#redbar .rb-btn { width: 28px; height: 28px; border: 1px solid var(--border, #ccc); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+#redbar .rb-txt { flex: 1; padding: 5px 7px; border: 1px solid var(--border, #ccc); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; font: inherit; font-size: 12.5px; }
+#redbar .rb-txt:disabled { opacity: .45; cursor: default; }
+#redbar .rb-btn:hover, #redbar .rb-txt:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+#redbar .rb-count { min-width: 52px; text-align: center; font-size: 12px; opacity: .8; }
+#redbar .rb-lbl { display: flex; align-items: center; gap: 5px; font-size: 12px; }
+#redbar .rb-lbl input { width: 34px; height: 26px; padding: 0; border: 1px solid var(--border, #ccc); border-radius: 5px; background: transparent; }
+#redbar .rb-info { font-size: 12px; opacity: .85; min-height: 1.3em; }

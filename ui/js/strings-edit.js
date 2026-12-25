@@ -2,6 +2,10 @@
 import { addStrings } from "./i18n.js";
 
 addStrings({
+  toolRedact: "إخفاء", rbFind: "ابحث لإخفاء النتائج…", rbLabel: "نص على المربع (اختياري)", rbFill: "اللون", rbSkip: "تجاوز", rbHideState: "إخفاء", rbOne: "إخفاء هذه فقط", rbAll: "إخفاء كل غير المتجاوز",
+  rbStat: "إخفاء {h} (تجاوز {s})", rbMarks: "{n} منطقة إخفاء — تُطبَّق عند الحفظ", rbHint: "اسحب مستطيلًا أو انقر سطرًا لتحديد منطقة، أو ابحث عن كلمة. تُطبَّق عند الحفظ.",
+  redactEditConflict: "نص عدّلتَه يقع داخل منطقة إخفاء. احفظ التعديلات أولًا ثم أضف الإخفاء، أو انقل المنطقة.", redactDone: "أُخفي {t} عنصر نص و{p} صورة، ولم يبقَ نص داخل المناطق.",
+  redactPics: "{n} صورة لم يمكن مسح بكسلاتها وبقيت مغطّاة فقط.", redactLeak: "تحذير: بقي {n} عنصر نص داخل مناطق الإخفاء. لا تعتمد على الملف.", redactNoCheck: "(تعذّر الفحص بعد الحفظ)",
   toolLink: "رابط", linkWeb: "رابط ويب / بريد", linkPage: "صفحة في هذا الملف", linkUrlPh: "https://… أو بريد إلكتروني", linkPagePh: "رقم الصفحة (1–{n})", linkApply: "تطبيق", linkDelete: "حذف الرابط",
   linkBadUrl: "اكتب عنوان الرابط.", linkBadPage: "اكتب رقم صفحة بين 1 و{n}.", linkToPage: "إلى الصفحة {n}", linkNeedRot0: "أعد تدوير العرض إلى الوضع الأصلي أولًا لاستخدام أداة الروابط.",
   linkHint: "اسحب مستطيلًا أو انقر سطرًا لإنشاء رابط. انقر رابطًا لتعديله. Esc للخروج.",
@@ -23,6 +27,10 @@ addStrings({
   editOrigText: "النص الأصلي", editFontsSection: "الخط", editTextSection: "التنسيق",
   editUndoHint: "التراجع والإعادة يعملان على تعديلات النص.",
 }, {
+  toolRedact: "Redact", rbFind: "Search to hide results…", rbLabel: "Text on the box (optional)", rbFill: "Colour", rbSkip: "Skip", rbHideState: "Hide", rbOne: "Hide this one only", rbAll: "Hide all not skipped",
+  rbStat: "Hide {h} (skip {s})", rbMarks: "{n} redaction area(s) — applied when saving", rbHint: "Drag a rectangle or click a line to mark an area, or search for a word. Applied when saving.",
+  redactEditConflict: "A text you edited lies inside a redaction area. Save the edits first, then add the redaction, or move the area.", redactDone: "Hid {t} text item(s) and {p} picture(s); no text is left inside the areas.",
+  redactPics: "{n} picture(s) could not have their pixels wiped and are only covered.", redactLeak: "Warning: {n} text item(s) are still inside the redaction areas. Do not rely on this file.", redactNoCheck: "(could not check after saving)",
   toolLink: "Link", linkWeb: "Web address / email", linkPage: "Page in this file", linkUrlPh: "https://… or an email address", linkPagePh: "Page number (1–{n})", linkApply: "Apply", linkDelete: "Delete link",
   linkBadUrl: "Type the link address.", linkBadPage: "Type a page number between 1 and {n}.", linkToPage: "Go to page {n}", linkNeedRot0: "Reset the view rotation first to use the link tool.",
   linkHint: "Drag a rectangle or click a line to make a link. Click a link to change it. Esc to leave.",
