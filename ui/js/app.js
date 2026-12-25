@@ -219,7 +219,6 @@ async function openOne(ref, o = {}) {
   pdf.getMetadata().then((m) => { tab.meta = m; if (tab === active) renderProps(); }).catch(() => {});
   if (!o.bytes) addRecent(ref);
   if (o.replace || o.quiet) { if (!active && o.replace) activateTab(tab); else renderTabs(); return tab; }
-  if (mode === "organize") await ORG.commit();      // page changes are applied before leaving the mode
   activateTab(tab);
   // a file opens in Read mode with both side panels folded: a wide, clean page
   setMode("read"); setSideCollapsed(true); setPropsCollapsed(true);
@@ -689,7 +688,6 @@ let FBar = null;
 const FB = { show: () => (FBar ||= mkFindBar()).show(), hide: () => FBar && FBar.hide(), relabel: () => FBar && FBar.relabel() };
 function mkFindBar() { return initFindBar({ host: $("viewerHost"), getTab: () => active, isEdit: () => mode === "edit", toast: (m) => toast(m), goToPage: (n) => active?.view.goTo(n) }); }
 function setMode(m) {
-  if (mode === "organize" && m !== "organize" && ORG.hasChanges()) { ORG.commit().then(() => setModeNow(m)); return; }
   setModeNow(m);
 }
 function applyOrgView() {

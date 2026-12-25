@@ -21,11 +21,13 @@ let clip = [];                      // internal clipboard (page records)
 let hist = [], fut = [];
 let warned = false;
 let busy = false;
-let on = false;
+let on = false;                     // the view is showing
+let alive = false;                  // a page list exists (it survives switching to other modes)
 let uidSeq = 0, secSeq = 0, srcSeq = 0;
 const dims = new Map();             // "srcId:idx" -> [w, h] of the unrotated page
 const bitmaps = new Map();          // "srcId:idx:rot" -> canvas (small cache of rendered thumbnails)
 let io = null;
+let late = new Set();                 // tabs opened after the page list was built (snapshots made before do not know them)
 let known = new Set();                // tabs that were open when the sections were built
 let orphans = [];                   // pdf.js documents of closed tabs that are still used by page lists
 
@@ -45,6 +47,13 @@ function cloneState() {
 function restore(st) {
   secs = st.secs.map((s) => ({ ...s, pages: s.pages.slice() }));
   sel = new Set(st.sel); activeSid = st.activeSid; anchor = st.anchor; marker = null;
+  for (const tab of late) {
+    if (tab.closed || secs.some((x) => x.tab === tab)) continue;
+    const src = { id: ++srcSeq, pdf: tab.pdf, bytes: tab.baseBytes, tab, flat: false };
+    const sec = { id: ++secSeq, tab, name: tab.name, locked: isEncrypted(tab.baseBytes), src, pages: [] };
+    if (!sec.locked) for (let i = 0; i < tab.pdf.numPages; i++) sec.pages.push(rec(src, i));
+    secs.push(sec);
+  }
 }
 function snap() { hist.push(cloneState()); if (hist.length > 200) hist.shift(); fut = []; }
 
@@ -56,19 +65,19 @@ function identity(s) {
 }
 const changedSec = (s) => !s.locked && !identity(s);
 export function hasChanges() {
-  if (!on) return false;
+  if (!alive) return false;
   if (secs.some(changedSec)) return true;
   return [...known].some((x) => !secs.some((s) => s.tab === x) && !x.closed);
 }
 /** True when this tab has page changes that are not applied yet (used for the unsaved dot / quit dialog). */
 export function dirtyTab(x) {
-  if (!on || !secs.length) return false;
+  if (!alive || !secs.length) return false;
   const s = secs.find((q) => q.tab === x);
   return s ? changedSec(s) : known.has(x) && !x.closed;
 }
 
 function buildSections() {
-  secs = []; known = new Set(C.tabs());
+  alive = true; secs = []; known = new Set(C.tabs()); late = new Set();
   for (const tab of C.tabs()) {
     const locked = isEncrypted(tab.baseBytes);
     const src = { id: ++srcSeq, pdf: tab.pdf, bytes: tab.baseBytes, tab, flat: false };
@@ -83,21 +92,36 @@ function buildSections() {
 // ---------------------------------------------------------------- enter / leave / commit
 export function enter() {
   on = true;
-  buildSections();
+  if (!alive) buildSections(); else reconcile();
+  const a = secs.find((x) => x.tab && x.tab === C.active()); if (a) activeSid = a.id;
   render();
 }
-export function leave() { on = false; destroyOrphans(); }
+/** Back from another mode: pick up files opened or closed in the meantime; the page list itself is kept. */
+function reconcile() {
+  secs = secs.filter((x) => !x.tab || !x.tab.closed);
+  for (const tab of C.tabs()) {
+    if (known.has(tab) || tab.closed) continue;
+    known.add(tab); late.add(tab);
+    const locked = isEncrypted(tab.baseBytes);
+    const src = { id: ++srcSeq, pdf: tab.pdf, bytes: tab.baseBytes, tab, flat: false };
+    const sec = { id: ++secSeq, tab, name: tab.name, locked, src, pages: [] };
+    if (!locked) for (let i = 0; i < tab.pdf.numPages; i++) sec.pages.push(rec(src, i));
+    secs.push(sec);
+  }
+  if (!secs.some((x) => x.id === activeSid)) activeSid = secs[0]?.id ?? null;
+}
+export function leave() { on = false; }
 export function reset() { if (on) { buildSections(); render(); } }
 
 function destroyOrphans() { for (const p of orphans) { try { p.destroy(); } catch { /* ignore */ } } orphans = []; }
 /** A tab is being closed while the mode is open: keep its pdf.js document if page lists still use it. */
 export function tabClosed(tab) {
-  if (!on) return false;
+  if (!alive) return false;
   const used = secs.some((s) => s.tab !== tab && s.pages.some((p) => p.src.tab === tab));
   secs = secs.filter((s) => s.tab !== tab);
   if (!secs.some((s) => s.id === activeSid)) activeSid = secs[0]?.id ?? null;
   if (used) { orphans.push(tab.pdf); }
-  render();
+  if (on) render();
   return used;
 }
 
@@ -141,7 +165,7 @@ async function materialize(sec) {
 
 /** Build every changed file and swap it in for the open tab. Returns true when something was applied. */
 export async function commit() {
-  if (!on || busy || !hasChanges()) return false;
+  if (!alive || busy || !hasChanges()) return false;
   busy = true;
   try {
     C.toast(t("orgApplying"));
@@ -153,13 +177,15 @@ export async function commit() {
     const done = [];
     for (const { s, bytes } of built) {
       if (!bytes) { done.push(s.tab); continue; }
-      done.push(await C.replaceTab(s.tab, bytes, s.name));
+      const nt = await C.replaceTab(s.tab, bytes, s.name);
+      for (const m of s.mergedFrom || []) m.replacedBy = nt;      // saving a merged-away file now saves the merged one
+      done.push(nt);
     }
     for (const x of C.tabs().slice()) { if (known.has(x) && !done.includes(x) && !secs.some((s) => s.tab === x)) C.dropTab(x); }
     C.setTabOrder(done);
     destroyOrphans();
     buildSections();
-    render();
+    if (on) render();
     return true;
   } catch (e) {
     console.error(e); C.toast(t("orgFailed", { e: e.message || e }));
@@ -179,7 +205,7 @@ async function confirmFlatten() {
     ], () => resolve(false));
   });
 }
-async function begin() { if (busy) return false; if (!(await confirmFlatten())) return false; snap(); return true; }
+async function begin() { if (busy) return false; snap(); return true; }
 function finish() { syncOrder(); render(); C.afterChange(); }
 function syncOrder() { C.setTabOrder(secs.filter((s) => s.tab).map((s) => s.tab)); }
 
@@ -252,7 +278,7 @@ async function opMerge() {
   if (live.length < 2) { C.toast(t("orgMergeNeed")); return; }
   if (!(await begin())) return;
   const first = live[0];
-  const merged = { id: ++secSeq, tab: null, name: first.name, locked: false, src: null, pages: live.flatMap((s) => s.pages) };
+  const merged = { id: ++secSeq, tab: null, name: first.name, locked: false, src: null, pages: live.flatMap((s) => s.pages), mergedFrom: live.map((s) => s.tab).filter(Boolean) };
   const at = secs.indexOf(first);
   secs = secs.filter((s) => s.locked);
   secs.splice(Math.min(at, secs.length), 0, merged);
@@ -443,7 +469,7 @@ async function closeSection(s) {
   C.closeTab(s.tab);
 }
 /** Names of new files (made by dragging pages out) that are not yet saved: they have no tab, so the quit dialog needs them separately. */
-export function newNames() { return on ? secs.filter((s) => !s.tab && s.pages.length).map((s) => s.name) : []; }
+export function newNames() { return alive ? secs.filter((s) => !s.tab && s.pages.length).map((s) => s.name) : []; }
 
 // ---------------------------------------------------------------- rendering
 function ratioOf(p) {
@@ -589,6 +615,11 @@ export function bind() {
     if (rowEl && e.target === rowEl) {            // a press on the row's own scroll bar must only scroll
       const r = rowEl.getBoundingClientRect();
       if (e.clientY - r.top > rowEl.clientHeight) return;
+    }
+    const bodyEl = e.target.closest(".org-body");
+    if (bodyEl && e.target === bodyEl) {          // the vertical scroll bar of the whole view
+      const r = bodyEl.getBoundingClientRect(), ox = e.clientX - r.left;
+      if (ox < bodyEl.clientLeft || ox > bodyEl.clientLeft + bodyEl.clientWidth) return;
     }
     if (e.target.closest(".org-head")) {          // the bar of a file: just select the file (no page, no insertion line)
       const he = e.target.closest(".org-sec");
