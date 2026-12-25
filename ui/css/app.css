@@ -559,3 +559,9 @@ body.link-mode .edit-layer { pointer-events: none; }
 .bar-grip { position: absolute; top: 0; left: 0; right: 0; height: 14px; cursor: move; border-radius: 10px 10px 0 0; }
 .bar-grip::after { content: ""; position: absolute; top: 5px; left: 50%; width: 28px; height: 3px; margin-left: -14px; border-radius: 2px; background: currentColor; opacity: .22; }
 .red-pend { color: #c0152b; }
+/* hidden (applied) redaction areas: opaque, and they swallow clicks so the text beneath can't be picked */
+.red-done { position: absolute; inset: 0; z-index: 44; pointer-events: none; }
+.red-done[hidden] { display: none; }
+.red-done .rd { position: absolute; box-sizing: border-box; background: var(--rf, #000); pointer-events: auto; cursor: default; color: #fff; font-size: 12px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.red-done .rd.pend { background: color-mix(in srgb, var(--rf, #000) 45%, transparent); border: 1.5px dashed #e03; pointer-events: none; }
+#redbar .rb-txt:disabled { opacity: .45; }

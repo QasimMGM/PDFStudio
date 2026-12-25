@@ -121,8 +121,8 @@ export class TextEdits {
   }
   canUndo() { return this.undoStack.length > 0; }
   canRedo() { return this.redoStack.length > 0; }
-  undo() { this.#commitEditor(); if (!this.undoStack.length) return; this.redoStack.push(this.#snap()); this.#restore(this.undoStack.pop()); }
-  redo() { this.#commitEditor(); if (!this.redoStack.length) return; this.undoStack.push(this.#snap()); this.#restore(this.redoStack.pop()); }
+  undo() { this.#commitEditor(); if (!this.undoStack.length) return false; this.redoStack.push(this.#snap()); this.#restore(this.undoStack.pop()); return true; }
+  redo() { this.#commitEditor(); if (!this.redoStack.length) return false; this.undoStack.push(this.#snap()); this.#restore(this.redoStack.pop()); return true; }
   list() { this.#commitEditor(); return [...this.edits.values()]; }
   count() { return this.edits.size + this.imgs.size; }
 

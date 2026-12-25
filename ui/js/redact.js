@@ -29,7 +29,7 @@ export class RedactEdits {
     this.marks = new Map();
     this.layers = new Map();
     this.vps = new Map(); this.tcs = new Map(); this.sty = new Map();
-    this.active = false; this.dirty = false;
+    this.active = false; this.dirty = false; this.shown = false;
     this.fill = "#000000"; this.label = "";
     this.sel = null; this.seq = 0;
     this.hits = []; this.hi = -1; this.run = 0;
@@ -50,6 +50,7 @@ export class RedactEdits {
     bar.id = "redbar"; bar.hidden = true;
     bar.innerHTML = `
       <div class="rb-row"><input id="rbFind" type="text" spellcheck="false"><button class="rb-btn" id="rbPrev">‹</button><button class="rb-btn" id="rbNext">›</button><span id="rbCount" class="rb-count"></span><button class="rb-btn" id="rbClose">✕</button></div>
+      <div class="rb-row rb-acts"><button class="rb-txt" id="rbApply"></button></div>
       <div class="rb-row rb-acts"><button class="rb-txt" id="rbSkip"></button><button class="rb-txt" id="rbOne"></button><button class="rb-txt" id="rbAll"></button></div>
       <div class="rb-row"><label class="rb-lbl"><span id="rbFillT"></span><input type="color" id="rbFill" value="#000000"></label><input id="rbLabel" type="text" spellcheck="false"></div>
       <div class="rb-info" id="rbInfo"></div>`;
@@ -62,6 +63,7 @@ export class RedactEdits {
     $("rbNext").addEventListener("click", () => this.#step(1));
     $("rbPrev").addEventListener("click", () => this.#step(-1));
     $("rbClose").addEventListener("click", () => this.setActive(false));
+    $("rbApply").addEventListener("click", () => this.apply());
     $("rbSkip").addEventListener("click", () => this.#toggleSkip());
     $("rbOne").addEventListener("click", () => this.#hideOne());
     $("rbAll").addEventListener("click", () => this.#hideAll());
@@ -77,18 +79,20 @@ export class RedactEdits {
     const $ = this.$;
     $("rbFind").placeholder = t("rbFind"); $("rbLabel").placeholder = t("rbLabel");
     $("rbSkip").textContent = t("rbSkip"); $("rbOne").textContent = t("rbOne"); $("rbAll").textContent = t("rbAll");
-    $("rbFillT").textContent = t("rbFill");
+    $("rbFillT").textContent = t("rbFill"); $("rbApply").textContent = t("rbApply");
     $("rbPrev").title = t("fbPrev"); $("rbNext").title = t("fbNext"); $("rbClose").title = t("fbClose");
     this.#info();
   }
   #info() {
-    const n = this.marks.size;
+    const n = this.pending();
     this.$("rbInfo").textContent = n ? t("rbMarks", { n }) : t("rbHint");
+    this.$("rbApply").disabled = !n;
   }
   #counter() {
     const h = this.hits.filter((x) => x.state === "hide").length, s = this.hits.length - h;
     this.$("rbCount").textContent = this.hits.length ? `${this.hi + 1} / ${this.hits.length}` : (this.$("rbFind").value.trim() ? t("searchNone") : "");
-    this.$("rbInfo").textContent = this.hits.length ? t("rbStat", { h, s }) : (this.marks.size ? t("rbMarks", { n: this.marks.size }) : t("rbHint"));
+    this.$("rbInfo").textContent = this.hits.length ? t("rbStat", { h, s }) : (this.pending() ? t("rbMarks", { n: this.pending() }) : t("rbHint"));
+    this.$("rbApply").disabled = !this.pending();
     const cur = this.hits[this.hi];
     this.$("rbSkip").textContent = cur && cur.state === "skip" ? t("rbHideState") : t("rbSkip");
     this.$("rbSkip").disabled = !cur; this.$("rbOne").disabled = !cur || cur.state === "skip"; this.$("rbAll").disabled = !h;
@@ -101,10 +105,14 @@ export class RedactEdits {
       const layer = document.createElement("div");
       layer.className = "red-layer"; layer.hidden = !this.active;
       p.div.append(layer);
-      o = { layer }; this.layers.set(p.num, o);
+      const done = document.createElement("div");
+      done.className = "red-done"; done.hidden = !this.shown;
+      p.div.append(done);
+      o = { layer, done }; this.layers.set(p.num, o);
       layer.addEventListener("pointerdown", (e) => this.#down(e, p.num));
     }
     if (this.active) this.#render(p.num);
+    this.#renderDone(p.num);
   }
 
   async setActive(on) {
@@ -118,7 +126,59 @@ export class RedactEdits {
     else { this.hits = []; this.hi = -1; this.run++; this.sel = null; if (this.bar.contains(document.activeElement)) document.activeElement.blur(); }
     this.host.onToggle?.();
   }
-  refresh() { if (this.active) for (const [n] of this.layers) this.#render(n); }
+  refresh() { for (const [n] of this.layers) { if (this.active) this.#render(n); this.#renderDone(n); } }
+  /** Applied areas show (opaque) in Edit mode even when the tool is closed. */
+  setShown(on) { this.shown = on; this.layers.forEach((o) => { o.done.hidden = !on; }); if (on) this.refresh(); }
+
+  /** The areas already hidden: opaque boxes that also block clicks on the text beneath. */
+  async #renderDone(num) {
+    const o = this.layers.get(num); if (!o) return;
+    const vp = await this.#vp(num);
+    o.done.querySelectorAll(".rd").forEach((e) => e.remove());
+    for (const m of this.marks.values()) {
+      if (m.page !== num || (!m.applied && this.active)) continue;
+      const b = this.#box(vp, m);
+      const el = document.createElement("div");
+      el.className = "rd" + (m.applied ? "" : " pend");
+      el.style.cssText = `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px;--rf:${this.fill}`;
+      if (m.applied && this.label) el.textContent = this.label;
+      o.done.append(el);
+    }
+  }
+
+  /** Turn every area that is still being drawn into a real hiding: opaque, text gone from the program. */
+  apply() {
+    const todo = [...this.marks.values()].filter((m) => !m.applied);
+    if (!todo.length) return;
+    this.#push();
+    for (const m of todo) m.applied = true;
+    this.sel = null;
+    this.#changed();
+  }
+
+  /** Text inside an applied area leaves the program (search, copy, selection); undo brings it back. */
+  maskPage(num) {
+    const ms = [...this.marks.values()].filter((m) => m.applied && m.page === num);
+    return this.view.maskText(num, (it, styles) => {
+      if (!ms.length || !it.str || !(it.width > 0)) return undefined;
+      const hit = ms.filter((m) => itemInMark(it, m));
+      if (!hit.length) return undefined;
+      const c = (this.mctx ||= document.createElement("canvas").getContext("2d"));
+      const sz = Math.hypot(it.transform[2], it.transform[3]) || 10;
+      c.font = `${Math.max(8, sz)}px ${(styles && styles[it.fontName] && styles[it.fontName].fontFamily) || "serif"}`;
+      const chars = [...it.str];
+      const W = c.measureText(it.str).width || 1;
+      let acc = "", out = "";
+      for (const ch of chars) {
+        const a = c.measureText(acc).width / W; acc += ch; const b = c.measureText(acc).width / W;
+        const [l, r] = it.dir === "rtl" ? [1 - b, 1 - a] : [a, b];
+        const cx = it.transform[4] + ((l + r) / 2) * it.width;
+        if (!hit.some((m) => cx >= m.x0 && cx <= m.x1)) out += ch;
+      }
+      return out;
+    });
+  }
+  #mask() { for (let n = 1; n <= this.view.n; n++) this.maskPage(n); }
 
   async #vp(num) {
     if (!this.vps.has(num)) { const pg = await this.view.pdf.getPage(num); if (pg.rotate % 360) { this.host.toast(t("linkNeedRot0")); } this.vps.set(num, pg.getViewport({ scale: 1 })); }
@@ -154,7 +214,7 @@ export class RedactEdits {
       o.layer.append(el);
     }
     for (const m of this.marks.values()) {
-      if (m.page !== num) continue;
+      if (m.page !== num || m.applied) continue;
       const b = this.#box(vp, m);
       const el = document.createElement("div");
       el.className = "rm" + (m.id === this.sel ? " sel" : ""); el.dataset.id = m.id;
@@ -168,9 +228,11 @@ export class RedactEdits {
   #snap() { return JSON.stringify([...this.marks.values()]); }
   #push() { this.undoS.push(this.#snap()); if (this.undoS.length > 100) this.undoS.shift(); this.redoS = []; }
   #restore(s) { this.marks = new Map(JSON.parse(s).map((m) => [m.id, m])); if (!this.marks.has(this.sel)) this.sel = null; this.#changed(false); this.refresh(); }
+  canUndo() { return this.undoS.length > 0; }
+  canRedo() { return this.redoS.length > 0; }
   undo() { if (!this.undoS.length) return false; this.redoS.push(this.#snap()); this.#restore(this.undoS.pop()); return true; }
   redo() { if (!this.redoS.length) return false; this.undoS.push(this.#snap()); this.#restore(this.redoS.pop()); return true; }
-  #changed(push = true) { this.dirty = true; this.#info(); this.host.onChange(); }
+  #changed(push = true) { this.dirty = true; this.#info(); this.#mask(); this.refresh(); this.host.onChange(); }
   #delete(id) { this.#push(); this.marks.delete(id); this.sel = null; this.#changed(); this.refresh(); }
   #add(page, r) {
     if (r.x1 - r.x0 < 2 || r.y1 - r.y0 < 2) return null;
@@ -319,7 +381,7 @@ export class RedactEdits {
   }
   #hideOne() {
     const cur = this.hits[this.hi]; if (!cur || cur.state === "skip") return;
-    this.#push(); { const m = this.#add(cur.page, { ...cur.r }); if (m) { m.parts = cur.parts; m.core = cur.core; } } this.sel = null;
+    this.#push(); { const m = this.#add(cur.page, { ...cur.r }); if (m) { m.parts = cur.parts; m.core = cur.core; m.applied = true; } } this.sel = null;
     this.hits.splice(this.hi, 1);
     if (this.hi >= this.hits.length) this.hi = this.hits.length - 1;
     this.#changed(); this.#show();
@@ -329,19 +391,21 @@ export class RedactEdits {
     const go = this.hits.filter((h) => h.state === "hide");
     if (!go.length) return;
     this.#push();
-    for (const h of go) { const m = this.#add(h.page, { ...h.r }); if (m) { m.parts = h.parts; m.core = h.core; } }
+    for (const h of go) { const m = this.#add(h.page, { ...h.r }); if (m) { m.parts = h.parts; m.core = h.core; m.applied = true; } }
     this.sel = null; this.hits = keep; this.hi = keep.length ? 0 : -1;
     this.#changed(); this.#show();
   }
 
   // ------------------------------------------------------------ saving
-  changes() { return [...this.marks.values()].map((m) => ({ id: m.id, parts: m.parts, core: m.core, page: m.page, x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, fill: this.fill, label: this.label })); }
-  count() { return this.marks.size; }
+  changes() { return [...this.marks.values()].filter((m) => m.applied).map((m) => ({ id: m.id, parts: m.parts, core: m.core, page: m.page, x0: m.x0, y0: m.y0, x1: m.x1, y1: m.y1, fill: this.fill, label: this.label })); }
+  /** Applied marks are the ones saved; areas still being drawn are not. */
+  count() { return [...this.marks.values()].filter((m) => m.applied).length; }
+  pending() { return [...this.marks.values()].filter((m) => !m.applied).length; }
   markSaved() { this.dirty = false; }
   /** The text items of every page that has a mark (for finding what to cut). */
   async data() {
     const items = new Map();
-    for (const pn of new Set([...this.marks.values()].map((m) => m.page))) items.set(pn, await this.#items(pn));
+    for (const pn of new Set([...this.marks.values()].filter((m) => m.applied).map((m) => m.page))) items.set(pn, await this.#items(pn));
     return { marks: this.changes(), items };
   }
   /** Re-read the saved file: how many text items still sit inside a mark? */
@@ -350,10 +414,10 @@ export class RedactEdits {
     const pdf = await task.promise;
     let left = 0;
     try {
-      for (const pn of new Set([...this.marks.values()].map((m) => m.page))) {
+      for (const pn of new Set([...this.marks.values()].filter((m) => m.applied).map((m) => m.page))) {
         const pg = await pdf.getPage(pn);
         const tc = await pg.getTextContent();
-        for (const it of tc.items) if (it.str !== undefined && !(this.label && this.label.includes(it.str.trim())) && [...this.marks.values()].some((m) => m.page === pn && itemInMark(it, m.core ? { x0: m.core.x0 + 1, x1: m.core.x1 - 1, y0: m.core.y0, y1: m.core.y1 } : m))) { left++; }
+        for (const it of tc.items) if (it.str !== undefined && !(this.label && this.label.includes(it.str.trim())) && [...this.marks.values()].some((m) => m.applied && m.page === pn && itemInMark(it, m.core ? { x0: m.core.x0 + 1, x1: m.core.x1 - 1, y0: m.core.y0, y1: m.core.y1 } : m))) { left++; }
       }
     } finally { try { await task.destroy(); } catch { /* ignore */ } }
     return left;

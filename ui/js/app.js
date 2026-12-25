@@ -173,7 +173,7 @@ async function openOne(ref) {
     return;
   }
 
-  const tab = { id: ++tabSeq, ref, name: ref.name, size, pdf, meta: null, outline: undefined, search: null, baseBytes };
+  const tab = { id: ++tabSeq, ref, name: ref.name, size, pdf, meta: null, outline: undefined, search: null, baseBytes, savedBytes: null, readPdf: null, readFor: null };
   tab.view = new DocView($("viewerHost"), pdf, {
     zoom: settings.zoom, view: settings.view, spreadRtl: settings.spreadRtl,
     onPageChange: (n) => { if (tab === active) onPageChanged(n); },
@@ -191,7 +191,7 @@ async function openOne(ref) {
   });
   tab.redact = new RedactEdits(tab.view, {
     barHost: $("viewerHost"),
-    onChange: () => { renderTabs(); EUI.refreshToolstrip(); },
+    onChange: () => { tab.lastHist = "redact"; renderTabs(); EUI.refreshToolstrip(); },
     onToggle: () => EUI.refreshToolstrip(),
     toast: (m) => toast(m),
     segBoxAt: (num, x, y) => tab.edits.segBoxAt(num, x, y),
@@ -260,12 +260,34 @@ $("tabs").addEventListener("auxclick", (e) => {
   if (tb && e.button === 1) closeTab(tabs.find((x) => x.id === +tb.dataset.id));
 });
 
+/** Read mode shows the saved file (once there is one); Edit and Annotate work on the original with the pending changes. */
+async function syncDoc(tab) {
+  if (!tab) return;
+  const want = mode === "read" && tab.savedBytes ? await readPdfOf(tab) : tab.pdf;
+  if (want && tab === active || want === tab.pdf) tab.view.swapDocument(want || tab.pdf);
+}
+async function readPdfOf(tab) {
+  if (tab.readPdf && tab.readFor === tab.savedBytes) return tab.readPdf;
+  const bytes = tab.savedBytes;
+  const mine = (() => { try { return hasOurMarker(bytes) && !isEncrypted(bytes); } catch { return false; } })();
+  let view = bytes;
+  if (mine) { try { view = (await extractOurs(bytes)).base; } catch (e) { console.warn(e); } }   // our own comments are drawn by the comment layer
+  if (settings.fixLigatures !== false) { try { view = (await repairForReading(view)) || view; } catch (e) { console.warn(e); } }
+  let pdf;
+  try { pdf = await loadDocument(view.slice()).promise; } catch (e) { console.warn(e); return null; }
+  if (tab.readPdf) { try { tab.readPdf.destroy(); } catch { /* ignore */ } }
+  tab.readPdf = pdf; tab.readFor = bytes;
+  return pdf;
+}
+
 function activateTab(tab) {
   if (!tab) return;
   if (active && active !== tab) { FB.hide(); active.redact?.setActive(false); active.links?.setActive(false); }
   active = tab;
   for (const x of tabs) x.view.el.hidden = x !== tab;
   tab.view.show(true);
+  for (const x of tabs) x.redact?.setShown(mode === "edit" && x === tab);
+  syncDoc(tab);
   tab.ann.setActive(mode === "annotate");
   tab.edits.setActive(mode === "edit");
   $("welcome").hidden = true;
@@ -299,6 +321,8 @@ function closeTab(tab, force) {
   tab.thumbsEl?.remove();
   tab.thumbIo?.disconnect();
   tab.view.destroy();
+  try { tab.pdf.destroy(); } catch { /* ignore */ }
+  try { tab.readPdf?.destroy(); } catch { /* ignore */ }
   tabs.splice(i, 1);
   if (active === tab) {
     active = null;
@@ -510,6 +534,7 @@ function refreshHighlights(tab) {
 }
 
 function onTextLayer(tab, p) {
+  if (tab.redact && tab.view.pdf === tab.pdf) tab.redact.maskPage(p.num);   // hidden areas: their text leaves the program
   if (!tab.search) return;
   const marks = tab.search.highlight(p);
   if (marks.length && tab.pendingScroll) {
@@ -619,6 +644,8 @@ function mkFindBar() { return initFindBar({ host: $("viewerHost"), getTab: () =>
 function setMode(m) {
   if (m !== "edit") { FB.hide(); for (const x of tabs) { x.links?.setActive(false); x.redact?.setActive(false); } }
   mode = m;
+  for (const x of tabs) x.redact?.setShown(m === "edit" && x === active);
+  syncDoc(active);
   for (const x of tabs) { x.ann.setActive(m === "annotate" && x === active); if (m !== "annotate") x.ann.setTool("select"); x.edits.setActive(m === "edit" && x === active); }
   document.querySelectorAll(".modes button").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
   updateToolstrip();
@@ -707,7 +734,7 @@ const COMMANDS = {
   imgRotL: () => active?.edits.rotateImage(-1), imgRotR: () => active?.edits.rotateImage(1),
   imgFlipH: () => active?.edits.flipImage("h"), imgFlipV: () => active?.edits.flipImage("v"), imgCrop: () => active?.edits.toggleCrop(),
   ...Object.fromEntries(Object.entries(AUI.TOOL_CMD).map(([tool, id]) => [id, () => toolCmd(tool)])),
-  undo: () => (mode === "edit" ? ((active?.redact.active && active.redact.undo()) || active?.edits.undo()) : active?.ann.undo()), redo: () => (mode === "edit" ? ((active?.redact.active && active.redact.redo()) || active?.edits.redo()) : active?.ann.redo()),
+  undo: () => (mode === "edit" ? histStep(active, "undo") : active?.ann.undo()), redo: () => (mode === "edit" ? histStep(active, "redo") : active?.ann.redo()),
   save: () => saveTab(active, {}), saveAs: () => saveTab(active, { as: true }), saveFlat: () => saveTab(active, { flat: true }),
   deleteSel: () => (mode === "edit" ? active?.edits.removeSelected() : active?.ann.removeSelected()),
   duplicateSel: () => (mode === "edit" ? active?.edits.duplicateSelected() : active?.ann.selected && active.ann.duplicate(active.ann.sel)),
@@ -739,15 +766,22 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
       path = await platform.savePdfDialog(flat ? (tab.ref.path || tab.name) : tab.name);
       if (!path) return;
     }
-    const edits = tab.edits.list();
+    let edits = tab.edits.list();
     const redactEdits = tab.redact.count() && !flat ? await tab.redact.data() : null;
-    if (redactEdits && edits.some((e) => redactEdits.marks.some((m) => m.page === e.page && e.x0 < m.x1 && e.x1 > m.x0 && (e.baseline - e.size * 0.3) < m.y1 && (e.baseline + e.size) > m.y0))) { toast(t("redactEditConflict")); return; }
+    let droppedEdits = 0;
+    if (redactEdits) {     // text written inside a hidden area must not survive: such edits are not written (the area wins)
+      const inside = (e) => redactEdits.marks.some((m) => m.page === e.page && e.x0 < m.x1 && e.x1 > m.x0 && (e.baseline - e.size * 0.3) < m.y1 && (e.baseline + e.size) > m.y0);
+      const keep = edits.filter((e) => !inside(e)); droppedEdits = edits.length - keep.length; edits = keep;
+    }
     const out = await buildPdf(tab.baseBytes, tab.ann.items, tab.ann.imgs, { flattenAll: flat, edits, imageEdits: tab.edits.imageEdits(), linkEdits: tab.links.changes(), redactEdits });
     const covered = (out.editReport || []).filter((r) => r.covered).length;
     const fb = (out.editReport && out.editReport.fallbacks) || [];
     const where = await platform.writeBytes(path, out);
     if (flat) { toast(t("flatDone")); return; }
     tab.ann.dirty = false; tab.edits.dirty = false; tab.links.markSaved(); tab.redact.markSaved();
+    if (droppedEdits) setTimeout(() => toast(t("redactEditDropped", { n: droppedEdits })), 600);
+    tab.savedBytes = out; syncDoc(tab);                 // Read mode now shows what was saved
+    if (tab.redact.pending()) setTimeout(() => toast(t("redPendingWarn", { n: tab.redact.pending() })), 1200);
     if (as && platform.isTauri) {
       tab.ref = { name: where.split(/[\\/]/).pop(), path: where }; tab.name = tab.ref.name; updateTitle();
     }
@@ -761,6 +795,13 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
     }
     if (fb.length) setTimeout(() => toast(t("editFontFallback", { f: fb.join("، ") })), covered ? 4200 : 1800);
   } catch (e) { console.error(e); toast(t("saveFailed", { e: e.message || e })); }
+}
+
+/** Edit mode keeps two histories (text/pictures and redactions): undo goes to the one that changed last. */
+function histStep(tab, what) {
+  if (!tab) return;
+  const order = tab.lastHist === "redact" ? ["redact", "edits"] : ["edits", "redact"];
+  for (const k of order) { if ((k === "redact" ? tab.redact : tab.edits)[what]()) { tab.lastHist = k; return; } }
 }
 
 function run(id) { const f = COMMANDS[id]; if (f) f(); }

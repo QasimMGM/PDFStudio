@@ -3,8 +3,8 @@ import { addStrings } from "./i18n.js";
 
 addStrings({
   toolRedact: "إخفاء", rbFind: "ابحث لإخفاء النتائج…", rbLabel: "نص على المربع (اختياري)", rbFill: "اللون", rbSkip: "تجاوز", rbHideState: "إخفاء", rbOne: "إخفاء هذه فقط", rbAll: "إخفاء كل غير المتجاوز",
-  rbStat: "إخفاء {h} (تجاوز {s})", rbMarks: "{n} منطقة إخفاء — تُطبَّق عند الحفظ", rbHint: "اسحب مستطيلًا أو انقر سطرًا لتحديد منطقة، أو ابحث عن كلمة. تُطبَّق عند الحفظ.",
-  redPending: "{n} منطقة إخفاء بانتظار الحفظ",
+  rbStat: "إخفاء {h} (تجاوز {s})", rbMarks: "رُسمت {n} منطقة — اضغط «إخفاء المناطق المرسومة» لتنفيذها", rbApply: "إخفاء المناطق المرسومة", redPendingWarn: "تنبيه: {n} منطقة مرسومة لم تُنفَّذ بعد ولم تُحفظ في الملف. افتح أداة الإخفاء واضغط «إخفاء المناطق».", rbHint: "اسحب مستطيلًا أو انقر سطرًا لتحديد منطقة، أو ابحث عن كلمة.",
+  redactEditDropped: "{n} تعديل نصي يقع داخل منطقة إخفاء لم يُكتب في الملف (الإخفاء أولى).",
   redactEditConflict: "نص عدّلتَه يقع داخل منطقة إخفاء. احفظ التعديلات أولًا ثم أضف الإخفاء، أو انقل المنطقة.", redactDone: "أُخفي {t} عنصر نص و{p} صورة، ولم يبقَ نص داخل المناطق.",
   redactPics: "{n} صورة لم يمكن مسح بكسلاتها وبقيت مغطّاة فقط.", redactLeak: "تحذير: بقي {n} عنصر نص داخل مناطق الإخفاء. لا تعتمد على الملف.", redactNoCheck: "(تعذّر الفحص بعد الحفظ)",
   toolLink: "رابط", linkWeb: "رابط ويب / بريد", linkPage: "صفحة في هذا الملف", linkUrlPh: "https://… أو بريد إلكتروني", linkPagePh: "رقم الصفحة (1–{n})", linkApply: "تطبيق", linkDelete: "حذف الرابط",
@@ -29,8 +29,8 @@ addStrings({
   editUndoHint: "التراجع والإعادة يعملان على تعديلات النص.",
 }, {
   toolRedact: "Redact", rbFind: "Search to hide results…", rbLabel: "Text on the box (optional)", rbFill: "Colour", rbSkip: "Skip", rbHideState: "Hide", rbOne: "Hide this one only", rbAll: "Hide all not skipped",
-  rbStat: "Hide {h} (skip {s})", rbMarks: "{n} redaction area(s) — applied when saving", rbHint: "Drag a rectangle or click a line to mark an area, or search for a word. Applied when saving.",
-  redPending: "{n} redaction(s) waiting to be saved",
+  rbStat: "Hide {h} (skip {s})", rbMarks: "{n} area(s) drawn — press “Hide drawn areas” to apply", rbApply: "Hide drawn areas", redPendingWarn: "Note: {n} drawn area(s) were not applied and are not in the saved file. Open the redact tool and press “Hide drawn areas”.", rbHint: "Drag a rectangle or click a line to mark an area, or search for a word.",
+  redactEditDropped: "{n} text edit(s) inside a hidden area were not written (hiding wins).",
   redactEditConflict: "A text you edited lies inside a redaction area. Save the edits first, then add the redaction, or move the area.", redactDone: "Hid {t} text item(s) and {p} picture(s); no text is left inside the areas.",
   redactPics: "{n} picture(s) could not have their pixels wiped and are only covered.", redactLeak: "Warning: {n} text item(s) are still inside the redaction areas. Do not rely on this file.", redactNoCheck: "(could not check after saving)",
   toolLink: "Link", linkWeb: "Web address / email", linkPage: "Page in this file", linkUrlPh: "https://… or an email address", linkPagePh: "Page number (1–{n})", linkApply: "Apply", linkDelete: "Delete link",

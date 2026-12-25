@@ -333,10 +333,10 @@ export class DocView {
   }
 
   async #renderPage(p) {
-    const scale = this.scale, rot = this.rotation;
+    const scale = this.scale, rot = this.rotation, doc = this.pdf;
     let page;
-    try { page = await this.pdf.getPage(p.num); } catch { return; }
-    if (this.destroyed || scale !== this.scale || rot !== this.rotation) return;
+    try { page = await doc.getPage(p.num); } catch { return; }
+    if (this.destroyed || doc !== this.pdf || scale !== this.scale || rot !== this.rotation) return;
     const viewport = page.getViewport({ scale: scale * PX, rotation: (page.rotate + rot) % 360 });
     let dpr = window.devicePixelRatio || 1;
     const px = viewport.width * viewport.height * dpr * dpr;
@@ -350,7 +350,7 @@ export class DocView {
     try { await task.promise; }
     catch (e) { p.task = null; if (e && e.name !== "RenderingCancelledException") console.warn(e); return; }
     p.task = null;
-    if (this.destroyed) return;
+    if (this.destroyed || doc !== this.pdf) return;
     if (scale !== this.scale || rot !== this.rotation) { this.#scheduleRender(); return; }
     const loading = p.div.querySelector(".page-loading");
     if (loading) loading.remove();
@@ -457,6 +457,40 @@ export class DocView {
     p.items = p.tc.items.filter((it) => it.str !== undefined);
     p.model = buildModel(p.items);
     return p.model;
+  }
+
+  /** Change the text of items: fn(item) gives the new string, or undefined to leave the item as it was in the file. */
+  maskText(num, fn) {
+    const p = this.pages[num - 1];
+    if (!p || !p.items) return false;
+    let ch = false;
+    p.items.forEach((it, i) => {
+      const base = it._s !== undefined ? it._s : it.str;
+      const was = it.str;
+      const o = { ...it, str: base };
+      const ns = base ? fn(o, p.tc && p.tc.styles) : undefined;
+      if (ns !== undefined && ns !== base) { if (it._s === undefined) it._s = base; it.str = ns; }
+      else if (it._s !== undefined) { it.str = it._s; delete it._s; }
+      if (it.str !== was) { ch = true; if (p.textDivs && p.textDivs[i]) p.textDivs[i].textContent = it.str; }
+    });
+    if (ch) p.model = buildModel(p.items);
+    return ch;
+  }
+
+  /** Show another copy of the same document (the saved file in Read mode, the working one otherwise). */
+  swapDocument(pdf) {
+    if (pdf === this.pdf) return;
+    this.pdf = pdf;
+    this.renderQueue.clear();
+    for (const p of this.pages) {
+      try { p.task?.cancel(); } catch { /* ignore */ }
+      p.task = null;
+      p.canvas?.remove(); p.canvas = null; p.renderedScale = 0;
+      p.textDiv?.remove(); p.textDiv = null; p.textKey = ""; p.textDivs = null;
+      p.linkDiv?.remove(); p.linkDiv = null; p.links = null;
+      p.tc = null; p.items = null; p.model = null;
+    }
+    this.#scheduleRender();
   }
 
   show(v) { this.el.hidden = !v; if (v) this.#applyZoom(this.zoomMode, null, true); }
