@@ -46,7 +46,7 @@ export function renderToolstrip(el) {
       <button class="tool" data-act="undo" title="${esc(tip("undo"))}">${icon("undo")}</button>
       <button class="tool" data-act="redo" title="${esc(tip("redo"))}">${icon("redo")}</button></div>
      <span class="grow"></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>
-     <button class="secondary" data-act="save">${icon("save")}<span>${esc(t("save"))}</span></button>
+     <button class="secondary" data-act="save" title="${esc(tip("save"))}">${icon("save")}<span>${esc(t("save"))}</span></button>
      <button class="secondary" data-act="saveAs" title="${esc(tip("saveAs"))}">${icon("copy")}<span>${esc(t("saveAs").replace("…", ""))}</span></button>
      <button class="secondary" data-act="saveFlat" title="${esc(tip("saveFlat"))}">${esc(t("saveFlat").replace("…", ""))}</button>`;
   el.onclick = (e) => { const b = e.target.closest("button"); if (b && b.dataset.act) C.run(b.dataset.act); };

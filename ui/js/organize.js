@@ -294,7 +294,7 @@ async function opMoveSection(dir) {
   finish();
   scrollToSec(s.id);
 }
-function opSelectAll() { const s = activeSec(); if (!s) return; sel = new Set(s.pages.map((p) => p.uid)); anchor = s.pages[0]?.uid ?? null; render(); }
+function opSelectAll() { const s = activeSec(); if (!s) return; sel = new Set(s.pages.map((p) => p.uid)); anchor = s.pages[0]?.uid ?? null; paintSel(); C.afterChange(); }
 function opPick(secId, text) {
   const s = secById(secId); if (!s) return;
   const digits = text.replace(/[٠-٩]/g, (d) => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/[،;؛]/g, ",");
@@ -307,7 +307,7 @@ function opPick(secId, text) {
     if (a > b) [a, b] = [b, a];
     for (let k = Math.max(1, a); k <= Math.min(n, b); k++) ns.add(s.pages[k - 1].uid);
   }
-  sel = ns; activeSid = s.id; anchor = null; render();
+  sel = ns; activeSid = s.id; anchor = null; paintSel(); C.afterChange();
 }
 
 /** Move (or copy) the selected pages into a section at `index`, or into a brand-new file when `target.kind === "new"`. */
@@ -375,7 +375,7 @@ export function cmd(id) {
     case "view": C.settings.orgView = C.settings.orgView === "grid" ? "strip" : "grid"; C.saveSettings(); render(); C.afterChange(); return;
     case "undo": return undo();
     case "redo": return redo();
-    case "esc": sel.clear(); marker = null; render(); C.afterChange(); return;
+    case "esc": sel.clear(); marker = null; paintSel(); C.afterChange(); return;
   }
 }
 async function addFile() {
@@ -405,11 +405,15 @@ export function renderToolstrip(el) {
       <input id="orgSize" type="range" min="80" max="240" step="5" title="${esc(t("orgSize"))}" aria-label="${esc(t("orgSize"))}">
     </div>
     <span class="grow"></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>
-    <button class="secondary" data-oact="saveAll">${icon("save")}<span>${esc(t("save"))}</span></button>`;
+    <button class="secondary" data-oact="saveAll" title="${esc(tip("save", "save"))}">${icon("save")}<span>${esc(t("save"))}</span></button>`;
   el.onclick = (e) => { const x = e.target.closest("button"); if (!x || !x.dataset.oact) return; if (x.dataset.oact === "saveAll") saveSection(activeSec()); else cmd(x.dataset.oact); };
   const sz = el.querySelector("#orgSize");
   sz.value = C.settings.orgSize || 130;
-  sz.oninput = () => { C.settings.orgSize = +sz.value; C.saveSettings(); $("orgView").style.setProperty("--pgw", sz.value + "px"); };
+  let szT = 0;
+  sz.oninput = () => {
+    C.settings.orgSize = +sz.value; C.saveSettings(); $("orgView").style.setProperty("--pgw", sz.value + "px");
+    clearTimeout(szT); szT = setTimeout(() => render(), 350);          // sharper thumbnails for the new size
+  };
   refreshToolstrip();
 }
 export function refreshToolstrip() {
@@ -506,7 +510,8 @@ export function render() {
         <button class="icon-btn small" data-hact="save" title="${esc(t("save"))}">${icon("save")}</button>
         <button class="icon-btn small" data-hact="close" title="${esc(t("closeTab"))}">${icon("close")}</button>
       </header>
-      <div class="org-pages${mk && mk.sid === s.id && !s.pages.length ? " mk-empty" : ""}">${pages}</div>
+      <div class="org-pages${mk && mk.sid === s.id && !s.pages.length ? " mk-empty" : ""}"${grid && s.maxH ? ` style="max-height:${s.maxH}px"` : ""}>${pages}</div>
+      <div class="org-resize" data-sid="${s.id}" title="${esc(t("orgResize"))}"></div>
     </section>`;
   }).join("") + `<div class="org-newzone">${esc(t("orgNewZone"))}</div>`;
   body.scrollTop = keepScroll;
@@ -522,9 +527,11 @@ export function render() {
   refreshToolstrip();
 }
 
+const bucket = () => Math.min(520, Math.max(128, Math.ceil(((C.settings.orgSize || 130) * Math.min(2, window.devicePixelRatio || 1) * 1.25) / 64) * 64));
 const inflight = new Map();         // key -> promise of the rendered bitmap (one render per page/rotation at a time)
 async function bitmapFor(p) {
-  const key = `${p.src.id}:${p.idx}:${p.rot}`;
+  const bw = bucket();
+  const key = `${p.src.id}:${p.idx}:${p.rot}:${bw}`;
   if (bitmaps.has(key)) return bitmaps.get(key);
   if (inflight.has(key)) return inflight.get(key);
   const job = (async () => {
@@ -535,8 +542,7 @@ async function bitmapFor(p) {
         const rot = (page.rotate + p.rot) % 360;
         const v0 = page.getViewport({ scale: 1, rotation: rot });
         if (!dims.has(p.src.id + ":" + p.idx)) { const u = page.getViewport({ scale: 1 }); dims.set(p.src.id + ":" + p.idx, [u.width, u.height]); }
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
-        const vp = page.getViewport({ scale: (260 * dpr) / v0.width, rotation: rot });
+        const vp = page.getViewport({ scale: bw / v0.width, rotation: rot });
         const bmp = document.createElement("canvas");
         bmp.width = Math.floor(vp.width); bmp.height = Math.floor(vp.height);
         const ctx = bmp.getContext("2d", { alpha: false }); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, bmp.width, bmp.height);
@@ -611,16 +617,16 @@ export function bind() {
     const grip = e.target.closest(".org-grip");
     if (grip) { startSecDrag(e, +grip.closest(".org-sec").dataset.sid); return; }
     if (e.target.closest("button, input, label, select")) return;
+    const rh = e.target.closest(".org-resize");
+    if (rh) { startResize(e, +rh.dataset.sid); return; }
+    const onBar = (el) => {                        // a press on an element's own scroll bar must only scroll
+      const r = el.getBoundingClientRect(), ox = e.clientX - r.left, oy = e.clientY - r.top;
+      return ox < el.clientLeft || ox > el.clientLeft + el.clientWidth || oy < el.clientTop || oy > el.clientTop + el.clientHeight;
+    };
     const rowEl = e.target.closest(".org-pages");
-    if (rowEl && e.target === rowEl) {            // a press on the row's own scroll bar must only scroll
-      const r = rowEl.getBoundingClientRect();
-      if (e.clientY - r.top > rowEl.clientHeight) return;
-    }
+    if (rowEl && e.target === rowEl && onBar(rowEl)) return;
     const bodyEl = e.target.closest(".org-body");
-    if (bodyEl && e.target === bodyEl) {          // the vertical scroll bar of the whole view
-      const r = bodyEl.getBoundingClientRect(), ox = e.clientX - r.left;
-      if (ox < bodyEl.clientLeft || ox > bodyEl.clientLeft + bodyEl.clientWidth) return;
-    }
+    if (bodyEl && e.target === bodyEl && onBar(bodyEl)) return;
     if (e.target.closest(".org-head")) {          // the bar of a file: just select the file (no page, no insertion line)
       const he = e.target.closest(".org-sec");
       activeSid = +he.dataset.sid; sel = new Set(); marker = null; paintSel(); C.afterChange();
@@ -632,6 +638,10 @@ export function bind() {
     if (pg) { startPageDown(e, +pg.dataset.uid, se); return; }
     if (e.target.closest(".org-body")) startBand(e, se);
   });
+  host.addEventListener("dblclick", (e) => {
+    const rh = e.target.closest(".org-resize"); if (!rh) return;
+    const s = secById(+rh.dataset.sid); if (s) { s.maxH = 0; rh.parentElement.querySelector(".org-pages").style.maxHeight = ""; }
+  });
   host.addEventListener("click", (e) => {
     const hb = e.target.closest("[data-hact]");
     if (!hb) return;
@@ -642,6 +652,35 @@ export function bind() {
     if (e.target.classList?.contains("org-pick") && e.key === "Enter") { e.preventDefault(); opPick(+e.target.closest(".org-sec").dataset.sid, e.target.value); }
   });
   host.addEventListener("focusin", (e) => { const se = e.target.closest?.(".org-sec"); if (se && +se.dataset.sid !== activeSid) { activeSid = +se.dataset.sid; host.querySelectorAll(".org-sec").forEach((x) => x.classList.toggle("active", x === se)); C.afterChange(); } });
+}
+
+/** While dragging, the view scrolls by itself when the pointer nears an edge (whole view, the file's row, or the file's inner list). */
+function makeAuto(tick) {
+  let raf = 0, x = 0, y = 0;
+  const zone = 60;
+  const frame = () => {
+    raf = requestAnimationFrame(frame);
+    const body = $("orgBody"); if (!body) return;
+    let moved = false;
+    const br = body.getBoundingClientRect();
+    const speed = (d) => Math.ceil(Math.min(1, (zone - d) / zone) * 26);
+    if (y > br.bottom - zone && y <= br.bottom + 40) { const b0 = body.scrollTop; body.scrollTop += speed(Math.max(0, br.bottom - y)); moved ||= body.scrollTop !== b0; }
+    else if (y < br.top + zone && y >= br.top - 40) { const b0 = body.scrollTop; body.scrollTop -= speed(Math.max(0, y - br.top)); moved ||= body.scrollTop !== b0; }
+    const el = document.elementFromPoint(x, y)?.closest(".org-pages");
+    if (el) {
+      const r = el.getBoundingClientRect();
+      if (el.scrollWidth > el.clientWidth) {
+        if (x < r.left + zone) { const b0 = el.scrollLeft; el.scrollLeft -= speed(Math.max(0, x - r.left)); moved ||= el.scrollLeft !== b0; }
+        else if (x > r.right - zone) { const b0 = el.scrollLeft; el.scrollLeft += speed(Math.max(0, r.right - x)); moved ||= el.scrollLeft !== b0; }
+      }
+      if (el.scrollHeight > el.clientHeight + 2 && getComputedStyle(el).overflowY !== "visible") {
+        if (y < r.top + 30) { const b0 = el.scrollTop; el.scrollTop -= speed(Math.max(0, y - r.top) * 2); moved ||= el.scrollTop !== b0; }
+        else if (y > r.bottom - 30) { const b0 = el.scrollTop; el.scrollTop += speed(Math.max(0, r.bottom - y) * 2); moved ||= el.scrollTop !== b0; }
+      }
+    }
+    if (moved) tick(x, y);
+  };
+  return { set(nx, ny) { x = nx; y = ny; }, start() { if (!raf) raf = requestAnimationFrame(frame); }, stop() { cancelAnimationFrame(raf); raf = 0; } };
 }
 
 function startPageDown(e, uid, se) {
@@ -658,6 +697,7 @@ function startPageDown(e, uid, se) {
   marker = null;
   paintSel(); C.afterChange();
   const st = { x: e.clientX, y: e.clientY, drag: false, ghost: null, tg: null };
+  const auto = makeAuto((x, y) => { st.tg = targetAt(x, y); showDrop(st.tg); });
   const move = (ev) => {
     if (!st.drag) {
       if (Math.hypot(ev.clientX - st.x, ev.clientY - st.y) < 6) return;
@@ -665,54 +705,79 @@ function startPageDown(e, uid, se) {
       st.drag = true;
       const g = document.createElement("div"); g.className = "org-ghost"; g.textContent = sel.size > 1 ? String(sel.size) : "1";
       document.body.append(g); st.ghost = g;
-      $("orgView").classList.add("dragging");
+      $("orgView").classList.add("dragging"); auto.start();
     }
+    auto.set(ev.clientX, ev.clientY);
     st.ghost.style.left = ev.clientX + 12 + "px"; st.ghost.style.top = ev.clientY + 12 + "px";
     st.ghost.classList.toggle("copy", ev.ctrlKey);
     st.tg = targetAt(ev.clientX, ev.clientY);
     showDrop(st.tg);
   };
   const up = (ev) => {
-    window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("keydown", esc2, true);
+    auto.stop(); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("keydown", esc2, true);
     if (st.drag) {
       st.ghost.remove(); $("orgView").classList.remove("dragging"); showDrop(null);
       opDrop(st.tg, ev.ctrlKey);
     } else if ((e.ctrlKey || e.metaKey) && wasSel) { sel.delete(uid); paintSel(); C.afterChange(); }
     else if (!e.ctrlKey && !e.shiftKey && wasSel && sel.size > 1) { sel = new Set([uid]); paintSel(); C.afterChange(); }
   };
-  const esc2 = (ev) => { if (ev.key === "Escape") { st.drag = false; st.tg = null; st.ghost?.remove(); $("orgView").classList.remove("dragging"); showDrop(null); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("keydown", esc2, true); ev.stopPropagation(); } };
+  const esc2 = (ev) => { if (ev.key === "Escape") { auto.stop(); st.drag = false; st.tg = null; st.ghost?.remove(); $("orgView").classList.remove("dragging"); showDrop(null); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); window.removeEventListener("keydown", esc2, true); ev.stopPropagation(); } };
   window.addEventListener("pointermove", move); window.addEventListener("pointerup", up); window.addEventListener("keydown", esc2, true);
 }
+/** Selection, active file and insertion line are shown by toggling classes only: the thumbnails are never rebuilt for them. */
 function paintSel() {
   const host = $("orgView");
   host.querySelectorAll(".org-pg").forEach((el) => el.classList.toggle("sel", sel.has(+el.dataset.uid)));
   host.querySelectorAll(".org-sec").forEach((el) => el.classList.toggle("active", +el.dataset.sid === activeSid));
   host.querySelectorAll(".mk-before,.mk-after").forEach((el) => el.classList.remove("mk-before", "mk-after"));
+  if (!marker) return;
+  const se = host.querySelector(`.org-sec[data-sid="${marker.sid}"]`); if (!se) return;
+  const pgs = se.querySelectorAll(".org-pg");
+  if (marker.index < pgs.length) pgs[marker.index].classList.add("mk-before");
+  else if (pgs.length) pgs[pgs.length - 1].classList.add("mk-after");
 }
 
 function startBand(e, se) {
-  const host = $("orgView");
-  const st = { x: e.clientX, y: e.clientY, on: false, el: null };
+  const host = $("orgView"), body = $("orgBody");
+  const st = { x: e.clientX, y: e.clientY, on: false, el: null, px: e.clientX, py: e.clientY, sy: body.scrollTop };
   const base = (e.ctrlKey || e.metaKey) ? new Set(sel) : new Set();
-  const move = (ev) => {
-    if (!st.on) {
-      if (Math.hypot(ev.clientX - st.x, ev.clientY - st.y) < 5) return;
-      st.on = true; st.el = document.createElement("div"); st.el.className = "org-band"; document.body.append(st.el);
-    }
-    const l = Math.min(st.x, ev.clientX), tp = Math.min(st.y, ev.clientY), r = Math.max(st.x, ev.clientX), b = Math.max(st.y, ev.clientY);
+  const draw = () => {
+    const ay = st.y - (body.scrollTop - st.sy);             // the start point stays on the same spot of the content
+    const l = Math.min(st.x, st.px), tp = Math.min(ay, st.py), r = Math.max(st.x, st.px), b = Math.max(ay, st.py);
     Object.assign(st.el.style, { left: l + "px", top: tp + "px", width: r - l + "px", height: b - tp + "px" });
     const ns = new Set(base);
     host.querySelectorAll(".org-pg").forEach((el) => { const q = el.getBoundingClientRect(); if (q.left < r && q.right > l && q.top < b && q.bottom > tp) ns.add(+el.dataset.uid); });
     sel = ns; paintSel();
   };
+  const auto = makeAuto(() => draw());
+  const move = (ev) => {
+    st.px = ev.clientX; st.py = ev.clientY; auto.set(ev.clientX, ev.clientY);
+    if (!st.on) {
+      if (Math.hypot(ev.clientX - st.x, ev.clientY - st.y) < 5) return;
+      st.on = true; st.el = document.createElement("div"); st.el.className = "org-band"; document.body.append(st.el); auto.start();
+    }
+    draw();
+  };
   const up = (ev) => {
-    window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+    auto.stop(); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
     if (st.on) { st.el.remove(); C.afterChange(); return; }
     // a plain click on empty space: clear the selection and put the insertion line in the nearest gap
     if (!(e.ctrlKey || e.metaKey)) sel = new Set();
     if (se) { const s = secById(+se.dataset.sid); if (s && !s.locked) marker = { sid: s.id, index: nearestGap(se, ev.clientX, ev.clientY) }; } else marker = null;
-    render(); C.afterChange();
+    paintSel(); C.afterChange();
   };
+  window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
+}
+
+/** Drag the bottom edge of a file (grid view): shorter file, its own vertical scroll bar. Double-click = full height again. */
+function startResize(e, sid) {
+  e.preventDefault();
+  const s = secById(sid); if (!s) return;
+  const row = $("orgView").querySelector(`.org-sec[data-sid="${sid}"] .org-pages`);
+  const y0 = e.clientY, h0 = row.getBoundingClientRect().height;
+  const full = row.scrollHeight;
+  const move = (ev) => { const h = Math.max(90, Math.min(full, h0 + ev.clientY - y0)); s.maxH = h >= full - 2 ? 0 : Math.round(h); row.style.maxHeight = s.maxH ? s.maxH + "px" : ""; };
+  const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
   window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
 }
 

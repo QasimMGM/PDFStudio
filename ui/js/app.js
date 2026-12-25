@@ -19,6 +19,7 @@ import { initFindBar } from "./findbar.js";
 import { LinkEdits } from "./link-edit.js";
 import { RedactEdits } from "./redact.js";
 import * as ORG from "./organize.js";
+import { initTooltips } from "./tooltip.js";
 import "./strings-org.js";
 import { hasOurMarker, isEncrypted, extractOurs, buildPdf } from "./annot-save.js";
 
@@ -100,9 +101,19 @@ function applyTheme() {
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (settings.theme === "system") applyTheme(); });
 
+/** Quick-tooltip texts (with the current shortcut) for the buttons written in index.html. */
+function applyTitles() {
+  const tip = (key, id) => t(key) + (shortcutOf(id) ? `  (${comboLabel(shortcutOf(id))})` : "");
+  document.querySelectorAll(".modes button").forEach((b) => { const id = { read: "modeRead", annotate: "modeAnnotate", edit: "modeEdit", organize: "modeOrganize" }[b.dataset.mode]; b.title = tip(id, id); });
+  $("btnPalette").title = tip("cmdPlaceholder", "palette");
+  $("btnOpen").title = tip("open", "open");
+  document.querySelectorAll("#viewModes button").forEach((b) => { const id = { single: "viewSingle", continuous: "viewContinuous", spread: "viewSpread" }[b.dataset.view]; b.title = tip(id, id); });
+  $("sbZoom").title = t("zoom");
+}
 function applyLanguage() {
   setLang(settings.lang);
   applyI18n();
+  applyTitles();
   FB.relabel(); for (const x of tabs) x.redact?.relabel();
   $("kbdPalette").textContent = comboLabel(shortcutOf("palette")) || "";
   $("kbdPalette").hidden = !shortcutOf("palette");
@@ -209,7 +220,7 @@ async function openOne(ref, o = {}) {
   tab.view.el.hidden = true;
   if (o.replace) {
     const at = tabs.indexOf(o.replace);
-    tab.orgDirty = !!o.orgDirty;
+    tab.orgDirty = !!o.orgDirty; tab.mode = o.replace.mode;
     const wasActive = active === o.replace;
     disposeTab(o.replace); o.replace.replacedBy = tab;
     if (at < 0) tabs.push(tab); else tabs.splice(at, 1, tab);
@@ -283,12 +294,22 @@ $("tabs").addEventListener("click", (e) => {
   const c = e.target.closest("[data-close]");
   if (c) { closeTab(tabs.find((x) => x.id === +c.dataset.close)); return; }
   const tb = e.target.closest(".tab");
-  if (tb) activateTab(tabs.find((x) => x.id === +tb.dataset.id));
+  if (tb) switchTab(tabs.find((x) => x.id === +tb.dataset.id));
 });
 $("tabs").addEventListener("auxclick", (e) => {
   const tb = e.target.closest(".tab");
   if (tb && e.button === 1) closeTab(tabs.find((x) => x.id === +tb.dataset.id));
 });
+
+/** Go to another file: it comes back in the mode it was last used in. From Pages mode it opens in Read mode. */
+function switchTab(tab) {
+  if (!tab) return;
+  if (mode === "organize") { activateTab(tab); setMode("read"); return; }
+  if (tab === active) return;
+  activateTab(tab);
+  const m = tab.mode || "read";
+  if (m !== mode) setMode(m);
+}
 
 /** Read mode shows the saved file (once there is one); Edit and Annotate work on the original with the pending changes. */
 async function syncDoc(tab) {
@@ -371,7 +392,7 @@ function closeTab(tab, force) {
   if (active === tab) {
     active = null;
     const next = tabs[i] || tabs[i - 1];
-    if (next) activateTab(next);
+    if (next) { activateTab(next); if (mode !== "organize" && (next.mode || "read") !== mode) setMode(next.mode || "read"); }
     else showWelcome();
   } else renderTabs();
 }
@@ -698,6 +719,7 @@ function applyOrgView() {
 }
 function setModeNow(m) {
   const prev = mode;
+  if (m !== "organize" && active) active.mode = m;
   if (prev === "organize" && m !== "organize") ORG.leave();
   if (m !== "edit") { FB.hide(); for (const x of tabs) { x.links?.setActive(false); x.redact?.setActive(false); } }
   mode = m;
@@ -759,8 +781,8 @@ const COMMANDS = {
   open: openDialog,
   closeTab: () => active && closeTab(active),
   goHome: () => goHome(),
-  nextTab: () => { if (tabs.length > 1) activateTab(tabs[(tabs.indexOf(active) + 1) % tabs.length]); },
-  prevTab: () => { if (tabs.length > 1) activateTab(tabs[(tabs.indexOf(active) - 1 + tabs.length) % tabs.length]); },
+  nextTab: () => { if (tabs.length > 1) switchTab(tabs[(tabs.indexOf(active) + 1) % tabs.length]); },
+  prevTab: () => { if (tabs.length > 1) switchTab(tabs[(tabs.indexOf(active) - 1 + tabs.length) % tabs.length]); },
   find: () => { setSideCollapsed(false); setSidePanel("search"); $("searchInput").focus(); $("searchInput").select(); },
   palette: () => openPalette(),
   zoomIn: () => active?.view.zoomBy(1.25),
@@ -1222,6 +1244,7 @@ platform.onFileDrop((refs) => { if (refs.length) openRefs(refs); }, (on) => { $(
     saveTab: (x) => saveTab(x, {}), closeTab: (x, force) => closeTab(x, force),
   });
   ORG.bind();
+  initTooltips();
   applyIcons();
   applyTheme();
   applyLanguage();

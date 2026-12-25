@@ -610,3 +610,13 @@ body.link-mode .edit-layer { pointer-events: none; }
 .org-seg button { border: none; background: none; color: var(--text); padding: 5px 12px; font-size: 13px; }
 .org-seg button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .org-seg button + button { border-inline-start: 1px solid var(--border); }
+.org-resize { display: none; height: 8px; cursor: ns-resize; position: relative; }
+.org-resize::after { content: ""; position: absolute; left: 40%; right: 40%; top: 3px; height: 2px; border-radius: 2px; background: var(--border); }
+.org-resize:hover::after { background: var(--accent); }
+#orgView.grid .org-resize { display: block; }
+#orgView.grid .org-pages[style*="max-height"] { overflow-y: auto; overflow-x: hidden; }
+.org-box { transform: translateZ(0); }
+.org-pg:hover { background: none; box-shadow: 0 0 0 1px var(--border); }
+.org-pg.sel:hover { background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent); }
+#pvtip { position: fixed; z-index: 100000; max-width: 320px; padding: 5px 9px; border-radius: 6px; background: #1f2937; color: #fff; font-size: 12px; line-height: 1.4; pointer-events: none; box-shadow: 0 2px 8px rgba(0,0,0,.3); white-space: pre-line; }
+#pvtip[hidden] { display: none; }
