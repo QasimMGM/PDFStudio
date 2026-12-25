@@ -567,3 +567,4 @@ body.link-mode .edit-layer { pointer-events: none; }
 #redbar .rb-txt:disabled { opacity: .45; }
 .red-layer .rm.ap { background: color-mix(in srgb, var(--rf, #000) 72%, transparent); }
 .red-layer .rm.ap.sel { background: color-mix(in srgb, var(--rf, #000) 80%, transparent); }
+.quit-list { margin: 8px 0 0; padding-inline-start: 20px; max-height: 180px; overflow: auto; font-size: 13px; }

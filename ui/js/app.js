@@ -235,7 +235,9 @@ $("recentList").addEventListener("click", (e) => {
 
 // ===================================================================== tabs
 let homeOpen = false;   // the "Home" tab (the welcome screen) sits first in the tab bar once opened
+const isDirtyTab = (x) => !!(x.ann?.dirty || x.edits?.dirty || x.links?.dirty || x.redact?.dirty);
 function renderTabs() {
+  platform.setDirty(tabs.some(isDirtyTab));
   const home = homeOpen ? `<div class="tab home${active ? "" : " active"}" role="tab" aria-selected="${!active}" data-home="1">
       <span class="tab-name">${esc(t("homeTab"))}</span>
       <button class="tab-close" data-close-home="1" aria-label="${esc(t("closeTab"))}" title="${esc(t("closeTab"))}">${icon("close")}</button>
@@ -764,7 +766,7 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
     if (!flat && !as && tab.ref.path) path = tab.ref.path;
     else {
       path = await platform.savePdfDialog(flat ? (tab.ref.path || tab.name) : tab.name);
-      if (!path) return;
+      if (!path) return false;
     }
     let edits = tab.edits.list();
     const redactEdits = tab.redact.count() && !flat ? await tab.redact.data() : null;
@@ -777,7 +779,7 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
     const covered = (out.editReport || []).filter((r) => r.covered).length;
     const fb = (out.editReport && out.editReport.fallbacks) || [];
     const where = await platform.writeBytes(path, out);
-    if (flat) { toast(t("flatDone")); return; }
+    if (flat) { toast(t("flatDone")); return true; }
     tab.ann.dirty = false; tab.edits.dirty = false; tab.links.markSaved(); tab.redact.markSaved();
     if (droppedEdits) setTimeout(() => toast(t("redactEditDropped", { n: droppedEdits })), 600);
     tab.savedBytes = out; syncDoc(tab);                 // Read mode now shows what was saved
@@ -794,7 +796,8 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
       setTimeout(() => toast(left > 0 ? t("redactLeak", { n: left }) : t("redactDone", { t: rr.text || 0, p: rr.pics || 0 }) + (rr.picsLeft ? " " + t("redactPics", { n: rr.picsLeft }) : "") + (left < 0 ? " " + t("redactNoCheck") : "")), 900);
     }
     if (fb.length) setTimeout(() => toast(t("editFontFallback", { f: fb.join("، ") })), covered ? 4200 : 1800);
-  } catch (e) { console.error(e); toast(t("saveFailed", { e: e.message || e })); }
+  } catch (e) { console.error(e); toast(t("saveFailed", { e: e.message || e })); return false; }
+  return true;
 }
 
 /** Edit mode keeps two histories (text/pictures and redactions): undo goes to the one that changed last. */
@@ -803,6 +806,23 @@ function histStep(tab, what) {
   const order = tab.lastHist === "redact" ? ["redact", "edits"] : ["edits", "redact"];
   for (const k of order) { if ((k === "redact" ? tab.redact : tab.edits)[what]()) { tab.lastHist = k; return; } }
 }
+
+// closing the whole program while something is unsaved: ask first
+platform.onCloseRequest(() => {
+  const dirty = tabs.filter(isDirtyTab);
+  if (!dirty.length) { platform.quitApp(); return; }
+  if (!$("modal").hidden) closeModal();
+  openModal(t("quitTitle"), `<p>${esc(t("quitBody", { n: dirty.length }))}</p><ul class="quit-list">${dirty.map((x) => `<li dir="auto">${esc(x.name)}</li>`).join("")}</ul>`, [
+    { label: t("saveAllQuit"), cls: "primary", run: async () => {
+      closeModal();
+      for (const x of dirty) { await saveTab(x, {}); }
+      if (tabs.some(isDirtyTab)) { toast(t("quitSaveFailed")); return; }   // something did not save: stay open
+      platform.quitApp();
+    } },
+    { label: t("quitNoSave"), run: () => { closeModal(); platform.quitApp(); } },
+    { label: t("cancel"), cls: "secondary", run: () => closeModal() },
+  ]);
+});
 
 function run(id) { const f = COMMANDS[id]; if (f) f(); }
 

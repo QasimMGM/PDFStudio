@@ -195,3 +195,28 @@ export async function pickFolder() {
   if (!res) return null;
   return Array.isArray(res) ? res[0] : res;
 }
+
+// ---- closing the program with unsaved changes
+let lastDirty = false;
+/** Tell the Windows side (or the browser) whether anything is unsaved. */
+export function setDirty(d) {
+  d = !!d;
+  if (d === lastDirty) return;
+  lastDirty = d;
+  if (isTauri) T.core.invoke("set_dirty", { dirty: d }).catch(() => {});
+  else window.onbeforeunload = d ? (e) => { e.preventDefault(); e.returnValue = ""; return ""; } : null;
+}
+/** cb() runs when the user tries to close the program while something is unsaved. */
+export async function onCloseRequest(cb) {
+  if (!isTauri || !T.event) return;
+  try {
+    await T.event.listen("close-requested", async () => {
+      try { await T.core.invoke("ack_close"); } catch { /* ignore */ }
+      cb();
+    });
+  } catch (e) { console.warn(e); }
+}
+export async function quitApp() {
+  if (isTauri) { try { await T.core.invoke("quit_app"); } catch (e) { console.warn(e); } }
+  else { lastDirty = false; window.onbeforeunload = null; window.close(); }
+}

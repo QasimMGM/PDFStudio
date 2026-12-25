@@ -4,6 +4,28 @@
 
 mod fonts;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The UI tells us whether any open file has unsaved changes. Closing the window then asks the UI first.
+static DIRTY: AtomicBool = AtomicBool::new(false);
+/// Set by the UI as soon as it has seen a close request (so a stuck UI can never keep the program open).
+static ACKED: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+fn set_dirty(dirty: bool) {
+    DIRTY.store(dirty, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn ack_close() {
+    ACKED.store(true, Ordering::SeqCst);
+}
+
+/// Really quit (after the user answered the question).
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
 
 /// Read a whole file and hand it to the UI as raw bytes (ArrayBuffer in JS).
 #[tauri::command]
@@ -143,6 +165,24 @@ async fn match_font(request: tauri::ipc::Request<'_>) -> Result<Vec<fonts::Match
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if DIRTY.load(Ordering::SeqCst) {
+                    use tauri::{Emitter, Manager};
+                    api.prevent_close();
+                    ACKED.store(false, Ordering::SeqCst);
+                    let _ = window.emit("close-requested", ());
+                    // if the UI does not answer within 4 seconds, do not trap the user: close
+                    let app = window.app_handle().clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(4));
+                        if !ACKED.load(Ordering::SeqCst) {
+                            app.exit(0);
+                        }
+                    });
+                }
+            }
+        })
         .setup(|app| {
             // The window starts hidden and the UI shows it once it has restored the saved
             // size. If the UI never does (a script error), show it anyway after 6 seconds.
@@ -165,7 +205,10 @@ fn main() {
             font_file_faces,
             warm_fonts,
             match_font,
-            set_font_dirs
+            set_font_dirs,
+            set_dirty,
+            ack_close,
+            quit_app
         ])
         .run(tauri::generate_context!())
         .expect("error while running PDFStudio");
