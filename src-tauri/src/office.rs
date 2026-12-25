@@ -39,7 +39,8 @@ try {
   $app.DisplayAlerts = 0
   # a dummy password means a protected file fails at once instead of waiting for someone to type it
   $doc = $app.Documents.Open($in, $false, $true, $false, 'pdfstudio-dummy')
-  $doc.ExportAsFixedFormat($out, 17)
+  # PDF, whole document, optimized for print, include doc properties, one bookmark (outline entry) per Word heading, structure tags
+  $doc.ExportAsFixedFormat($out, 17, $false, 0, 0, 1, 1, 0, $true, $true, 1, $true, $true, $false)
   $doc.Close($false)
   $code = 0
 } catch {
