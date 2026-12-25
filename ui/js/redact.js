@@ -123,7 +123,7 @@ export class RedactEdits {
     this.bar.hidden = !on;
     this.layers.forEach((o) => { o.layer.hidden = !on; });
     if (on) { this.relabel(); this.#counter(); this.$("rbFind").focus(); this.refresh(); }
-    else { this.hits = []; this.hi = -1; this.run++; this.sel = null; if (this.bar.contains(document.activeElement)) document.activeElement.blur(); }
+    else { this.hits = []; this.hi = -1; this.run++; this.sel = null; if (this.bar.contains(document.activeElement)) document.activeElement.blur(); this.refresh(); }
     this.host.onToggle?.();
   }
   refresh() { for (const [n] of this.layers) { if (this.active) this.#render(n); this.#renderDone(n); } }
@@ -136,7 +136,7 @@ export class RedactEdits {
     const vp = await this.#vp(num);
     o.done.querySelectorAll(".rd").forEach((e) => e.remove());
     for (const m of this.marks.values()) {
-      if (m.page !== num || (!m.applied && this.active)) continue;
+      if (m.page !== num || this.active) continue;
       const b = this.#box(vp, m);
       const el = document.createElement("div");
       el.className = "rd" + (m.applied ? "" : " pend");
@@ -214,10 +214,10 @@ export class RedactEdits {
       o.layer.append(el);
     }
     for (const m of this.marks.values()) {
-      if (m.page !== num || m.applied) continue;
+      if (m.page !== num) continue;
       const b = this.#box(vp, m);
       const el = document.createElement("div");
-      el.className = "rm" + (m.id === this.sel ? " sel" : ""); el.dataset.id = m.id;
+      el.className = "rm" + (m.applied ? " ap" : "") + (m.id === this.sel ? " sel" : ""); el.dataset.id = m.id;
       el.style.cssText = `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px;--rf:${this.fill}`;
       if (m.id === this.sel) for (const h of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) { const hd = document.createElement("i"); hd.className = "rmh"; hd.dataset.h = h; el.append(hd); }
       o.layer.append(el);

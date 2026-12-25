@@ -565,3 +565,5 @@ body.link-mode .edit-layer { pointer-events: none; }
 .red-done .rd { position: absolute; box-sizing: border-box; background: var(--rf, #000); pointer-events: auto; cursor: default; color: #fff; font-size: 12px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
 .red-done .rd.pend { background: color-mix(in srgb, var(--rf, #000) 45%, transparent); border: 1.5px dashed #e03; pointer-events: none; }
 #redbar .rb-txt:disabled { opacity: .45; }
+.red-layer .rm.ap { background: color-mix(in srgb, var(--rf, #000) 72%, transparent); }
+.red-layer .rm.ap.sel { background: color-mix(in srgb, var(--rf, #000) 80%, transparent); }
