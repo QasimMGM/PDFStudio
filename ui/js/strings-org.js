@@ -13,6 +13,7 @@ addStrings({
   orgNewName: "مستند جديد", orgApplying: "جارٍ تطبيق تغييرات الصفحات…", orgFailed: "تعذّر تطبيق تغييرات الصفحات: {e}",
   orgNoDeleteAll: "لا يمكن حذف كل صفحات الملف. أغلق الملف بدلًا من ذلك.", orgCopied: "نُسخت {n} صفحة", orgClipEmpty: "لا توجد صفحات منسوخة للصق.",
   orgMergeNeed: "تحتاج إلى ملفين على الأقل للدمج.",
+  orgCutTool: "أداة القص: انقر بين صفحتين لوضع علامة قص (انقر العلامة لحذفها)", orgSplit: "قص الملف عند علامات القص", orgPart: "جزء",
   orgWarnTitle: "تعديلاتك الحالية", orgWarnBody: "لديك تعديلات غير محفوظة (تعليقات أو نصوص أو روابط أو إخفاء). ستُطبَّق على الملف عند تطبيق تغييرات الصفحات، ولن يمكن التراجع عنها بعد ذلك.", orgContinue: "متابعة",
 }, {
   orgAddFile: "Add file", orgBlank: "Add blank page", orgRotL: "Rotate left", orgRotR: "Rotate right",
@@ -26,5 +27,6 @@ addStrings({
   orgNewName: "New document", orgApplying: "Applying page changes…", orgFailed: "Could not apply page changes: {e}",
   orgNoDeleteAll: "You cannot delete every page of a file. Close the file instead.", orgCopied: "{n} pages copied", orgClipEmpty: "No copied pages to paste.",
   orgMergeNeed: "You need at least two files to merge.",
+  orgCutTool: "Cut tool: click between two pages to place a cut mark (click a mark to remove it)", orgSplit: "Split the file at the cut marks", orgPart: "part",
   orgWarnTitle: "Your current edits", orgWarnBody: "You have unsaved edits (comments, text, links or redactions). They will be applied to the file when the page changes are applied, and cannot be undone afterwards.", orgContinue: "Continue",
 });

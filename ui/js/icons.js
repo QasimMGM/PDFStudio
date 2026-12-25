@@ -75,7 +75,10 @@ const P = {
   rotR: '<path d="M20 12a8 8 0 1 1-3-6.2"/><path d="M20 4v5h-5"/>',
   cut: '<circle cx="6" cy="18" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8 16L19 4M16 16L5 4"/>',
   paste: '<rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 5V3h6v2M9 12h6M9 16h6"/>',
-  merge: '<path d="M4 5h6a4 4 0 0 1 4 4v10M20 5h-6M4 19h6M14 12h6"/><path d="M17 9l3 3-3 3"/>',
+  merge: '<circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/>',
+  cutTool: '<rect x="3.5" y="1.5" width="17" height="21" rx="2"/><g stroke-width="2.1" transform="translate(1.44 .7) scale(.88)"><circle cx="8.4" cy="18.6" r="2.4"/><circle cx="15.6" cy="18.6" r="2.4"/><path d="M9.8 16.7L16.6 4.4M14.2 16.7L7.4 4.4"/></g>',
+  splitFile: '<path d="M3 5.5A1.5 1.5 0 0 1 4.5 4H10v14H4.5A1.5 1.5 0 0 1 3 16.5z"/><path d="M21 5.5A1.5 1.5 0 0 0 19.5 4H14v14h5.5a1.5 1.5 0 0 0 1.5-1.5z"/><path d="M12 3v2M12 8v2M12 13v2M12 18v2"/>',
+  cutMark: '<circle cx="9" cy="19" r="2.4"/><circle cx="15" cy="19" r="2.4"/><path d="M10.4 17.1L14.6 3.5M13.6 17.1L9.4 3.5"/>',
   viewgrid: '<rect x="3" y="4" width="7" height="7"/><rect x="14" y="4" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
   viewstrip: '<rect x="3" y="4" width="4" height="6"/><rect x="9" y="4" width="4" height="6"/><rect x="15" y="4" width="4" height="6"/><rect x="3" y="14" width="4" height="6"/><rect x="9" y="14" width="4" height="6"/>',
 };

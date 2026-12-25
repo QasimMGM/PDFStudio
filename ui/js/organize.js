@@ -29,6 +29,7 @@ const bitmaps = new Map();          // "srcId:idx:rot" -> canvas (small cache of
 let io = null;
 let late = new Set();                 // tabs opened after the page list was built (snapshots made before do not know them)
 let known = new Set();                // tabs that were open when the sections were built
+let cutTool = false;                // the scissors tool is on: a click between two pages puts a cut mark
 let orphans = [];                   // pdf.js documents of closed tabs that are still used by page lists
 
 export function init(ctx) { C = ctx; }
@@ -42,10 +43,10 @@ const selRecs = () => secs.flatMap((s) => s.pages.filter((p) => sel.has(p.uid)))
 const activeSec = () => secById(activeSid) || secs[0] || null;
 
 function cloneState() {
-  return { secs: secs.map((s) => ({ ...s, pages: s.pages.slice() })), sel: [...sel], activeSid, anchor };
+  return { secs: secs.map((s) => ({ ...s, pages: s.pages.slice(), cuts: (s.cuts || []).slice() })), sel: [...sel], activeSid, anchor };
 }
 function restore(st) {
-  secs = st.secs.map((s) => ({ ...s, pages: s.pages.slice() }));
+  secs = st.secs.map((s) => ({ ...s, pages: s.pages.slice(), cuts: (s.cuts || []).slice() }));
   sel = new Set(st.sel); activeSid = st.activeSid; anchor = st.anchor; marker = null;
   for (const tab of late) {
     if (tab.closed || secs.some((x) => x.tab === tab)) continue;
@@ -110,7 +111,7 @@ function reconcile() {
   }
   if (!secs.some((x) => x.id === activeSid)) activeSid = secs[0]?.id ?? null;
 }
-export function leave() { on = false; }
+export function leave() { on = false; cutTool = false; }
 export function reset() { if (on) { buildSections(); render(); } }
 
 function destroyOrphans() { for (const p of orphans) { try { p.destroy(); } catch { /* ignore */ } } orphans = []; }
@@ -206,7 +207,14 @@ async function confirmFlatten() {
   });
 }
 async function begin() { if (busy) return false; snap(); return true; }
-function finish() { syncOrder(); render(); C.afterChange(); }
+function finish() { for (const s of secs) if (s.cuts?.length) s.cuts = cutIdx(s).map((i) => s.pages[i].uid); syncOrder(); render(); C.afterChange(); }
+/** Positions i of the cut marks: the file is cut between page i and page i+1. */
+function cutIdx(s) {
+  if (!s.cuts?.length) return [];
+  const set = new Set(s.cuts);
+  return s.pages.map((p, i) => (i < s.pages.length - 1 && set.has(p.uid) ? i : -1)).filter((i) => i >= 0);
+}
+const hasCuts = () => secs.some((s) => !s.locked && cutIdx(s).length);
 function syncOrder() { C.setTabOrder(secs.filter((s) => s.tab).map((s) => s.tab)); }
 
 function dropEmpty(keepSid) {
@@ -284,6 +292,50 @@ async function opMerge() {
   secs.splice(Math.min(at, secs.length), 0, merged);
   activeSid = merged.id; sel.clear(); marker = null;
   finish();
+}
+async function toggleCut(se, x, y) {
+  const s = secById(+se.dataset.sid); if (!s || s.locked || busy) return;
+  const g = nearestGap(se, x, y); if (g <= 0 || g >= s.pages.length) return;       // never before the first or after the last page
+  const uid = s.pages[g - 1].uid;
+  snap();
+  const cur = s.cuts || [];
+  s.cuts = cur.includes(uid) ? cur.filter((u) => u !== uid) : [...cur, uid];
+  activeSid = s.id; paintSel(); paintCuts(); refreshToolstrip(); C.afterChange();
+}
+/** Cut marks are drawn by adding/removing one small element on the page before the cut (the thumbnails are never rebuilt). */
+function paintCuts() {
+  const host = $("orgView"); if (!host) return;
+  host.querySelectorAll(".org-sec").forEach((se) => {
+    const s = secById(+se.dataset.sid); if (!s) return;
+    const want = new Set(cutIdx(s).map((i) => s.pages[i].uid));
+    se.querySelectorAll(".org-pg").forEach((el) => {
+      const has = want.has(+el.dataset.uid), m = el.querySelector(":scope > .org-cut");
+      if (has && !m) el.insertAdjacentHTML("beforeend", `<span class="org-cut">${icon("cutMark")}</span>`);
+      else if (!has && m) m.remove();
+    });
+  });
+}
+function setCutTool(v) {
+  cutTool = !!v; $("orgView")?.classList.toggle("cutting", cutTool); refreshToolstrip(); C.afterChange();
+}
+async function opSplit() {
+  if (!hasCuts()) return;
+  if (!(await begin())) return;
+  const out = []; let first = null;
+  for (const s of secs) {
+    const ci = s.locked ? [] : cutIdx(s);
+    if (!ci.length) { out.push(s); continue; }
+    const base = s.name.replace(/\.pdf$/i, "");
+    const b = [0, ...ci.map((i) => i + 1), s.pages.length];
+    for (let k = 0; k < b.length - 1; k++) {
+      const part = { id: ++secSeq, tab: null, name: `${base} - ${t("orgPart")} ${k + 1}.pdf`, locked: false, src: null, pages: s.pages.slice(b[k], b[k + 1]) };
+      if (k === 0) part.mergedFrom = [...(s.mergedFrom || []), s.tab].filter(Boolean);     // the original is not kept: saving it saves the first part
+      out.push(part); first ||= part;
+    }
+  }
+  secs = out; activeSid = first.id; sel.clear(); marker = null;
+  finish();
+  scrollToSec(first.id);
 }
 async function opMoveSection(dir) {
   const s = activeSec(); if (!s) return;
@@ -366,6 +418,8 @@ export function cmd(id) {
     case "dup": return opDuplicate();
     case "blank": return opBlank();
     case "merge": return opMerge();
+    case "cutTool": return setCutTool(!cutTool);
+    case "split": return opSplit();
     case "secUp": return opMoveSection(-1);
     case "secDown": return opMoveSection(1);
     case "all": return opSelectAll();
@@ -375,7 +429,7 @@ export function cmd(id) {
     case "view": C.settings.orgView = C.settings.orgView === "grid" ? "strip" : "grid"; C.saveSettings(); render(); C.afterChange(); return;
     case "undo": return undo();
     case "redo": return redo();
-    case "esc": sel.clear(); marker = null; paintSel(); C.afterChange(); return;
+    case "esc": if (cutTool) { setCutTool(false); return; } sel.clear(); marker = null; paintSel(); C.afterChange(); return;
   }
 }
 async function addFile() {
@@ -397,7 +451,7 @@ export function renderToolstrip(el) {
       <span class="sep"></span>
       ${b("cut", "cut", "orgCut", "orgCut")}${b("copy", "copy", "orgCopy", "orgCopy")}${b("paste", "paste", "orgPaste", "orgPaste")}${b("all", "grid", "orgSelectAll", "orgSelectAll")}
       <span class="sep"></span>
-      ${b("secUp", "up", "orgSecUp", "orgSecUp")}${b("secDown", "down", "orgSecDown", "orgSecDown")}${b("merge", "merge", "orgMerge", "orgMerge")}
+      ${b("secUp", "up", "orgSecUp", "orgSecUp")}${b("secDown", "down", "orgSecDown", "orgSecDown")}${b("merge", "merge", "orgMerge", "orgMerge")}${b("cutTool", "cutTool", "orgCutTool", "orgCutTool")}${b("split", "splitFile", "orgSplit", "orgSplit")}
       <span class="sep"></span>
       ${b("undo", "undo", "undo", "undo")}${b("redo", "redo", "redo", "redo")}
       <span class="sep"></span>
@@ -424,6 +478,9 @@ export function refreshToolstrip() {
   set("paste", !clip.length); set("undo", !hist.length); set("redo", !fut.length);
   set("secUp", secs.indexOf(activeSec()) <= 0); set("secDown", secs.indexOf(activeSec()) >= secs.length - 1);
   set("merge", secs.filter((s) => !s.locked).length < 2);
+  const hc = hasCuts(); set("split", !hc);
+  el.querySelector('[data-oact="split"]')?.classList.toggle("go", hc);
+  el.querySelector('[data-oact="cutTool"]')?.classList.toggle("cutting", cutTool);
   const gm = C.settings.orgView === "grid";
   el.querySelector('[data-oact="viewStrip"]')?.classList.toggle("active", !gm); el.querySelector('[data-oact="viewGrid"]')?.classList.toggle("active", gm);
   const dm = el.querySelector("#dirtyMark"); if (dm) dm.hidden = !(hasChanges() || C.tabs().some((x) => x.orgDirty));
@@ -487,7 +544,7 @@ export function render() {
   const host = $("orgView"); if (!host || !on) return;
   const grid = C.settings.orgView === "grid";
   host.style.setProperty("--pgw", (C.settings.orgSize || 130) + "px");
-  host.classList.toggle("grid", grid);
+  host.classList.toggle("grid", grid); host.classList.toggle("cutting", cutTool);
   const body = host.querySelector(".org-body") || (() => { const d = document.createElement("div"); d.className = "org-body"; d.id = "orgBody"; host.append(d); return d; })();
   const keepScroll = body.scrollTop;
   const keepX = new Map([...body.querySelectorAll(".org-sec")].map((el) => [el.dataset.sid, el.querySelector(".org-pages")?.scrollLeft || 0]));
@@ -524,6 +581,7 @@ export function render() {
   const byUid = new Map(allRecs().map((p) => [p.uid, p]));
   host._byUid = byUid;
   body.querySelectorAll(".org-pg").forEach((el) => { if (!byUid.get(+el.dataset.uid)?.blank) io.observe(el); });
+  paintCuts();
   refreshToolstrip();
 }
 
@@ -634,6 +692,7 @@ export function bind() {
     }
     const pg = e.target.closest(".org-pg");
     const se = e.target.closest(".org-sec");
+    if (cutTool && se && e.target.closest(".org-pages")) { toggleCut(se, e.clientX, e.clientY); return; }
     if (se) activeSid = +se.dataset.sid;
     if (pg) { startPageDown(e, +pg.dataset.uid, se); return; }
     if (e.target.closest(".org-body")) startBand(e, se);

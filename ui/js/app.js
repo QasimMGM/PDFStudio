@@ -41,7 +41,7 @@ const DEFAULT_SHORTCUTS = {
   toolAddText: "KeyT", toolAddImage: "KeyI", toolLink: "Ctrl+KeyK", toolRedact: "Ctrl+Shift+KeyX", findReplace: "Ctrl+KeyH",
   imgRotL: "BracketLeft", imgRotR: "BracketRight", imgFlipH: "Shift+KeyH", imgFlipV: "Shift+KeyV", imgCrop: "KeyC",
   orgCut: "Ctrl+KeyX", orgCopy: "Ctrl+KeyC", orgPaste: "Ctrl+KeyV", orgSelectAll: "Ctrl+KeyA", orgBlank: "Ctrl+Shift+KeyN", orgAddFile: "Ctrl+Shift+KeyO",
-  orgSecUp: "Alt+ArrowUp", orgSecDown: "Alt+ArrowDown", orgMerge: "", orgViewToggle: "",
+  orgSecUp: "Alt+ArrowUp", orgSecDown: "Alt+ArrowDown", orgMerge: "", orgViewToggle: "", orgCutTool: "", orgSplit: "",
   modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4",
 };
 // extra keys that do the same job (not shown in the settings list)
@@ -301,10 +301,10 @@ $("tabs").addEventListener("auxclick", (e) => {
   if (tb && e.button === 1) closeTab(tabs.find((x) => x.id === +tb.dataset.id));
 });
 
-/** Go to another file: it comes back in the mode it was last used in. From Pages mode it opens in Read mode. */
+/** Go to another file: it comes back in the mode it was last used in (also when leaving Pages mode); new files start in Read. */
 function switchTab(tab) {
   if (!tab) return;
-  if (mode === "organize") { activateTab(tab); setMode("read"); return; }
+  if (mode === "organize") { activateTab(tab); setMode(tab.mode || "read"); return; }
   if (tab === active) return;
   activateTab(tab);
   const m = tab.mode || "read";
@@ -815,7 +815,7 @@ const COMMANDS = {
   toolAddImage: () => { if (active && mode === "edit") { FB.hide(); EUI.pickImageFor(active, false); } },
   imgRotL: () => (mode === "organize" ? ORG.cmd("rotL") : active?.edits.rotateImage(-1)), imgRotR: () => (mode === "organize" ? ORG.cmd("rotR") : active?.edits.rotateImage(1)),
   orgCut: () => ORG.cmd("cut"), orgCopy: () => ORG.cmd("copy"), orgPaste: () => ORG.cmd("paste"), orgSelectAll: () => ORG.cmd("all"), orgBlank: () => ORG.cmd("blank"), orgAddFile: () => ORG.cmd("addFile"),
-  orgSecUp: () => ORG.cmd("secUp"), orgSecDown: () => ORG.cmd("secDown"), orgMerge: () => ORG.cmd("merge"), orgViewToggle: () => ORG.cmd("view"),
+  orgSecUp: () => ORG.cmd("secUp"), orgSecDown: () => ORG.cmd("secDown"), orgMerge: () => ORG.cmd("merge"), orgViewToggle: () => ORG.cmd("view"), orgCutTool: () => ORG.cmd("cutTool"), orgSplit: () => ORG.cmd("split"),
   imgFlipH: () => active?.edits.flipImage("h"), imgFlipV: () => active?.edits.flipImage("v"), imgCrop: () => active?.edits.toggleCrop(),
   ...Object.fromEntries(Object.entries(AUI.TOOL_CMD).map(([tool, id]) => [id, () => toolCmd(tool)])),
   undo: () => (mode === "organize" ? ORG.undo() : mode === "edit" ? histStep(active, "undo") : active?.ann.undo()), redo: () => (mode === "organize" ? ORG.redo() : mode === "edit" ? histStep(active, "redo") : active?.ann.redo()),
@@ -824,7 +824,7 @@ const COMMANDS = {
   duplicateSel: () => (mode === "organize" ? ORG.cmd("dup") : mode === "edit" ? active?.edits.duplicateSelected() : active?.ann.selected && active.ann.duplicate(active.ann.sel)),
   modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"),
 };
-const ORG_ONLY = new Set(["orgCut", "orgCopy", "orgPaste", "orgSelectAll", "orgBlank", "orgAddFile", "orgSecUp", "orgSecDown", "orgMerge", "orgViewToggle"]);
+const ORG_ONLY = new Set(["orgCut", "orgCopy", "orgPaste", "orgSelectAll", "orgBlank", "orgAddFile", "orgSecUp", "orgSecDown", "orgMerge", "orgViewToggle", "orgCutTool", "orgSplit"]);
 const EDIT_ONLY = new Set(["toolLink", "toolRedact", "findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop"]);
 const ANNOT_ONLY = new Set([...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
 const NATIVE_IN_FIELD = new Set([...ORG_ONLY, "toolLink", "toolRedact", "findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop", ...Object.values(AUI.TOOL_CMD), "undo", "redo", "deleteSel", "duplicateSel"]);
