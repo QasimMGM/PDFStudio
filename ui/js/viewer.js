@@ -4,6 +4,7 @@
 
 import * as pdfjsLib from "../vendor/pdfjs/pdf.min.mjs";
 import { buildModel, textForItems } from "./textmodel.js";
+import { enrichItems } from "./pageinfo.js";
 
 const VENDOR = new URL("../vendor/pdfjs/", import.meta.url).href;
 pdfjsLib.GlobalWorkerOptions.workerSrc = VENDOR + "pdf.worker.min.mjs";
@@ -374,6 +375,7 @@ export class DocView {
       if (!p.tc) {
         p.tc = await page.getTextContent({ includeMarkedContent: true, disableNormalization: true });
         p.items = p.tc.items.filter((it) => it.str !== undefined);
+        await enrichItems(page, p.tc, p.items, pdfjsLib.OPS);
         p.model = buildModel(p.items);
       }
       const tl = new pdfjsLib.TextLayer({ textContentSource: p.tc, container: div, viewport });
@@ -455,6 +457,7 @@ export class DocView {
     const page = await this.pdf.getPage(num);
     p.tc = await page.getTextContent({ includeMarkedContent: true, disableNormalization: true });
     p.items = p.tc.items.filter((it) => it.str !== undefined);
+    await enrichItems(page, p.tc, p.items, pdfjsLib.OPS);
     p.model = buildModel(p.items);
     return p.model;
   }

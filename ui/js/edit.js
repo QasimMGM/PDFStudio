@@ -9,7 +9,7 @@ import { PX } from "./viewer.js";
 import { buildModel } from "./textmodel.js";
 import { isCtrl } from "./modkeys.js";
 import { normalize, normalizeWithMap, findAll } from "./arabic.js";
-import { describeFont, paraDir, isArabicCp, LINE_H, fitWsp } from "./textwrite.js";
+import { describeFont, paraDir, isArabicCp, LINE_H, fitWsp, keepMode } from "./textwrite.js";
 import * as FS from "./fontsrc.js";
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { pageImages } from "./edit-save.js";
@@ -197,7 +197,12 @@ export class TextEdits {
         const gl = L.idxs.map((i) => items[i]).filter(Boolean).sort((a, b) => a.transform[4] - b.transform[4]);
         const size0 = Math.hypot(gl[0]?.transform[2] || 0, gl[0]?.transform[3] || 0) || 10;
         let group = [], prevEnd = null;
-        const flush = () => { if (group.some((it) => it.str.trim())) segs.push(group); group = []; prevEnd = null; };
+        const flush = () => {
+          // blank items at the ends (the gap after a bullet or number) are not part of the line: their cut-out margin would eat the neighbour
+          while (group.length && !group[0].str.trim()) group.shift();
+          while (group.length && !group[group.length - 1].str.trim()) group.pop();
+          if (group.some((it) => it.str.trim())) segs.push(group); group = []; prevEnd = null;
+        };
         for (const it of gl) {
           const vis = it.str.trim() && it.width > 0;
           if (vis && prevEnd !== null && it.transform[4] - prevEnd > size0 * 1.6) flush();
@@ -257,9 +262,19 @@ export class TextEdits {
         });
       }
     } catch (e) { console.warn(e); o.segs = []; }
-    // justified lines: both edges line up with at least two other lines (ragged lines never do)
+    // justified lines: the edge where the line ENDS (right for English, left for Arabic) lines up with at least two other
+    // lines that also share their start edge (a real block), and this line starts inside that block. A first line
+    // with an indent still counts; the short last line of a paragraph and ragged lines never do.
     for (const q of o.segs) {
-      q.flush = q.x1 - q.x0 > 40 && o.segs.filter((r) => r !== q && Math.abs(r.x0 - q.x0) < 1.2 && Math.abs(r.x1 - q.x1) < 1.2 && Math.abs(r.base - q.base) > q.size * 0.5).length >= 2;
+      const rtl = paraDir(q.text) === "rtl";
+      const end = rtl ? "x0" : "x1", start = rtl ? "x1" : "x0";
+      q.flush = false;
+      if (!(q.x1 - q.x0 > 40)) continue;
+      const mates = o.segs.filter((r) => r !== q && Math.abs(r[end] - q[end]) < 1.2 && Math.abs(r.base - q.base) > q.size * 0.5);
+      if (mates.length < 2) continue;
+      const blockStart = mates.map((r) => r[start]).find((v) => mates.filter((r) => Math.abs(r[start] - v) < 1.2).length >= 2);
+      if (blockStart === undefined) continue;
+      q.flush = rtl ? q[start] <= blockStart + 1.2 : q[start] >= blockStart - 1.2;
     }
     this.renderPage(num);
   }
@@ -284,6 +299,7 @@ export class TextEdits {
       if (e) { el.style.background = e.bg; if (!s.isNew) this.#addCover(el, o, s, e.bg); this.#paintText(el, s, e); }
       if (!s.isNew) this.#addEdges(el, s);
       o.box.append(el);
+      if (e && !e.isNew) { const t = el.querySelector(".etxt"); if (t) this.#fitFlush(t, e); }   // measured only once the line is on the page
       if (e && e.isNew) { this.#fitNew(el, s, e, o); if (this.cur && this.cur.key === s.key && !this.editor) this.#addHandles(el, e, num); }
     }
   }
@@ -811,12 +827,13 @@ export class TextEdits {
   }
   /** A justified line keeps its width after an edit: the spaces take up the difference (preview). */
   #fitFlush(el, e) {
-    if (!e.flush || e.isNew || !el.isConnected || !e.text || e.text.includes("\n")) return;
+    const mode = keepMode(e);
+    if (!mode || !el.isConnected || !e.text || e.text.includes("\n")) return;
     const n = (e.text.match(/[ \u00a0]/g) || []).length; if (!n) return;
     const k = this.#k, px = e.size * k;
     el.style.wordSpacing = "0px";
     const nat = el.offsetWidth / k;
-    el.style.wordSpacing = (fitWsp(nat, e.x1 - e.x0, n, e.size, e.wsp || 0) * px) + "px";
+    el.style.wordSpacing = (fitWsp(nat, e.x1 - e.x0, n, e.size, e.wsp || 0, mode === "force") * px) + "px";
   }
   #baselineY(s) {   // baseline of the line on screen (page points, from the top)
     if (s.by !== undefined) return s.by;

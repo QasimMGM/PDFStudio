@@ -180,6 +180,92 @@ export function buildModel(items) {
     line.glyphs.push(g);
   }
 
+  // Cells and list markers. The file's own tags say it first (table cell, list label / list body); without tags the
+  // borders drawn on the page say it; without those a very wide gap or a bullet followed by a wide gap does.
+  {
+    const MARK = /^\s*(?:[•◦▪▫■□●○◆◇▶►‣⁃·*]|[-–—]|\(?\d{1,3}\s*[.)\-–]|\(?[A-Za-z]\s*[.)]|\(?[ivxIVX]{1,4}\s*[.)]|[\uF000-\uF0FF])\s*$/;
+    const LEADER = /^[\s.…_\-–·]+$/;
+    const splitAt = (L, parts) => {
+      const at = lines.indexOf(L);
+      lines.splice(at, 1, ...parts.map((p) => ({ angle: L.angle, y: L.y, h: L.h, glyphs: p })));
+    };
+    for (const L of lines.slice()) {
+      if (L.angle !== 0 || L.glyphs.length < 2) continue;
+      const gs = L.glyphs.slice().sort((p, q) => p.x - q.x);
+      const tagged = gs.filter((g) => g.it._grp);
+      if (tagged.length) {
+        const groups = new Map();
+        for (const g of tagged) (groups.get(g.it._grp) || groups.set(g.it._grp, []).get(g.it._grp)).push(g);
+        if (groups.size > 1) {
+          const ext = [...groups.values()].map((a) => ({ a, x0: Math.min(...a.map((g) => g.x)), x1: Math.max(...a.map((g) => g.x + g.w)) }));
+          for (const g of gs) {
+            if (g.it._grp) continue;       // spaces and marks join the nearest part
+            const c = g.x + g.w / 2;
+            let best = null, bd = Infinity;
+            for (const e of ext) { const d = c < e.x0 ? e.x0 - c : c > e.x1 ? c - e.x1 : 0; if (d < bd) { bd = d; best = e; } }
+            best.a.push(g);
+          }
+          ext.sort((p, q) => p.x0 - q.x0);
+          // a dash / bracket / full stop that the file put in the text but that belongs to the number or letter next to it ("1" + "- text")
+          const TAIL = /^[-–—)\]\.:،]$/;
+          const isLbl = (e) => (e.a.find((g) => g.it._grp)?.it._grp || "")[0] === "m";
+          for (let i = 0; i < ext.length - 1; i++) {
+            for (const [lab, body, rightSide] of [[ext[i], ext[i + 1], false], [ext[i + 1], ext[i], true]]) {
+              if (!isLbl(lab) || isLbl(body)) continue;
+              for (;;) {
+                const vis = body.a.filter((g) => g.it.str.trim());
+                const g = rightSide ? vis.reduce((m, q) => (m && m.x + m.w > q.x + q.w ? m : q), null) : vis.reduce((m, q) => (m && m.x < q.x ? m : q), null);
+                if (!g || !TAIL.test(g.it.str.trim()) || vis.length < 2) break;
+                if (Math.abs(rightSide ? (Math.min(...lab.a.map((q) => q.x)) - (g.x + g.w)) : (g.x - Math.max(...lab.a.map((q) => q.x + q.w)))) > g.h * 1.2) break;
+                body.a.splice(body.a.indexOf(g), 1); lab.a.push(g);
+              }
+            }
+          }
+          // the blank gap between the label and its text stays with the label
+          for (let i = 0; i < ext.length - 1; i++) {
+            for (const [lab, body, rightSide] of [[ext[i], ext[i + 1], false], [ext[i + 1], ext[i], true]]) {
+              if (!isLbl(lab) || isLbl(body)) continue;
+              for (;;) {
+                const g = body.a.reduce((m, q) => (m && (rightSide ? m.x + m.w >= q.x + q.w : m.x <= q.x) ? m : q), null);
+                if (!g || g.it.str.trim() || body.a.length < 2) break;
+                body.a.splice(body.a.indexOf(g), 1); lab.a.push(g);
+              }
+            }
+          }
+          splitAt(L, ext.map((e) => e.a));
+        }
+        continue;
+      }
+      const vis = gs.filter((g) => g.it.str.trim());
+      if (vis.length < 2) continue;
+      if (vis.every((g) => [...g.it.str.trim()].length <= 2 && g.w < g.h * 0.6)) continue;   // loose letters/marks of one word: never cells
+      const cuts = new Set();     // index in gs where a new part starts
+      const idxOf = new Map(gs.map((g, i) => [g, i]));
+      for (let k = 1; k < vis.length; k++) {
+        const prevEnd = Math.max(...vis.slice(0, k).map((q) => q.x + q.w));
+        const g = vis[k];
+        if (g.x < prevEnd - 0.5) continue;
+        const gap = g.x - prevEnd;
+        const before = vis[k - 1];
+        let cut = false;
+        // a drawn border between the two items, crossing the line
+        if (items.vlines) cut = items.vlines.some((v) => v.x >= prevEnd - 0.5 && v.x <= g.x + 0.5 && L.y >= v.y0 - 1 && L.y <= v.y1 + 1);
+        // a bullet or number followed by a clearly wider gap than a space
+        if (!cut && gap >= g.h * 0.55 && k === 1 && MARK.test(vis[0].it.str)) cut = true;
+        if (!cut && k === vis.length - 1 && gap >= g.h * 0.55 && MARK.test(g.it.str) && /\p{Script=Arabic}/u.test(before.it.str)) cut = true;
+        // two blocks of text far apart on one line (columns)
+        if (!cut && gap >= g.h * 1.2 && !LEADER.test(g.it.str) && !LEADER.test(before.it.str)) cut = true;
+        if (cut) cuts.add(idxOf.get(g));
+      }
+      if (!cuts.size) continue;
+      const parts = [];
+      let cur = [];
+      gs.forEach((g, i) => { if (cuts.has(i) && cur.length) { parts.push(cur); cur = []; } cur.push(g); });
+      parts.push(cur);
+      splitAt(L, parts);
+    }
+  }
+
   // Table columns: when text starts at the same x in several rows (and something else sits to its left in that row),
   // that x is a column edge. The cells are separate lines even if the gap is short (a long number next to its title).
   {
@@ -246,7 +332,7 @@ export function buildModel(items) {
     const vis = [];
     const bases = [];   // [entry, x0, x1] of real letters, for attaching marks
     const marks = [];
-    let prevEnd = null, prevFloater = false, blank = false;
+    let prevEnd = null, prevFloater = false, blank = false, prevK = -1;
     const adapt = L.angle === 0 ? lineGapNeed(L) : null;
     for (const g of L.glyphs) {
       const s = g.it.str;
@@ -257,7 +343,10 @@ export function buildModel(items) {
       // diacritics (shadda, tanween, damma…) drawn as their own glyph: attach to their letter later
       // (pdf.js sometimes glues a space to the mark: " ً")
       if (L.angle === 0 && /^\s*\p{M}+\s*$/u.test(s)) { g.markStr = s; marks.push(g); continue; }
-      const floater = narrow(g);
+      // a floater is a narrow letter drawn off the baseline; one sitting on the baseline is an ordinary letter of its word (ة، ل، ا…)
+      const gi = L.glyphs.indexOf(g), pg = L.glyphs[gi - 1], ng = L.glyphs[gi + 1];
+      const touches = (a, b2) => a && b2 && /\S/.test(a.it.str) && Math.abs(Math.max(a.x, b2.x) - Math.min(a.x + a.w, b2.x + b2.w)) < g.h * 0.06;
+      const floater = narrow(g) && (Math.abs(g.y - L.y) > L.h * 0.12 || !(touches(pg, g) || touches(g, ng)));
       // a multi-character RTL item is already in logical order inside pdf.js → make it visual
       const chars = [...s].map((c, off) => ({ c, src: [g.idx, off], marks: null })).filter((o) => o.c !== "\u200b");
       // a mark that sits right after a space belongs to the letter BEFORE the space (pdf.js places zero-width marks by position)
@@ -283,13 +372,16 @@ export function buildModel(items) {
         // next to a raised/lowered letter the gaps are unreliable, so only a clearly wide gap counts as a space;
         // between two Arabic letters even a small clear gap is a word boundary (letters that join touch each other)
         let need = floater || prevFloater ? 0.4 : arPair ? 0.12 : 0.22;
+        // the file itself has a space character here (Word writes them as glyphs): it counts however narrow the gap is
+        const fileSp = !!(g.it._sp && g.it._sp.includes(prevK));
+        if (fileSp) need = 0.02;
         if (!(floater || prevFloater)) { if (adapt !== null && arPair) need = Math.min(need, adapt); if (blank) need = Math.min(need, NOISE); }
         if (gap > g.h * need && last && last.c !== " " && first && first.c !== " ") {
           // marks that end the previous item belong to the letter that follows them on the page (pdf.js moves a mark into the neighbouring item): the space goes before them
           let j = vis.length;
           while (j > 0 && isMarkChar(vis[j - 1].c)) j--;
-          if (j > 0) { if (vis[j - 1].c !== " ") vis.splice(j, 0, { c: " ", src: null }); }
-          else vis.push({ c: " ", src: null });
+          if (j > 0) { if (vis[j - 1].c !== " ") vis.splice(j, 0, { c: " ", src: null, fsp: fileSp }); }
+          else vis.push({ c: " ", src: null, fsp: fileSp });
         }
       }
       vis.push(...chars);
@@ -297,7 +389,17 @@ export function buildModel(items) {
       if (chars.length === 1 && chars[0].c !== " ") bases.push([chars[0], g.x, g.x + g.w, g.idx]);
       // pdf.js adds blank "space" items that can stretch over a whole gap: they must not hide real gaps
       if (s.trim()) prevEnd = prevEnd === null ? g.x + g.w : Math.max(prevEnd, g.x + g.w);
-      prevFloater = floater;
+      prevFloater = floater; prevK = g.it._k ?? -2;
+    }
+    {
+      // a file space next to a space that is already there (an invisible symbol sits between them) must not double up
+      const hid = (v) => /^[\p{Co}\p{Cf}]$/u.test(v.c);
+      for (let i = vis.length - 1; i > 0; i--) {
+        if (!vis[i].fsp || hid(vis[i])) continue;
+        let j = i - 1; while (j >= 0 && hid(vis[j])) j--;
+        let k = i + 1; while (k < vis.length && hid(vis[k])) k++;
+        if ((j >= 0 && vis[j].c === " ") || (k < vis.length && vis[k].c === " ")) vis.splice(i, 1);
+      }
     }
     for (const m of marks) {
       const cx = m.x + Math.max(m.w, 0.01) / 2;

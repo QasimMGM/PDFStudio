@@ -91,9 +91,19 @@ export function paraDir(text) {
  * with runs in VISUAL order (left to right on the page) and widths in points.
  */
 /** Word spacing (in em) that makes a line of natural width `nat` fill `target`; falls back to `wsp0` when the change is too big. */
-export function fitWsp(nat, target, n, size, wsp0 = 0) {
-  if (!(target > 0) || !n || nat < target * 0.8 || nat > target * 1.25) return wsp0;
+export function fitWsp(nat, target, n, size, wsp0 = 0, force = false) {
+  if (!(target > 0) || !n) return wsp0;
+  // forced (the user asked to keep the line length): whatever it takes, only absurd values are cut
+  if (force) return Math.max(-0.6, Math.min(6, (target - nat) / (n * size)));
+  if (nat < target * 0.8 || nat > target * 1.25) return wsp0;
   return Math.max(-0.1, Math.min(0.5, (target - nat) / (n * size)));
+}
+/** How an edited line keeps its width: "force" when the user ticked the option, "auto" for a detected justified line, else null. */
+export function keepMode(e) {
+  if (e.isNew) return null;
+  if (e.keep === true) return "force";
+  if (e.keep === false) return null;
+  return e.flush ? "auto" : null;
 }
 
 export function shapeLine(text, base, size, fk, wsp = 0) {

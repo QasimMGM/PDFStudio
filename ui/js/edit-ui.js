@@ -177,6 +177,7 @@ export function renderProps(force) {
         <label class="check"><input type="checkbox" data-f="italic" data-k="bool"${e.italic ? " checked" : ""}> ${esc(t("editItalic"))}</label>`)}
       ${row(t("editDir"), sel("dir", dirOpts, e.dir))}
       ${row(t("editAlign"), sel("align", alignOpts, e.align || (e.dir === "rtl" ? "end" : "start")))}
+      ${e.isNew ? "" : row("", `<label class="check"><input type="checkbox" data-f="keep" data-k="bool"${(e.keep ?? !!e.flush) ? " checked" : ""}> ${esc(t("editKeepWidth"))}</label>`)}
     </div>
     <div class="prop-group">
       ${e.isNew ? "" : `<button class="secondary wide" data-act="editRevert">${esc(t("editRevert"))}</button>`}

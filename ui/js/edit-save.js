@@ -6,7 +6,7 @@
 
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { stripText, mul } from "./content-edit.js";
-import { shapeLine, lineOps, paraDir, LINE_H, fitWsp } from "./textwrite.js";
+import { shapeLine, lineOps, paraDir, LINE_H, fitWsp, keepMode } from "./textwrite.js";
 import { listImages, rewrite, newImageOps } from "./image-edit.js";
 
 const { PDFName, PDFArray, PDFDict, PDFRawStream, PDFStream, PDFRef, decodePDFRawStream } = PL;
@@ -296,9 +296,10 @@ export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12
       for (const [li, line] of String(e.text).split("\n").entries()) {
         if (!line.trim()) continue;
         let wsp = e.wsp || 0;
-        if (e.flush && !e.isNew && !String(e.text).includes("\n")) {     // justified line: keep its width
+        const mode = keepMode(e);
+        if (mode && !String(e.text).includes("\n")) {     // justified line, or the user asked to keep the width
           const nsp = (line.match(/[ \u00a0]/g) || []).length;
-          if (nsp) wsp = fitWsp(shapeLine(line, base, e.size, fk, 0).width, e.x1 - e.x0, nsp, e.size, wsp);
+          if (nsp) wsp = fitWsp(shapeLine(line, base, e.size, fk, 0).width, e.x1 - e.x0, nsp, e.size, wsp, mode === "force");
         }
         const shaped = shapeLine(line, base, e.size, fk, wsp);
         for (const run of shaped.runs) {
