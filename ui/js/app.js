@@ -746,6 +746,8 @@ function setModeNow(m) {
   if (prev === "organize" && m !== "organize") ORG.leave();
   if (m !== "edit") { FB.hide(); for (const x of tabs) { x.links?.setActive(false); x.redact?.setActive(false); } }
   mode = m;
+  // both side panels were opened for the previous mode's tools: a new mode starts with them closed (its own tools reopen the properties)
+  if (m !== prev) { setSideCollapsed(true); setPropsCollapsed(true); }
   for (const x of tabs) x.redact?.setShown(m === "edit" && x === active);
   syncDoc(active);
   for (const x of tabs) { x.ann.setActive(m === "annotate" && x === active); if (m !== "annotate") x.ann.setTool("select"); x.edits.setActive(m === "edit" && x === active); }

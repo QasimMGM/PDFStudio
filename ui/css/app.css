@@ -631,3 +631,7 @@ body.link-mode .edit-layer { pointer-events: none; }
   -webkit-mask-image: linear-gradient(#000 calc(50% - 15px), transparent calc(50% - 15px) calc(50% + 15px), #000 calc(50% + 15px));
   mask-image: linear-gradient(#000 calc(50% - 15px), transparent calc(50% - 15px) calc(50% + 15px), #000 calc(50% + 15px)); }
 .org-cut svg.ic { position: absolute; left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px; color: #d4584d; stroke-width: 2.1; }
+
+/* recent files: the remove button is a small square at the line end, the rest belongs to the file name */
+.recent-item .ri-del { flex: 0 0 28px; width: 28px; height: 28px; border: none; background: none; border-radius: 6px; }
+.recent-item .ri-del:hover { background: rgba(127,127,127,.14); color: var(--text); }
