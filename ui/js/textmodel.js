@@ -12,7 +12,7 @@
 import { reorder } from "./bidi.js";
 
 
-const RTL_RE = /[֐-׿؀-ٟ٪-ۯۺ-ࣿיִ-﷿ﹰ-﻿]/;
+const RTL_RE = /[֐-׿؀-ٟ\u066D-\u06EFۺ-ࣿיִ-﷿ﹰ-﻿]/;
 const LTR_RE = /[\p{L}\p{N}]/u;
 const ET = new Set(["%", "‰", "°", "٪", "$", "€", "£", "+", "#"]);
 const CS = new Set([".", ",", ":", "/", "-", "٫", "٬"]);
@@ -106,7 +106,6 @@ function misplaced(chars, logical, loose = true) {
 function visualToLogical(chars) {
   chars.forEach((x, i) => { x._k = i; });
   const a = visualToLogicalOld(chars);
-  if (lineRtl(chars) === null) return a;
   if (misplaced(chars, a) <= 0) return a;
   // other readings of the same line, tried in this order; the first one the bidi rules draw exactly like the page wins
   const tries = [
