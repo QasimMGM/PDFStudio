@@ -9,6 +9,8 @@
 // then presentation forms are converted back to normal letters.
 // Every output character remembers which text item (glyph span) it came from,
 // so search highlights and copy can be traced back to the page.
+import { reorder } from "./bidi.js";
+
 
 const RTL_RE = /[֐-׿؀-ٟ٪-ۯۺ-ࣿיִ-﷿ﹰ-﻿]/;
 const LTR_RE = /[\p{L}\p{N}]/u;
@@ -20,6 +22,16 @@ function isMarkChar(c) {
   if (!c || !c.trim()) return false;
   const n = c.normalize("NFKC").trim();
   return n.length > 0 && /^\p{M}+$/u.test(n);
+}
+
+/** Chars of an RTL item (logical order) in drawn order, if the standard bidi order matches what the file draws; else null. */
+function drawnOrder(chars, drawn) {
+  if (!drawn) return null;
+  const { order } = reorder(chars.map((o) => o.c).join(""), "rtl");
+  if (order.length !== chars.length) return null;
+  const strip = (x) => x.replace(/[\s\p{M}]/gu, "");
+  if (strip(order.map((i) => chars[i].c).join("")) !== strip(drawn)) return null;
+  return order.map((i) => chars[i]);
 }
 
 export function charClass(c) {
@@ -42,15 +54,233 @@ function bracketsBalanced(arr) {
   return !any || Object.values(d).every((v) => v === 0);
 }
 
-function visualToLogical(chars) {
-  const a = visualToLogicalM(chars, true);
+/** Today's reading of a visual line (brackets stored as drawn or as typed — whichever pairs up). */
+function visualToLogicalOld(chars, force) {
+  const a = visualToLogicalM(chars, true, force);
   if (bracketsBalanced(a)) return a;
   // some producers (Word) store brackets as the logical character, others (browsers) as the drawn, mirrored one
-  const b = visualToLogicalM(chars, false);
+  const b = visualToLogicalM(chars, false, force);
   return bracketsBalanced(b) ? b : a;
 }
 
-function visualToLogicalM(chars, mirror) {
+/** Direction the editor and the writer give a logical text: that of its first strong letter (same rule as textwrite.paraDir). */
+function textDir(logical) {
+  for (const x of logical) { const k = charClass(x.c); if (k === "R") return "rtl"; if (k === "L" && /\p{L}/u.test(x.c)) return "ltr"; }
+  return "ltr";
+}
+
+/** Line direction by the rule above: LTR only when the line starts AND ends (visually) with Latin/numbers. null = no RTL letter. */
+function lineRtl(chars) {
+  let r = 0, first = null, last = null;
+  for (const x of chars) {
+    const k = charClass(x.c);
+    if (k === "R") r++;
+    if (k !== "N") { if (first === null) first = k; last = k; }
+  }
+  return r ? !(first === "L" && last === "L") : null;
+}
+
+/** Bracket pairs count as the same character when comparing what is drawn (a producer may store the mirrored or the plain one). */
+const SAME_BRACKET = { ")": "(", "]": "[", "}": "{", ">": "<", "»": "«" };
+/**
+ * How many characters of `logical`, once the standard bidi rules draw them, are NOT where the page has them (-1 = cannot tell).
+ * Combining marks are left out (their place on the page is only approximate); equal characters are interchangeable.
+ */
+function misplaced(chars, logical, loose = true) {
+  if (logical.length !== chars.length) return -1;
+  const { order, mirrored } = reorder(logical.map((x) => x.c).join(""), textDir(logical));
+  if (order.length !== logical.length) return -1;
+  const norm = (c) => (loose ? SAME_BRACKET[c] || c : c);
+  const drawn = [];
+  for (const i of order) { const c = mirrored[i] ? (MIRROR[logical[i].c] || logical[i].c) : logical[i].c; if (!isMarkChar(c)) drawn.push(norm(c)); }
+  const page = chars.filter((x) => !isMarkChar(x.c)).map((x) => norm(x.c));
+  let bad = Math.abs(drawn.length - page.length);
+  for (let i = 0; i < Math.min(drawn.length, page.length); i++) if (drawn[i] !== page[i]) bad++;
+  return bad;
+}
+
+/**
+ * Visual line → logical text. The result is checked by running the standard bidi rules forward: the text must draw exactly
+ * the line that is on the page. Today's reading is kept whenever it passes (or when nothing better is found).
+ */
+function visualToLogical(chars) {
+  chars.forEach((x, i) => { x._k = i; });
+  const a = visualToLogicalOld(chars);
+  if (lineRtl(chars) === null) return a;
+  if (misplaced(chars, a) <= 0) return a;
+  // other readings of the same line, tried in this order; the first one the bidi rules draw exactly like the page wins
+  const tries = [
+    () => ({ r: visualToLogicalOld(chars, true), loose: true }),
+    () => ({ r: visualToLogicalOld(chars, false), loose: true }),
+    () => ({ r: searchNumberOrder(chars, true), loose: false }),
+    () => { const r = searchNumberOrder(chars, false); return { r: r && bracketsBalanced(r) ? r : null, loose: true }; },
+    () => ({ r: flipNumberSpans(chars, a), loose: true }),
+    () => ({ r: flipNumberSpans(chars, visualToLogicalOld(chars, true)), loose: true }),
+    () => ({ r: flipNumberSpans(chars, visualToLogicalOld(chars, false)), loose: true }),
+  ];
+  for (const t of tries) {
+    const { r, loose } = t();
+    if (r && misplaced(chars, r, loose) === 0) return r;
+  }
+  return a;
+}
+
+/** A left-to-right chunk as pieces: digit groups (a single . , : / between digits belongs to the number), Latin words (with what sits
+ *  between two letters) and whatever else lies between them. */
+const NUM_SEP = new Set([".", ",", ":", "/", "٫", "٬"]);
+const isDigit = (c) => /\p{N}/u.test(c);
+const isLatinLetter = (c) => /\p{L}/u.test(c) && charClass(c) === "L";
+function chunkPieces(run) {
+  const out = [];
+  let i = 0;
+  while (i < run.length) {
+    const c = run[i].c;
+    let j = i;
+    if (isDigit(c)) {
+      while (j + 1 < run.length) {
+        if (isDigit(run[j + 1].c)) { j++; continue; }
+        if (NUM_SEP.has(run[j + 1].c) && j + 2 < run.length && isDigit(run[j + 2].c)) { j += 2; continue; }
+        break;
+      }
+      out.push({ k: "d", ch: run.slice(i, j + 1) });
+    } else if (isLatinLetter(c)) {
+      while (j + 1 < run.length) {
+        const n = run[j + 1].c;
+        if (isLatinLetter(n) || isDigit(n)) { j++; continue; }
+        let k = j + 1;
+        while (k < run.length && !isLatinLetter(run[k].c) && !isDigit(run[k].c)) k++;
+        if (k < run.length && k > j + 1 && isLatinLetter(run[k].c)) { j = k; continue; }
+        break;
+      }
+      out.push({ k: "u", ch: run.slice(i, j + 1) });
+    } else {
+      while (j + 1 < run.length && !isDigit(run[j + 1].c) && !isLatinLetter(run[j + 1].c)) j++;
+      out.push({ k: "n", ch: run.slice(i, j + 1) });
+    }
+    i = j + 1;
+  }
+  return out;
+}
+
+/**
+ * Same reading as visualToLogicalM for a right-to-left line, except that a left-to-right chunk (numbers, Latin words, and what
+ * separates them) may be written in the opposite order of its pieces. That is how the bidi rules draw such a chunk after Arabic:
+ * the pieces run right-to-left, each piece itself left-to-right (2-4-2020 is drawn 2020-4-2). Each chunk is tried both ways and
+ * the result is kept only when the standard bidi rules draw the whole line exactly as the page shows it.
+ */
+function searchNumberOrder(chars, mirror) {
+  const rev = chars.slice().reverse();
+  const cls = rev.map((x) => charClass(x.c));
+  const plan = [];     // {one} | {run:[chars in page order], pieces}
+  let i = 0;
+  while (i < rev.length) {
+    if (cls[i] !== "L") { plan.push({ one: rev[i] }); i++; continue; }
+    let j = i;
+    while (j + 1 < rev.length) {
+      if (cls[j + 1] === "L") { j++; continue; }
+      if (cls[j + 1] === "N") {
+        let k = j + 1;
+        while (k < rev.length && cls[k] === "N") k++;
+        // like the bidi rules: whatever neutral sits between two left-to-right characters belongs to the same left-to-right run
+        if (k < rev.length && cls[k] === "L") { j = k; continue; }
+      }
+      break;
+    }
+    let a = i, b = j;
+    if (a > 0 && ET.has(rev[a - 1].c) && plan.length && plan[plan.length - 1].one === rev[a - 1]) { a--; plan.pop(); }
+    if (b + 1 < rev.length && ET.has(rev[b + 1].c)) b++;
+    const run = rev.slice(a, b + 1).reverse();
+    const pieces = chunkPieces(run);
+    plan.push({ run, pieces, flippable: pieces.filter((p) => p.k !== "n").length > 1 });
+    i = b + 1;
+  }
+  const flipChars = (p) => (p.k !== "n" ? p.ch : p.ch.slice().reverse().map((x) => { const m = mirror ? MIRROR[x.c] : null; return m ? { c: m, src: x.src, _k: x._k } : x; }));
+  const build = (flips) => {
+    const out = [];
+    plan.forEach((p, n) => {
+      if (p.one) { const m = mirror ? MIRROR[p.one.c] : null; out.push(m ? { c: m, src: p.one.src, _k: p.one._k } : p.one); }
+      else if (flips.has(n)) for (const q of p.pieces.slice().reverse()) out.push(...flipChars(q));
+      else out.push(...p.run);
+    });
+    return out;
+  };
+  const flips = new Set();
+  let cur = build(flips), score = misplaced(chars, cur, !mirror);
+  if (score === 0) return cur;
+  if (score < 0) return null;
+  const all = new Set(); plan.forEach((p, n) => { if (p.flippable) all.add(n); });
+  if (!all.size) return null;
+  const tryAll = build(all);
+  if (misplaced(chars, tryAll, !mirror) === 0) return tryAll;
+  for (let pass = 0; pass < 2 && score > 0; pass++) {
+    let moved = false;
+    plan.forEach((p, n) => {
+      if (!p.flippable || score <= 0) return;
+      const t = new Set(flips); if (t.has(n)) t.delete(n); else t.add(n);
+      const c = build(t), sc = misplaced(chars, c, !mirror);
+      if (sc >= 0 && sc < score) { flips.clear(); t.forEach((v) => flips.add(v)); cur = c; score = sc; moved = true; }
+    });
+    if (!moved) break;
+  }
+  return flips.size ? cur : null;
+}
+
+/**
+ * Takes a reading (logical order) and tries to rewrite the stretches that hold only numbers and what separates them
+ * (2020-4-2): written in the opposite order of their pieces, the bidi rules draw them the other way round. A stretch is changed
+ * only if the whole line then draws exactly like the page.
+ */
+function flipNumberSpans(chars, base) {
+  const spans = [];
+  let i = 0;
+  while (i < base.length) {
+    if (!isDigit(base[i].c)) { i++; continue; }
+    let j = i, last = i;
+    while (j + 1 < base.length) {
+      const n = base[j + 1].c;
+      if (isDigit(n)) { j++; last = j; continue; }
+      if (charClass(n) === "N") { j++; continue; }
+      break;
+    }
+    const span = base.slice(i, last + 1);
+    const pieces = chunkPieces(span);
+    if (pieces.filter((p) => p.k === "d").length > 1) spans.push({ from: i, to: last, pieces });
+    i = last + 1;
+  }
+  if (!spans.length) return null;
+  const build = (flips) => {
+    const out = [];
+    let pos = 0;
+    spans.forEach((sp, n) => {
+      out.push(...base.slice(pos, sp.from));
+      if (flips.has(n)) {
+        for (const q of sp.pieces.slice().reverse()) {
+          if (q.k !== "n") out.push(...q.ch);
+          else out.push(...q.ch.slice().reverse().map((x) => { const m = MIRROR[x.c]; return m ? { c: m, src: x.src, _k: x._k } : x; }));
+        }
+      } else out.push(...base.slice(sp.from, sp.to + 1));
+      pos = sp.to + 1;
+    });
+    out.push(...base.slice(pos));
+    return out;
+  };
+  const flips = new Set();
+  let cur = base, score = misplaced(chars, cur, true);
+  if (score <= 0) return null;
+  for (let pass = 0; pass < 2 && score > 0; pass++) {
+    let moved = false;
+    spans.forEach((sp, n) => {
+      if (score <= 0) return;
+      const t = new Set(flips); if (t.has(n)) t.delete(n); else t.add(n);
+      const c = build(t), sc = misplaced(chars, c, true);
+      if (sc >= 0 && sc < score) { flips.clear(); t.forEach((v) => flips.add(v)); cur = c; score = sc; moved = true; }
+    });
+    if (!moved) break;
+  }
+  return score === 0 ? cur : null;
+}
+
+function visualToLogicalM(chars, mirror, force) {
   let r = 0, first = null, last = null;
   for (const x of chars) {
     const k = charClass(x.c);
@@ -59,7 +289,7 @@ function visualToLogicalM(chars, mirror) {
   }
   if (!r) return chars;                       // pure LTR line: already logical
   // LTR only when the line starts AND ends (visually) with Latin/numbers
-  const rtlPara = !(first === "L" && last === "L");
+  const rtlPara = force === undefined ? !(first === "L" && last === "L") : force;
   if (rtlPara) {
     const rev = chars.slice().reverse();
     const cls = rev.map((x) => charClass(x.c));
@@ -68,7 +298,7 @@ function visualToLogicalM(chars, mirror) {
     while (i < rev.length) {
       if (cls[i] !== "L") {
         const m = mirror ? MIRROR[rev[i].c] : null;
-        out.push(m ? { c: m, src: rev[i].src } : rev[i]);
+        out.push(m ? { c: m, src: rev[i].src, _k: rev[i]._k } : rev[i]);
         i++; continue;
       }
       // LTR run: L chars plus neutrals that sit between L chars (e.g. "PDF Studio", "2026/12/11")
@@ -363,7 +593,13 @@ export function buildModel(items) {
           }
         }
       }
-      if (g.it.dir === "rtl" && chars.length > 1 && !/^[\p{N}\s]+$/u.test(s)) chars.reverse();   // digit runs are always drawn left-to-right
+      if (g.it.dir === "rtl" && chars.length > 1 && !/^[\p{N}\s]+$/u.test(s)) {
+        // the item text is logical; the page shows it in the order the file draws it. When the drawn order is known (pageinfo)
+        // and the standard bidi order reproduces it exactly, use that: numbers and Latin words inside the item keep their own
+        // direction. Otherwise fall back to reversing the whole item.
+        const vo = drawnOrder(chars, g.it._drawn);
+        if (vo) chars.splice(0, chars.length, ...vo); else chars.reverse();
+      }
       if (L.angle === 0 && prevEnd !== null) {
         const gap = g.x - prevEnd;
         const last = vis[vis.length - 1];

@@ -13,38 +13,50 @@ export async function enrichItems(page, tc, items, OPS) {
   let ol = null;
   try { ol = await page.getOperatorList(); } catch (_) { /* no operator list: skip spaces and borders */ }
   if (ol) {
-    try { markSpaces(items, ol, OPS); } catch (_) { /* keep going */ }
+    try { markSpaces(items, ol, OPS, page); } catch (_) { /* keep going */ }
     try { items.vlines = verticalLines(ol, OPS); } catch (_) { items.vlines = []; }
   }
   try { await markStructure(page, tc, items); } catch (_) { /* untagged file */ }
 }
 
 /** Space glyphs between two neighbouring text items. */
-function markSpaces(items, ol, OPS) {
+function markSpaces(items, ol, OPS, page) {
   const gs = [];
+  let font = null;       // name of the font the next glyphs are drawn with (as the file names it)
   for (let k = 0; k < ol.fnArray.length; k++) {
+    if (ol.fnArray[k] === OPS.setFont) {
+      font = null;
+      try { const id = ol.argsArray[k][0]; if (page.commonObjs.has(id)) font = page.commonObjs.get(id)?.name || null; } catch (_) { /* name unknown */ }
+      continue;
+    }
     if (ol.fnArray[k] !== OPS.showText) continue;
     for (const g of ol.argsArray[k][0]) {
-      if (g && g.unicode !== undefined) gs.push({ u: g.unicode.replace(stripRe, ""), sp: !!g.isSpace || /^\s+$/.test(g.unicode) });
+      if (g && g.unicode !== undefined) gs.push({ u: g.unicode.replace(stripRe, ""), sp: !!g.isSpace || /^\s+$/.test(g.unicode), code: g.originalCharCode, font });
     }
   }
-  const pairs = [];
+  const pairs = [], drawn = [];
   let gp = 0, last = -1, spFlag = false;
   for (let i = 0; i < items.length; i++) {
     let need = items[i].str.replace(stripRe, "").length;
     if (!need) continue;
-    let started = false;
+    let started = false, seq = "";
+    const used = [];
     while (need > 0) {
       if (gp >= gs.length) return;           // the two lists do not line up: trust nothing on this page
       const g = gs[gp++];
       if (g.sp) { spFlag = true; continue; }
       if (!started) { if (last >= 0 && spFlag) pairs.push([last, i]); spFlag = false; started = true; }
       need -= g.u.length;
+      seq += g.u;
+      used.push(g);
     }
     if (need < 0) return;
+    drawn.push([i, seq, used]);
     spFlag = false;
     last = i;
   }
+  // the characters of every item in the order the file DRAWS them (left to right) — used to read mixed Arabic/number items exactly
+  for (const [i, seq, used] of drawn) { items[i]._drawn = seq; items[i]._gl = used; }
   for (const [a, b] of pairs) {
     (items[a]._sp ||= []).push(items[b]._k);
     (items[b]._sp ||= []).push(items[a]._k);

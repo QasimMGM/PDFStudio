@@ -10,6 +10,7 @@
 //   4. wrap it with /ActualText so readers still copy/search the real, logical text.
 
 import { charClass } from "./textmodel.js";
+import { reorder, mirrorChar } from "./bidi.js";
 
 /** Bundled fonts (ui/fonts). Latin ones come in 4 styles, Arabic in 2. */
 export const FONT_DIR = "fonts/";
@@ -26,7 +27,6 @@ export const isArabicCp = (cp) =>
   (cp >= 0x600 && cp <= 0x6ff) || (cp >= 0x750 && cp <= 0x77f) || (cp >= 0x8a0 && cp <= 0x8ff) ||
   (cp >= 0xfb50 && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfeff);
 
-const MIRROR = { "(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "<": ">", ">": "<", "«": "»", "»": "«" };
 
 /** Guess the style family from a PDF font name such as "ABCDEF+Arial-BoldMT". */
 export function describeFont(rawName = "", flags = {}) {
@@ -47,35 +47,36 @@ export function describeFont(rawName = "", flags = {}) {
 }
 
 // ------------------------------------------------------------------ bidi runs
-/** Split `text` into direction runs. Returns [{text, dir:"rtl"|"ltr"}] in LOGICAL order. */
-function dirRuns(text, base) {
-  const chars = [...text];
-  const cls = chars.map((c) => {
-    const cp = c.codePointAt(0);
-    if (isArabicCp(cp) && !(cp >= 0x660 && cp <= 0x669) && !(cp >= 0x6f0 && cp <= 0x6f9)) {
-      return /\p{M}/u.test(c) || charClass(c) === "R" ? "R" : "N";
-    }
-    return charClass(c);
-  });
-  // neutrals take the direction of their neighbours when both agree, else the paragraph's
-  const baseK = base === "rtl" ? "R" : "L";
-  const out = cls.slice();
-  for (let i = 0; i < out.length; i++) {
-    if (out[i] !== "N") continue;
-    let j = i; while (j < out.length && out[j] === "N") j++;
-    const l = i > 0 ? out[i - 1] : baseK, r = j < out.length ? out[j] : baseK;
-    const k = l === r ? l : baseK;
-    for (let q = i; q < j; q++) out[q] = k;
-    i = j - 1;
+/**
+ * Split `text` into direction runs by the Unicode Bidirectional Algorithm (the same rules the browser and Word follow,
+ * see bidi.js). Returns [{text, dir:"rtl"|"ltr"}] in VISUAL order (left to right on the page); inside a run the text
+ * is still in logical order. Mirrored brackets are already applied. Invisible direction controls draw nothing.
+ */
+function visualRuns(text, base, map) {
+  const chars = Array.from(text);
+  const { order, levels, mirrored } = reorder(text, base);
+  if (!order.length) return [];
+  // one group = characters that follow each other in the text on the same level (they stay together on the page)
+  const inOrder = new Set(order);
+  const group = new Array(chars.length).fill(-1);
+  let g = -1, prev = -1;
+  for (let i = 0; i < chars.length; i++) {
+    if (!inOrder.has(i)) continue;
+    if (prev < 0 || levels[i] !== levels[prev]) g++;
+    group[i] = g; prev = i;
   }
   const runs = [];
-  chars.forEach((c, i) => {
-    const dir = out[i] === "R" ? "rtl" : "ltr";
-    const m = dir === "rtl" ? (MIRROR[c] || c) : c;
-    const last = runs[runs.length - 1];
-    if (last && last.dir === dir) last.text += m; else runs.push({ text: m, dir });
+  let cur = -1;
+  for (const i of order) {
+    if (group[i] !== cur) { cur = group[i]; runs.push({ idx: [], dir: levels[i] & 1 ? "rtl" : "ltr" }); }
+    runs[runs.length - 1].idx.push(i);
+  }
+  return runs.map((r) => {
+    const idx = r.idx.sort((a, b) => a - b);
+    const plain = idx.map((i) => (mirrored[i] ? mirrorChar(chars[i]) : chars[i]));
+    // `shown`: what is drawn (digits may take another shape); `text`: what the line says (copied / searched)
+    return { dir: r.dir, text: plain.join(""), shown: map ? idx.map((i, k) => map[i] || plain[k]).join("") : null };
   });
-  return runs;
 }
 
 /** Paragraph direction: "rtl" when the first strong letter is Arabic/Hebrew. */
@@ -106,23 +107,24 @@ export function keepMode(e) {
   return e.flush ? "auto" : null;
 }
 
-export function shapeLine(text, base, size, fk, wsp = 0) {
-  const logical = dirRuns(text, base);
+export function shapeLine(text, base, size, fk, wsp = 0, map = null) {
+  const visual = visualRuns(text, base, map);
   const shapedRuns = [];
-  for (const r of logical) {
+  for (const r of visual) {
     // split a direction run by font (Arabic letters use the Arabic font, the rest the Latin one)
     const parts = [];
     let prevRole = null;
-    for (const c of r.text) {
+    const said = Array.from(r.text);
+    Array.from(r.shown || r.text).forEach((c, ci) => {
       const cp = c.codePointAt(0);
       let role = isArabicCp(cp) ? "ar" : "lat";
       const neutral = /[\s\p{P}\p{S}]/u.test(c) && !isArabicCp(cp);
       if (neutral && prevRole) role = prevRole;           // keep spaces/punctuation with the word they follow
       if (!fk(role).hasGlyphForCodePoint(cp)) role = role === "ar" ? "lat" : "ar";
       const last = parts[parts.length - 1];
-      if (last && last.role === role) last.text += c; else parts.push({ role, text: c });
+      if (last && last.role === role) { last.text += c; last.said += said[ci]; } else parts.push({ role, text: c, said: said[ci] });
       if (!neutral) prevRole = role;
-    }
+    });
     const lay = parts.map((p) => {
       const f = fk(p.role);
       const lr = f.layout(p.text);
@@ -135,13 +137,12 @@ export function shapeLine(text, base, size, fk, wsp = 0) {
         positions = positions.map((q, i) => (glyphs[i].codePoints || []).includes(32) || (glyphs[i].codePoints || []).includes(160) ? { ...q, xAdvance: q.xAdvance + wsp * f.unitsPerEm } : q);
       }
       const width = positions.reduce((s, q) => s + q.xAdvance, 0) * scale;
-      return { role: p.role, logical: p.text, glyphs, positions, scale, width, dir: r.dir };
+      return { role: p.role, logical: p.said, glyphs, positions, scale, width, dir: r.dir };
     });
     // inside a right-to-left run the parts follow each other from right to left
     shapedRuns.push({ dir: r.dir, parts: r.dir === "rtl" ? lay.reverse() : lay });
   }
-  const ordered = base === "rtl" ? shapedRuns.reverse() : shapedRuns;
-  const runs = ordered.flatMap((r) => r.parts);
+  const runs = shapedRuns.flatMap((r) => r.parts);
   return { runs, width: runs.reduce((s, r) => s + r.width, 0) };
 }
 

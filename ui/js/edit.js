@@ -13,6 +13,7 @@ import { describeFont, paraDir, isArabicCp, LINE_H, fitWsp, keepMode } from "./t
 import * as FS from "./fontsrc.js";
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { pageImages } from "./edit-save.js";
+import { readDigitFonts, markDigitShapes, shapesForText, shownText } from "./digitshape.js";
 import { fullRect, hasCrop, hasShape } from "./image-edit.js";
 import { fileToCanvas } from "./stamps.js";
 
@@ -191,6 +192,11 @@ export class TextEdits {
       o.vp = vp;
       o.imgs = await this.#detect(num);
       const items = p.items;
+      // which digit shape the page really draws (Word stores Western digits but may draw Arabic-Indic ones)
+      try {
+        if (!this.digitFonts && this.plDoc) this.digitFonts = this.plDoc.then((d) => readDigitFonts(d, PL, globalThis.fontkit)).catch(() => new Map());
+        if (this.digitFonts) markDigitShapes(items, await this.digitFonts);
+      } catch (e) { console.warn(e); }
       const segs = [];
       for (const L of model.lines) {
         if (L.angle !== 0) continue;
@@ -254,7 +260,7 @@ export class TextEdits {
         const key = `${num}:${Math.round(x0)}:${Math.round(base)}`;
         const c1 = vp.convertToViewportPoint(x0, base - size * 0.25), c2 = vp.convertToViewportPoint(x1, base + size * 0.85);
         o.segs.push({
-          key, num, x0, x1, base, size, text, fontName: lead.fontName, arFont: bAr.n, latFont: bLat.n, wsp,
+          key, num, x0, x1, base, size, text, digits: shapesForText(text, m.src, g), fontName: lead.fontName, arFont: bAr.n, latFont: bLat.n, wsp,
           items: g.map((it) => ({ x: it.transform[4], w: it.width, y: it.transform[5] })),
           D: { x0: Math.min(c1[0], c2[0]), y0: Math.min(c1[1], c2[1]), x1: Math.max(c1[0], c2[0]), y1: Math.max(c1[1], c2[1]) },
           fx: [Math.min(c1[0], c2[0]) / vp.width, Math.min(c1[1], c2[1]) / vp.height, Math.max(c1[0], c2[0]) / vp.width, Math.max(c1[1], c2[1]) / vp.height],
@@ -842,7 +848,7 @@ export class TextEdits {
   #paintText(box, s, e) {
     const t = document.createElement("div");
     t.className = "etxt";
-    t.textContent = e.text;
+    t.textContent = shownText(e);
     this.#styleText(t, s, e);
     box.append(t);
     this.#fitFlush(t, e);
@@ -880,7 +886,7 @@ export class TextEdits {
     if (s.arFont && s.arFont !== s.fontName) { const r = await roleFont(s.arFont, true); ar = r.m.ar || r.m.sys || r.d.ar; }
     if (s.latFont && s.latFont !== s.fontName) { const r = await roleFont(s.latFont, false); lat = r.m.lat || r.m.sys || r.d.lat; }
     return {
-      key: s.key, page: s.num, orig: s.text, text: s.text,
+      key: s.key, page: s.num, orig: s.text, text: s.text, digits: s.digits || "",
       dir: paraDir(s.text), align: null,
       x0: s.x0, x1: s.x1, baseline: s.base, size: snapSize(s.size),
       color: col.color, bg: col.bg, bold: d.bold, italic: d.italic, ar, lat,

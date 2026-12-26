@@ -7,6 +7,7 @@
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { stripText, mul } from "./content-edit.js";
 import { shapeLine, lineOps, paraDir, LINE_H, fitWsp, keepMode } from "./textwrite.js";
+import { digitTargets } from "./digitshape.js";
 import { listImages, rewrite, newImageOps } from "./image-edit.js";
 
 const { PDFName, PDFArray, PDFDict, PDFRawStream, PDFStream, PDFRef, decodePDFRawStream } = PL;
@@ -293,15 +294,19 @@ export async function applyEdits(doc, edits, resolveFont, fontkit, maxBytes = 12
       const rgb = hexRgb(e.color);
       const align = e.align || (base === "rtl" ? "end" : "start");
       // a new text may hold several lines (Shift+Enter); each is shaped and aligned on its own
+      const targets = e.isNew ? null : digitTargets(e.orig, e.digits, String(e.text));   // digit shapes of the old line, kept
+      let lineStart = 0;
       for (const [li, line] of String(e.text).split("\n").entries()) {
+        const from = lineStart; lineStart += Array.from(line).length + 1;
         if (!line.trim()) continue;
+        const map = targets ? targets.slice(from, from + Array.from(line).length) : null;
         let wsp = e.wsp || 0;
         const mode = keepMode(e);
         if (mode && !String(e.text).includes("\n")) {     // justified line, or the user asked to keep the width
           const nsp = (line.match(/[ \u00a0]/g) || []).length;
-          if (nsp) wsp = fitWsp(shapeLine(line, base, e.size, fk, 0).width, e.x1 - e.x0, nsp, e.size, wsp, mode === "force");
+          if (nsp) wsp = fitWsp(shapeLine(line, base, e.size, fk, 0, map).width, e.x1 - e.x0, nsp, e.size, wsp, mode === "force");
         }
-        const shaped = shapeLine(line, base, e.size, fk, wsp);
+        const shaped = shapeLine(line, base, e.size, fk, wsp, map);
         for (const run of shaped.runs) {
           const f = run.role === "ar" ? arF : latF;
           run.glyphs.forEach((g, i) => {
