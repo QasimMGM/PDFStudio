@@ -81,6 +81,18 @@ const P = {
   cutMark: '<circle cx="9" cy="19" r="2.4"/><circle cx="15" cy="19" r="2.4"/><path d="M10.4 17.1L14.6 3.5M13.6 17.1L9.4 3.5"/>',
   viewgrid: '<rect x="3" y="4" width="7" height="7"/><rect x="14" y="4" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>',
   viewstrip: '<rect x="3" y="4" width="4" height="6"/><rect x="9" y="4" width="4" height="6"/><rect x="15" y="4" width="4" height="6"/><rect x="3" y="14" width="4" height="6"/><rect x="9" y="14" width="4" height="6"/>',
+  tools: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/>',
+  droplet: '<path d="M12 3s6 6.2 6 10.5a6 6 0 0 1-12 0C6 9.2 12 3 12 3z"/>',
+  hash: '<path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16"/>',
+  play: '<path d="M7 4.5v15l12-7.5z"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
+  files: '<rect x="8" y="3" width="12" height="15" rx="1.5"/><path d="M5 7v12a2 2 0 0 0 2 2h9"/>',
+  checkc: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/>',
+  warn: '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.2v.1"/>',
+  chevup: '<path d="M6 15l6-6 6 6"/>',
+  chevdown: '<path d="M6 9l6 6 6-6"/>',
+  unlock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
 };
 
 export function icon(name) {

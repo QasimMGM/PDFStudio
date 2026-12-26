@@ -1,0 +1,348 @@
+// PDFStudio — Tools: the batch engine (no screen code, so it can be tested on its own).
+//
+// A "job" is the set of tools the user ticked (cfg). Whatever the order they were ticked in, the tools always run
+// in the same fixed order (ORDER). Every file is processed in memory, one after the other:
+//   merge → blank pages → crop → rotate → page numbers → watermark → split
+// Page numbers and watermark are drawn as real vector glyphs shaped with the font's own tables (Arabic joins and
+// right-to-left order come out right), inside their own graphics state, on top of the page.
+
+import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
+import { shapeLine, paraDir, FONT_DIR, FAMILIES, fontFile } from "./textwrite.js";
+
+export const ORDER = ["merge", "blank", "crop", "rotate", "number", "mark", "split"];
+/** Tools that cannot be ticked together (ticking one unticks the other). */
+export const EXCLUSIVE = [["merge", "split"]];
+export const PT_CM = 72 / 2.54;
+/** A file locked with a password (the /Encrypt entry is in the trailer, near the end). */
+export function isEncrypted(bytes) {
+  const tail = new TextDecoder("latin1").decode(bytes.subarray(Math.max(0, bytes.length - 4096)));
+  return /\/Encrypt\b/.test(tail);
+}
+
+const L1 = (s) => { const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u; };
+const n3 = (v) => String(Math.round(v * 1000) / 1000);
+const hexRgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(h || "") || [0, "000000"]; const n = parseInt(m[1], 16); return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
+
+// ------------------------------------------------------------------ page selection
+/** "1-3, 5, 8-" → [[1,3],[5,5],[8,total]] (1-based, clipped). Throws Error("RANGE") on nonsense. */
+export function parseRanges(text, total) {
+  const out = [];
+  const arabic = String(text || "").replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x660)).replace(/[،;؛]/g, ",").replace(/[–—]/g, "-");
+  for (const part of arabic.split(",").map((s) => s.trim()).filter(Boolean)) {
+    const m = /^(\d*)\s*(-)?\s*(\d*)$/.exec(part);
+    if (!m || (!m[1] && !m[3])) throw new Error("RANGE");
+    let a = m[1] ? +m[1] : 1, b = m[2] ? (m[3] ? +m[3] : total) : a;
+    if (a > b) [a, b] = [b, a];
+    a = Math.max(1, a); b = Math.min(total, b);
+    if (a <= b) out.push([a, b]);
+  }
+  if (!out.length) throw new Error("RANGE");
+  return out;
+}
+/** Which pages (0-based) a tool applies to: cfg.pages = all | odd | even | range (+ cfg.range). Numbers are those of the pages at that point. */
+export function pickPages(total, cfg) {
+  const set = new Set();
+  const mode = cfg.pages || "all";
+  if (mode === "range") { for (const [a, b] of parseRanges(cfg.range, total)) for (let i = a; i <= b; i++) set.add(i - 1); return set; }
+  for (let i = 0; i < total; i++) if (mode === "all" || (mode === "odd" && i % 2 === 0) || (mode === "even" && i % 2 === 1)) set.add(i);
+  return set;
+}
+
+// ------------------------------------------------------------------ page geometry
+const rotOf = (page) => ((page.getRotation().angle % 360) + 360) % 360;
+/** The visible page: crop box, rotation, and its size as shown (W × H). */
+function visible(page) {
+  const b = page.getCropBox(), r = rotOf(page), swap = r === 90 || r === 270;
+  return { x0: b.x, y0: b.y, w: b.width, h: b.height, r, W: swap ? b.height : b.width, H: swap ? b.width : b.height };
+}
+/** Matrix that maps "visible" coordinates (origin bottom-left of what you see, y up) to the page's own space. */
+function matrixOf(v) {
+  switch (v.r) {
+    case 90: return [0, 1, -1, 0, v.x0 + v.w, v.y0];
+    case 180: return [-1, 0, 0, -1, v.x0 + v.w, v.y0 + v.h];
+    case 270: return [0, -1, 1, 0, v.x0, v.y0 + v.h];
+    default: return [1, 0, 0, 1, v.x0, v.y0];
+  }
+}
+const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+
+// ------------------------------------------------------------------ writing onto a page
+const wrapped = new WeakSet();
+/** q … Q around the page's own content, so what we add afterwards starts from a clean graphics state. */
+function isolate(doc, page) {
+  if (wrapped.has(page.node)) return;
+  wrapped.add(page.node);
+  const ctx = doc.context, key = PL.PDFName.of("Contents");
+  const looked = page.node.Contents();
+  const raw = page.node.get(key);
+  const list = looked instanceof PL.PDFArray ? looked.asArray() : raw ? [raw] : [];
+  const q = ctx.register(ctx.flateStream(L1("q\n"))), Q = ctx.register(ctx.flateStream(L1("\nQ\n")));
+  page.node.set(key, ctx.obj([q, ...list, Q]));
+}
+function addContent(doc, page, str) {
+  isolate(doc, page);
+  const ctx = doc.context;
+  page.node.get(PL.PDFName.of("Contents")).push(ctx.register(ctx.flateStream(L1(str))));
+}
+
+/** Outline of one glyph as path operators (font units → points, placed at tx,ty). */
+function glyphOps(path, sc, tx, ty) {
+  let s = "", cx = 0, cy = 0;
+  const X = (x) => n3(x * sc + tx), Y = (y) => n3(y * sc + ty);
+  for (const { command: c, args: a } of path.commands) {
+    if (c === "moveTo") { s += `${X(a[0])} ${Y(a[1])} m\n`; cx = a[0]; cy = a[1]; }
+    else if (c === "lineTo") { s += `${X(a[0])} ${Y(a[1])} l\n`; cx = a[0]; cy = a[1]; }
+    else if (c === "quadraticCurveTo") {
+      const [qx, qy, x, y] = a;
+      s += `${X(cx + (2 / 3) * (qx - cx))} ${Y(cy + (2 / 3) * (qy - cy))} ${X(x + (2 / 3) * (qx - x))} ${Y(y + (2 / 3) * (qy - y))} ${X(x)} ${Y(y)} c\n`;
+      cx = x; cy = y;
+    } else if (c === "bezierCurveTo") { s += `${X(a[0])} ${Y(a[1])} ${X(a[2])} ${Y(a[3])} ${X(a[4])} ${Y(a[5])} c\n`; cx = a[4]; cy = a[5]; }
+    else if (c === "closePath") s += "h\n";
+  }
+  return s;
+}
+/** Operators that fill a shaped line (see textwrite.shapeLine) with its left edge at x and baseline at y. */
+function textOps(shaped, x, y) {
+  let s = "", pen = x;
+  for (const r of shaped.runs) {
+    r.glyphs.forEach((g, i) => {
+      const p = r.positions[i];
+      try { s += glyphOps(g.path, r.scale, pen + (p.xOffset || 0) * r.scale, y + (p.yOffset || 0) * r.scale); } catch { /* a glyph without an outline (space) */ }
+      pen += p.xAdvance * r.scale;
+    });
+  }
+  return s ? s + "f\n" : "";
+}
+
+// ------------------------------------------------------------------ fonts
+const fontCache = new Map();
+async function loadFont(hooks, role, key, bold) {
+  const fam = FAMILIES[role === "ar" ? "ar" : "lat"][key] || Object.values(FAMILIES[role === "ar" ? "ar" : "lat"])[0];
+  const url = FONT_DIR + fontFile(fam, bold, false);
+  const ck = url;
+  if (!fontCache.has(ck)) {
+    const bytes = hooks.loadBytes ? await hooks.loadBytes(url) : new Uint8Array(await (await fetch(new URL("../" + url, import.meta.url))).arrayBuffer());
+    fontCache.set(ck, (hooks.fontkit || globalThis.fontkit).create(bytes));
+  }
+  return fontCache.get(ck);
+}
+async function fontPair(hooks, cfg) {
+  const ar = await loadFont(hooks, "ar", cfg.ar || "naskh", !!cfg.bold);
+  const lat = await loadFont(hooks, "lat", cfg.lat || "sans", !!cfg.bold);
+  return (role) => (role === "ar" ? ar : lat);
+}
+const indic = (s) => s.replace(/[0-9]/g, (d) => String.fromCharCode(0x660 + +d));
+
+// ------------------------------------------------------------------ the tools, page by page
+/** The number printed on page i (0-based). With a page range the first page of the range gets "start"; otherwise every page gets its true place (+ start − 1). */
+export function numberAt(i, sel, cfg) {
+  const start = Math.max(0, Math.floor(+cfg.start || 1));
+  if ((cfg.pages || "all") === "range" && sel.size) return start + (i - Math.min(...sel));
+  return start + i;
+}
+/** What {total} stands for: the page count, or (for a range) the number printed on its last page. */
+export function numberTotal(sel, cfg, total) {
+  if ((cfg.pages || "all") === "range" && sel.size) return numberAt(Math.max(...sel), sel, cfg);
+  return total;
+}
+/** Page numbers. `info`: {n: number to print, total}. */
+export async function numberPage(doc, page, cfg, info, hooks, fk) {
+  let text = String(cfg.pattern || "{n}").replace(/\{n\}/g, String(info.n)).replace(/\{total\}/g, String(info.total));
+  if (cfg.indic) text = indic(text);
+  const size = Math.max(4, +cfg.size || 11);
+  const shaped = shapeLine(text, paraDir(text), size, fk);
+  const v = visible(page), m = (cfg.margin ?? 1.2) * PT_CM;
+  const pos = cfg.pos || "bc";
+  const x = pos[1] === "l" ? m : pos[1] === "r" ? v.W - m - shaped.width : (v.W - shaped.width) / 2;
+  const y = pos[0] === "b" ? m : v.H - m - size * 0.72;
+  const ops = textOps(shaped, x, y);
+  if (!ops) return;
+  const [r, g, b] = hexRgb(cfg.color || "#000000").map(n3);
+  addContent(doc, page, `q ${matrixOf(v).map(n3).join(" ")} cm\n${r} ${g} ${b} rg\n${ops}Q\n`);
+}
+
+/** Text watermark: one shared form per document, placed once (centre) or as a tiled pattern. */
+export async function markPage(doc, page, cfg, st, hooks, fk) {
+  if (!st.form) {
+    const text = String(cfg.text || "").trim();
+    if (!text) throw new Error("NOTEXT");
+    const size = Math.max(6, +cfg.size || 60);
+    const shaped = shapeLine(text, paraDir(text), size, fk);
+    const ops = textOps(shaped, -shaped.width / 2, -size * 0.3);
+    if (!ops) throw new Error("NOTEXT");
+    const ctx = doc.context;
+    const form = ctx.register(ctx.flateStream(L1(ops), {
+      Type: "XObject", Subtype: "Form", BBox: [-shaped.width / 2 - 4, -size, shaped.width / 2 + 4, size], Resources: {},
+    }));
+    const op = Math.min(1, Math.max(0.02, (+cfg.opacity || 30) / 100));
+    const gs = ctx.register(ctx.obj({ Type: "ExtGState", ca: op, CA: op }));
+    st.form = form; st.gs = gs; st.w = shaped.width; st.size = size;
+  }
+  const v = visible(page);
+  const ang = ((+cfg.angle || 0) * Math.PI) / 180, co = Math.cos(ang), si = Math.sin(ang);
+  const [r, g, b] = hexRgb(cfg.color || "#888888").map(n3);
+  const xo = page.node.newXObject("PSw", st.form).toString();
+  const go = page.node.newExtGState("PSg", st.gs).toString();
+  let body = "";
+  const place = (cx, cy) => { body += `q ${n3(co)} ${n3(si)} ${n3(-si)} ${n3(co)} ${n3(cx)} ${n3(cy)} cm ${xo} Do Q\n`; };
+  if (cfg.layout === "tile") {
+    const dx = st.w + st.size * 1.2, dy = st.size * 2.6, R = Math.hypot(v.W, v.H) / 2 + st.w, mx = v.W / 2, my = v.H / 2;
+    let count = 0;
+    for (let j = -Math.ceil(R / dy); j <= Math.ceil(R / dy) && count < 400; j++) {
+      for (let i = -Math.ceil(R / dx); i <= Math.ceil(R / dx) && count < 400; i++) {
+        const lx = i * dx + (j % 2 ? dx / 2 : 0), ly = j * dy;
+        const cx = mx + lx * co - ly * si, cy = my + lx * si + ly * co;
+        if (cx < -st.w || cx > v.W + st.w || cy < -st.size * 2 || cy > v.H + st.size * 2) continue;
+        place(cx, cy); count++;
+      }
+    }
+  } else place(v.W / 2, v.H / 2);
+  addContent(doc, page, `q ${matrixOf(v).map(n3).join(" ")} cm\n${go} gs\n${r} ${g} ${b} rg\n${body}Q\n`);
+}
+
+/** Crop box from fixed margins (cm, as you see the page) or from the page's real content (an = {bbox:[x0,y0,x1,y1] as fractions, top-left origin}). Returns false when it does not apply. */
+export function cropPage(page, cfg, an) {
+  const v = visible(page);
+  let L, B, R, T;
+  if (cfg.mode === "auto") {
+    if (!an || !an.bbox) return false;
+    const pad = (cfg.margin ?? 0.5) * PT_CM, b = an.bbox;
+    L = b[0] * v.W - pad; R = b[2] * v.W + pad; T = v.H - b[1] * v.H + pad; B = v.H - b[3] * v.H - pad;
+  } else {
+    L = (+cfg.left || 0) * PT_CM; R = v.W - (+cfg.right || 0) * PT_CM; B = (+cfg.bottom || 0) * PT_CM; T = v.H - (+cfg.top || 0) * PT_CM;
+  }
+  L = Math.max(0, L); B = Math.max(0, B); R = Math.min(v.W, R); T = Math.min(v.H, T);
+  if (R - L < 20 || T - B < 20) return false;
+  const m = matrixOf(v), p = apply(m, L, B), q = apply(m, R, T);
+  page.setCropBox(Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.abs(q[0] - p[0]), Math.abs(q[1] - p[1]));
+  return true;
+}
+
+// ------------------------------------------------------------------ whole documents
+/** Pages whose share of dark pixels (measured at 260 px wide) is below the limit are blank: strict = any mark keeps the page, normal = ignores dust and specks, loose = also ignores a page number or footer. */
+export const BLANK_LIMIT = { strict: 0.00001, normal: 0.000036, loose: 0.0008 };
+
+async function applyPageSteps(doc, infos, cfg, hooks, onStep) {
+  const total = infos.length;
+  if (cfg.crop) {
+    onStep && onStep("crop");
+    for (const f of infos) { try { cropPage(f.page, cfg.crop, f.an); } catch (e) { console.warn(e); } }
+  }
+  if (cfg.rotate) {
+    onStep && onStep("rotate");
+    const sel = pickPages(total, cfg.rotate), a = +cfg.rotate.angle || 90;
+    infos.forEach((f, i) => { if (sel.has(i)) f.page.setRotation(PL.degrees((rotOf(f.page) + a + 720) % 360)); });
+  }
+  if (cfg.number) {
+    onStep && onStep("number");
+    const sel = pickPages(total, cfg.number);
+    const fk = await fontPair(hooks, cfg.number);
+    const tot = numberTotal(sel, cfg.number, total);
+    for (const i of [...sel].sort((a, b) => a - b)) await numberPage(doc, infos[i].page, cfg.number, { n: numberAt(i, sel, cfg.number), total: tot }, hooks, fk);
+  }
+  if (cfg.mark) {
+    onStep && onStep("mark");
+    const sel = pickPages(total, cfg.mark), st = {};
+    const fk = await fontPair(hooks, cfg.mark);
+    for (let i = 0; i < total; i++) if (sel.has(i)) await markPage(doc, infos[i].page, cfg.mark, st, hooks, fk);
+  }
+}
+
+/** Join several inputs ([{name, bytes}]) into one: [{name, bytes}] in the same shape as an input. */
+export async function mergeInputs(inputs) {
+  const out = await PL.PDFDocument.create();
+  for (const inp of inputs) {
+    if (isEncrypted(inp.bytes)) throw Object.assign(new Error("ENCRYPTED"), { file: inp.name });
+    let src;
+    try { src = await PL.PDFDocument.load(inp.bytes, { updateMetadata: false }); } catch (e) { throw Object.assign(new Error("BADFILE"), { file: inp.name }); }
+    const pages = await out.copyPages(src, src.getPageIndices());
+    pages.forEach((p) => out.addPage(p));
+  }
+  return { name: inputs[0].name, bytes: await out.save(), merged: inputs.length };
+}
+
+/** The name stem of the results: "name - suffix" (one tool: its word; several tools: the "processed" word). */
+export function stemOf(name, cfg, words) {
+  const stem = String(name).replace(/\.pdf$/i, "");
+  const others = ORDER.filter((k) => cfg[k] && k !== "split");
+  if (others.length === 1) return `${stem} - ${words[others[0]] || words.multi}`;
+  if (others.length > 1) return `${stem} - ${words.multi}`;
+  return stem;
+}
+
+/**
+ * Run the ticked tools on one input {name, bytes}. Returns [{name, bytes, pages}] (several with Split).
+ * hooks: {analyze(bytes, {bbox, pages}) → [{ink, bbox}], words, onStep(key), loadBytes, fontkit, stop()}
+ */
+export async function processOne(input, cfg, hooks) {
+  const { bytes } = input;
+  if (isEncrypted(bytes)) throw new Error("ENCRYPTED");
+  const stop = () => { if (hooks.stop && hooks.stop()) throw new Error("STOPPED"); };
+  const autoCrop = cfg.crop && cfg.crop.mode === "auto";
+  let an = null;
+  if (cfg.blank || autoCrop) { hooks.onStep && hooks.onStep("scan"); an = await hooks.analyze(bytes, { bbox: !!autoCrop, stop: hooks.stop, onPage: hooks.onPage }); stop(); }
+  let doc;
+  try { doc = await PL.PDFDocument.load(bytes, { updateMetadata: false }); } catch (e) { throw new Error("BADFILE"); }
+  let infos = doc.getPages().map((page, i) => ({ page, an: an ? an[i] : null }));
+  if (an && an.length !== infos.length) throw new Error("MISMATCH");
+  if (cfg.blank) {
+    hooks.onStep && hooks.onStep("blank");
+    const lim = BLANK_LIMIT[cfg.blank.sens] ?? BLANK_LIMIT.normal;
+    const keep = infos.filter((f) => !f.an || f.an.ink >= lim);
+    if (!keep.length) throw new Error("ALLBLANK");
+    for (let i = infos.length - 1; i >= 0; i--) if (!keep.includes(infos[i])) doc.removePage(i);
+    infos = keep;
+  }
+  stop();
+  await applyPageSteps(doc, infos, cfg, hooks, hooks.onStep);
+  stop();
+  const words = hooks.words || {};
+  const stem = stemOf(input.name, cfg, words);
+  if (!cfg.split) return [{ name: stem, bytes: await doc.save(), pages: infos.length }];
+  hooks.onStep && hooks.onStep("split");
+  const parts = splitParts(infos.length, cfg.split);
+  const outs = [];
+  const pad = String(parts.length).length;
+  for (let k = 0; k < parts.length; k++) {
+    const part = await PL.PDFDocument.create();
+    const copied = await part.copyPages(doc, parts[k]);
+    copied.forEach((p) => part.addPage(p));
+    outs.push({ name: `${stem} - ${words.split || "part"} ${String(k + 1).padStart(pad, "0")}`, bytes: await part.save(), pages: parts[k].length });
+    stop();
+  }
+  return outs;
+}
+
+/** Page groups for Split: every N pages / by ranges / one page each. Returns [[index,…],…]. */
+export function splitParts(total, cfg) {
+  const out = [];
+  if (cfg.mode === "ranges") {
+    for (const [a, b] of parseRanges(cfg.ranges, total)) { const g = []; for (let i = a; i <= b; i++) g.push(i - 1); out.push(g); }
+  } else {
+    const n = cfg.mode === "each" ? 1 : Math.max(1, Math.floor(+cfg.n || 1));
+    for (let i = 0; i < total; i += n) { const g = []; for (let j = i; j < Math.min(total, i + n); j++) g.push(j); out.push(g); }
+  }
+  return out;
+}
+
+/** One page of a file with the visible tools (crop, rotate, numbers, watermark) applied: the preview. Returns PDF bytes. */
+export async function previewPage(srcDoc, bytes, index, cfg, hooks) {
+  const src = srcDoc || (await PL.PDFDocument.load(bytes, { updateMetadata: false }));
+  const total = src.getPageCount();
+  const doc = await PL.PDFDocument.create();
+  const [p] = await doc.copyPages(src, [Math.min(index, total - 1)]);
+  doc.addPage(p);
+  const small = { ...cfg };
+  const sel = (c) => !c || !c.pages || c.pages === "all" || pickPages(total, c).has(index);
+  const an = cfg.crop && cfg.crop.mode === "auto" && hooks.analyze ? (await hooks.analyze(bytes, { bbox: true, pages: [index] }))[index] : null;
+  const info = [{ page: doc.getPage(0), an }];
+  if (small.crop) cropPage(info[0].page, small.crop, an);
+  if (small.rotate && sel(small.rotate)) info[0].page.setRotation(PL.degrees((rotOf(info[0].page) + (+small.rotate.angle || 90) + 720) % 360));
+  if (small.number && sel(small.number)) {
+    const fk = await fontPair(hooks, small.number);
+    const ns = pickPages(total, small.number);
+    await numberPage(doc, info[0].page, small.number, { n: numberAt(index, ns, small.number), total: numberTotal(ns, small.number, total) }, hooks, fk);
+  }
+  if (small.mark && sel(small.mark)) { const fk = await fontPair(hooks, small.mark); await markPage(doc, info[0].page, small.mark, {}, hooks, fk); }
+  return doc.save();
+}

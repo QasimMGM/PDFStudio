@@ -121,6 +121,39 @@ fn file_info(path: String) -> FileInfo {
     }
 }
 
+/// The PDF files directly inside a folder, sorted by name (used by the Tools tab to add a whole folder).
+#[tauri::command]
+fn list_pdfs(dir: String) -> Result<Vec<String>, String> {
+    let rd = std::fs::read_dir(&dir).map_err(|e| format!("{}: {}", dir, e))?;
+    let mut out: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .map(|x| x.to_string_lossy().to_lowercase() == "pdf")
+                    .unwrap_or(false)
+        })
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    out.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    Ok(out)
+}
+
+/// Show a folder in Windows Explorer (only existing folders).
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if !p.is_dir() {
+        return Err("not a folder".to_string());
+    }
+    std::process::Command::new("explorer")
+        .arg(&p)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// PDF files passed on the command line (double-click / "Open with").
 #[tauri::command]
 fn startup_files() -> Vec<String> {
@@ -214,6 +247,8 @@ fn main() {
             write_file,
             open_url,
             file_info,
+            list_pdfs,
+            open_folder,
             startup_files,
             list_fonts,
             font_file_faces,

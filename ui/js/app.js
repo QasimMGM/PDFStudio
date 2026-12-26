@@ -19,9 +19,11 @@ import { initFindBar } from "./findbar.js";
 import { LinkEdits } from "./link-edit.js";
 import { RedactEdits } from "./redact.js";
 import * as ORG from "./organize.js";
+import * as TL from "./tools.js";
 import { initTooltips } from "./tooltip.js";
 import "./strings-org.js";
 import "./strings-office.js";
+import "./strings-tools.js";
 import { hasOurMarker, isEncrypted, extractOurs, buildPdf } from "./annot-save.js";
 
 const $ = (id) => document.getElementById(id);
@@ -43,7 +45,7 @@ const DEFAULT_SHORTCUTS = {
   imgRotL: "BracketLeft", imgRotR: "BracketRight", imgFlipH: "Shift+KeyH", imgFlipV: "Shift+KeyV", imgCrop: "KeyC",
   orgCut: "Ctrl+KeyX", orgCopy: "Ctrl+KeyC", orgPaste: "Ctrl+KeyV", orgSelectAll: "Ctrl+KeyA", orgBlank: "Ctrl+Shift+KeyN", orgAddFile: "Ctrl+Shift+KeyO",
   orgSecUp: "Alt+ArrowUp", orgSecDown: "Alt+ArrowDown", orgMerge: "", orgViewToggle: "", orgCutTool: "", orgSplit: "",
-  modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4",
+  modeRead: "Alt+Digit1", modeAnnotate: "Alt+Digit2", modeEdit: "Alt+Digit3", modeOrganize: "Alt+Digit4", modeTools: "Alt+Digit5",
 };
 // extra keys that do the same job (not shown in the settings list)
 const ALIASES = {
@@ -105,7 +107,7 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if
 /** Quick-tooltip texts (with the current shortcut) for the buttons written in index.html. */
 function applyTitles() {
   const tip = (key, id) => t(key) + (shortcutOf(id) ? `  (${comboLabel(shortcutOf(id))})` : "");
-  document.querySelectorAll(".modes button").forEach((b) => { const id = { read: "modeRead", annotate: "modeAnnotate", edit: "modeEdit", organize: "modeOrganize" }[b.dataset.mode]; b.title = tip(id, id); });
+  document.querySelectorAll(".modes button").forEach((b) => { const id = { read: "modeRead", annotate: "modeAnnotate", edit: "modeEdit", organize: "modeOrganize", tools: "modeTools" }[b.dataset.mode]; b.title = tip(id, id); });
   $("btnPalette").title = tip("cmdPlaceholder", "palette");
   $("btnOpen").title = tip("open", "open");
   document.querySelectorAll("#viewModes button").forEach((b) => { const id = { single: "viewSingle", continuous: "viewContinuous", spread: "viewSpread" }[b.dataset.view]; b.title = tip(id, id); });
@@ -122,6 +124,7 @@ function applyLanguage() {
   renderRecent();
   updateToolstrip();
   if (mode === "organize") ORG.render();
+  TL.render();
   $("annFilter").innerHTML = "";
   AUI.renderComments(); AUI.renderStamps();
   if (active) { renderProps(); renderOutline(active, true); renderSearchResults(); updateStatus(); }
@@ -360,7 +363,7 @@ function activateTab(tab) {
   active = tab;
   for (const x of tabs) x.view.el.hidden = x !== tab;
   tab.view.show(true);
-  if (mode === "organize") applyOrgView();
+  if (mode === "organize" || mode === "tools") applyOrgView();
   for (const x of tabs) x.redact?.setShown(mode === "edit" && x === tab);
   syncDoc(tab);
   tab.ann.setActive(mode === "annotate");
@@ -415,7 +418,7 @@ function closeTab(tab, force) {
   if (active === tab) {
     active = null;
     const next = tabs[i] || tabs[i - 1];
-    if (next) { activateTab(next); if (mode !== "organize" && (next.mode || "read") !== mode) setMode(next.mode || "read"); }
+    if (next) { activateTab(next); if (mode !== "organize" && mode !== "tools" && (next.mode || "read") !== mode) setMode(next.mode || "read"); }
     else showWelcome();
   } else renderTabs();
 }
@@ -423,7 +426,7 @@ function closeTab(tab, force) {
 /** Open the Home tab (once) at the start of the tab bar, or just switch to it if it is already open. Files stay open. */
 function goHome() {
   homeOpen = true;
-  $("orgView").hidden = true;
+  $("orgView").hidden = true; $("toolsView").hidden = true;
   if (!active) { renderTabs(); $("welcome").hidden = false; return; }
   for (const x of tabs) x.view.el.hidden = true;
   active = null;
@@ -436,7 +439,7 @@ function closeHome() {
 }
 
 function showWelcome() {
-  $("orgView").hidden = true;
+  $("orgView").hidden = true; $("toolsView").hidden = true;
   $("welcome").hidden = false;
   renderTabs();
   $("sidePageCount").textContent = "";
@@ -735,9 +738,10 @@ function setMode(m) {
   setModeNow(m);
 }
 function applyOrgView() {
-  const org = mode === "organize";
+  const org = mode === "organize", tl = mode === "tools";
   $("orgView").hidden = !org;
-  if (org) { for (const x of tabs) x.view.el.hidden = true; $("welcome").hidden = true; }
+  $("toolsView").hidden = !tl;
+  if (org || tl) { for (const x of tabs) x.view.el.hidden = true; $("welcome").hidden = true; }
   else if (active) { for (const x of tabs) x.view.el.hidden = x !== active; }
 }
 function setModeNow(m) {
@@ -754,12 +758,13 @@ function setModeNow(m) {
   document.querySelectorAll(".modes button").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
   applyOrgView();
   if (m === "organize" && prev !== "organize") { FB.hide(); ORG.enter(); }
+  if (m === "tools") { FB.hide(); TL.enter(); }
   updateToolstrip();
   renderProps();
 }
 function updateToolstrip() {
   const ts = $("toolstrip");
-  if (mode === "read") { ts.hidden = true; ts.innerHTML = ""; return; }
+  if (mode === "read" || mode === "tools") { ts.hidden = true; ts.innerHTML = ""; return; }
   if (mode === "annotate") { ts.hidden = false; AUI.renderToolstrip(ts); return; }
   if (mode === "edit") { ts.hidden = false; EUI.renderToolstrip(ts); return; }
   if (mode === "organize") { ts.hidden = false; ORG.renderToolstrip(ts); return; }
@@ -847,7 +852,7 @@ const COMMANDS = {
   save: () => saveTab(active, {}), saveAs: () => saveTab(active, { as: true }), saveFlat: () => saveTab(active, { flat: true }),
   deleteSel: () => (mode === "organize" ? ORG.cmd("delete") : mode === "edit" ? active?.edits.removeSelected() : active?.ann.removeSelected()),
   duplicateSel: () => (mode === "organize" ? ORG.cmd("dup") : mode === "edit" ? active?.edits.duplicateSelected() : active?.ann.selected && active.ann.duplicate(active.ann.sel)),
-  modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"),
+  modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"), modeTools: () => setMode("tools"),
 };
 const ORG_ONLY = new Set(["orgCut", "orgCopy", "orgPaste", "orgSelectAll", "orgBlank", "orgAddFile", "orgSecUp", "orgSecDown", "orgMerge", "orgViewToggle", "orgCutTool", "orgSplit"]);
 const EDIT_ONLY = new Set(["toolLink", "toolRedact", "findReplace", "toolAddText", "toolAddImage", "imgRotL", "imgRotR", "imgFlipH", "imgFlipV", "imgCrop"]);
@@ -1241,7 +1246,7 @@ $("brand").addEventListener("click", goHome);
 $("btnPalette").addEventListener("click", openPalette);
 $("btnSettings").addEventListener("click", () => openSettings());
 $("btnHelp").addEventListener("click", () => openHelp());
-platform.onFileDrop((refs) => { if (refs.length) openRefs(refs); }, (on) => { $("dropOverlay").hidden = !on; });
+platform.onFileDrop((refs) => { if (!refs.length) return; if (mode === "tools" && $("welcome").hidden) TL.addRefs(refs); else openRefs(refs); }, (on) => { $("dropOverlay").hidden = !on; });
 
 // ===================================================================== start
 (async function start() {
@@ -1269,6 +1274,8 @@ platform.onFileDrop((refs) => { if (refs.length) openRefs(refs); }, (on) => { $(
     saveTab: (x) => saveTab(x, {}), closeTab: (x, force) => closeTab(x, force),
   });
   ORG.bind();
+  TL.init({ settings, saveSettings, toast, openModal, closeModal, tabs: () => tabs });
+  TL.bind();
   initTooltips();
   applyIcons();
   applyTheme();

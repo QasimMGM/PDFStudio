@@ -18,12 +18,12 @@ export async function convertOffice(path) {
 }
 
 /** Ask the user for PDF (or Office) files. Returns [{name, path?, file?}] */
-export async function pickPdfFiles() {
+export async function pickPdfFiles(opts = {}) {
   if (isTauri) {
     const res = await T.dialog.open({
       multiple: true,
       directory: false,
-      filters: [
+      filters: opts.pdfOnly ? [{ name: "PDF", extensions: ["pdf", "PDF"] }] : [
         { name: "PDF / Office", extensions: ["pdf", ...OFFICE_EXT] },
         { name: "PDF", extensions: ["pdf", "PDF"] },
       ],
@@ -208,6 +208,17 @@ export async function pickFolder() {
   const res = await T.dialog.open({ multiple: false, directory: true });
   if (!res) return null;
   return Array.isArray(res) ? res[0] : res;
+}
+
+/** The PDF files directly inside a folder (sorted by name). */
+export async function listPdfs(dir) {
+  if (!isTauri) return [];
+  try { return await T.core.invoke("list_pdfs", { dir }); } catch (e) { console.warn(e); return []; }
+}
+/** Show a folder in Windows Explorer. */
+export async function openFolder(dir) {
+  if (!isTauri || !dir) return;
+  try { await T.core.invoke("open_folder", { path: dir }); } catch (e) { console.warn(e); }
 }
 
 // ---- closing the program with unsaved changes
