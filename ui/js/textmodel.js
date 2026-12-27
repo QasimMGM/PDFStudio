@@ -55,12 +55,40 @@ function bracketsBalanced(arr) {
 }
 
 /** Today's reading of a visual line (brackets stored as drawn or as typed — whichever pairs up). */
+/** Bracket style evidence of the page being read: lines only one reading pairs up (t = drawn/mirrored characters, f = typed characters), and lines none does. */
+let EV = null;
+/** Style decided from that evidence ("typed" / null) — used for a bracket whose partner is on another line, which no reading can pair up. */
+let STYLE = null;
 function visualToLogicalOld(chars, force) {
   const a = visualToLogicalM(chars, true, force);
-  if (bracketsBalanced(a)) return a;
+  const ba = bracketsBalanced(a);
+  if (ba && !EV) return a;
   // some producers (Word) store brackets as the logical character, others (browsers) as the drawn, mirrored one
   const b = visualToLogicalM(chars, false, force);
-  return bracketsBalanced(b) ? b : a;
+  const bb = bracketsBalanced(b);
+  if (EV && force === undefined && a.some((x) => OPEN.includes(x.c) || CLOSE.includes(x.c))) {
+    if (ba && !bb) EV.t++; else if (bb && !ba) EV.f++; else if (!ba && !bb) EV.lone++;
+  }
+  if (ba) return a;
+  if (bb) return b;
+  if (!a.some((x) => "([{«)]}»".includes(x.c))) return a;   // only < > (a comparison sign, not a bracket): leave as is
+  // Neither reading pairs up (the partner of a bracket is on the next line, or a list marker "a)"). The reading the standard rules
+  // draw like the page wins; then the one with fewer stray brackets; then the style the rest of the page shows.
+  const sc = (r) => Math.min(misplaced(chars, r), misplaced(chars, r, true, "rtl"));
+  const ca = sc(a), cb = sc(b);
+  if (ca !== cb) return ca < cb ? a : b;
+  const ua = strayBrackets(a), ub = strayBrackets(b);
+  if (ua !== ub) return ua < ub ? a : b;
+  return STYLE === "typed" ? b : a;
+}
+function strayBrackets(arr) {
+  const d = [0, 0, 0, 0, 0]; let stray = 0;
+  for (const x of arr) {
+    const o = OPEN.indexOf(x.c), c = CLOSE.indexOf(x.c);
+    if (o >= 0) d[o]++;
+    else if (c >= 0) { if (d[c] > 0) d[c]--; else stray++; }
+  }
+  return stray + d.reduce((p, q) => p + q, 0);
 }
 
 /** Direction the editor and the writer give a logical text: that of its first strong letter (same rule as textwrite.paraDir). */
@@ -128,9 +156,9 @@ function visualToLogical(chars) {
   // line exactly like the page, the reading is kept and that direction is recorded on it (the editor and writer then use it).
   // Only toward right-to-left: reading a line as left-to-right text that starts with an Arabic word would just give the page's
   // visual order back (reversed words), which is useless for search and copy.
-  if (textDir(a) === "rtl") return a;
   const opp = "rtl";
   for (const { r, loose } of [{ r: a, loose: true }, ...cands]) {
+    if (textDir(r) === "rtl") continue;   // already tried with its own direction (right-to-left)
     if (misplaced(chars, r, loose, opp) === 0) { r.dir = opp; return r; }
   }
   return a;
@@ -399,6 +427,17 @@ function lineGapNeed(L) {
 }
 
 export function buildModel(items) {
+  EV = { t: 0, f: 0, lone: 0 }; STYLE = null;
+  let res;
+  try {
+    res = buildModelOnce(items);
+    const ev = EV; EV = null;
+    // the page stores brackets as typed (Word, InDesign): read it again with that style for the brackets no reading can pair up
+    if (ev.lone && ev.f > ev.t) { STYLE = "typed"; res = buildModelOnce(items); }
+  } finally { EV = null; STYLE = null; }
+  return res;
+}
+function buildModelOnce(items) {
   cleanItems(items);
   const glyphs = [];
   items.forEach((it, idx) => {
