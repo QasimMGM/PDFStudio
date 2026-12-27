@@ -60,6 +60,108 @@ export function reverseLigatureEntries(text) {
   return changed ? out : null;
 }
 
+
+// ---- Layer 1: what the embedded font itself says a glyph is ---------------------------------------------------
+// Some producers give the wrong letter to a mark in the ToUnicode map (Word: Traditional Arabic's kasra → "م",
+// Calibri's shadda → "ر", Times New Roman's marks → a space) while the font's own character table (cmap) says the
+// picture is U+0650. Only the Arabic marks (U+064B–U+0652, U+0670) are corrected, and only when the map disagrees
+// and the font maps that picture to nothing but marks.
+
+const isMark = (u) => (u >= 0x64b && u <= 0x652) || u === 0x670;
+
+/** Which characters a TrueType font program maps to each glyph ("cmap" table, formats 4 and 12). Returns Map(gid → [codepoints]) or null. */
+export function glyphCharsOf(font) {
+  try {
+    const dv = new DataView(font.buffer, font.byteOffset, font.byteLength);
+    const n = dv.getUint16(4);
+    let cm = null;
+    for (let i = 0; i < n; i++) {
+      const o = 12 + i * 16;
+      if (String.fromCharCode(font[o], font[o + 1], font[o + 2], font[o + 3]) === "cmap") cm = dv.getUint32(o + 8);
+    }
+    if (cm === null) return null;
+    const tn = dv.getUint16(cm + 2), by = new Map();
+    const add = (cp, g) => { if (g) { if (!by.has(g)) by.set(g, []); by.get(g).push(cp); } };
+    for (let t = 0; t < tn; t++) {
+      const off = cm + dv.getUint32(cm + 4 + t * 8 + 4), fmt = dv.getUint16(off);
+      if (fmt === 4) {
+        const sc = dv.getUint16(off + 6) / 2, endO = off + 14, startO = endO + sc * 2 + 2, deltaO = startO + sc * 2, rangeO = deltaO + sc * 2;
+        for (let s = 0; s < sc; s++) {
+          const end = dv.getUint16(endO + s * 2), start = dv.getUint16(startO + s * 2), delta = dv.getInt16(deltaO + s * 2), ro = dv.getUint16(rangeO + s * 2);
+          if (start === 0xffff || end - start > 0x2000) continue;
+          for (let c = start; c <= end; c++) {
+            let g;
+            if (ro === 0) g = (c + delta) & 0xffff;
+            else { g = dv.getUint16(rangeO + s * 2 + ro + (c - start) * 2); if (g) g = (g + delta) & 0xffff; }
+            add(c, g);
+          }
+        }
+      } else if (fmt === 12) {
+        const ng = dv.getUint32(off + 12);
+        for (let k = 0; k < ng && k < 5000; k++) {
+          const st = dv.getUint32(off + 16 + k * 12), en = dv.getUint32(off + 20 + k * 12), g0 = dv.getUint32(off + 24 + k * 12);
+          if (en - st > 0x2000) continue;
+          for (let c = st; c <= en; c++) add(c, g0 + c - st);
+        }
+      }
+    }
+    return by;
+  } catch { return null; }
+}
+
+/** Corrected map entries for a Type0 / Identity-H / TrueType font: "<code> <dst>" lines, or null. */
+function nameFixes(doc, fontDict, toUnicodeText) {
+  const sub = fontDict.get(PL.PDFName.of("Subtype"));
+  const enc = fontDict.get(PL.PDFName.of("Encoding"));
+  if (String(sub) !== "/Type0" || String(enc) !== "/Identity-H") return null;
+  const desc = doc.context.lookup(fontDict.get(PL.PDFName.of("DescendantFonts")), PL.PDFArray)?.lookup(0, PL.PDFDict);
+  const fd = desc && doc.context.lookup(desc.get(PL.PDFName.of("FontDescriptor")), PL.PDFDict);
+  const ff = fd && doc.context.lookup(fd.get(PL.PDFName.of("FontFile2")));
+  if (!ff) return null;
+  const c2g = desc.get(PL.PDFName.of("CIDToGIDMap"));
+  if (c2g && String(c2g) !== "/Identity") return null;
+  let font;
+  try { font = ff instanceof PL.PDFRawStream ? PL.decodePDFRawStream(ff).decode() : ff.getContents(); } catch { return null; }
+  const chars = glyphCharsOf(font);
+  if (!chars) return null;
+  const map = readToUnicode(toUnicodeText);
+  const fixes = [];
+  for (const [code, dst] of map) {
+    const cps0 = chars.get(code);
+    if (!cps0) continue;
+    const cps = [...new Set(cps0)];
+    const hasMark = [...dst].some((c) => isMark(c.codePointAt(0)));
+    if (cps.every(isMark)) {
+      // a mark that the map calls a letter (a space is left alone: it costs nothing today)
+      const want = String.fromCharCode(cps[0]);
+      if (dst !== want && /\p{L}/u.test(dst)) fixes.push([code, want]);
+    } else if (hasMark && cps.length === 1) {
+      // a ligature picture (لم، لج…) that the map writes with a mark instead of its second letter
+      const exp = String.fromCodePoint(cps[0]).normalize("NFKC");
+      if ([...exp].length >= 2 && [...exp].every((c) => /\p{L}/u.test(c)) &&true) fixes.push([code, [...exp].reverse().join("")]);
+    }
+  }
+  return fixes.length ? fixes : null;
+}
+
+/** code → text of a ToUnicode map (bfchar, bfrange, bfrange with a list). */
+export function readToUnicode(txt) {
+  const out = new Map();
+  const str = (h) => { let s = ""; for (let i = 0; i + 3 < h.length + 0; i += 4) s += String.fromCharCode(parseInt(h.slice(i, i + 4), 16)); return s; };
+  for (const b of txt.matchAll(/beginbfchar([\s\S]*?)endbfchar/g))
+    for (const m of b[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]*)>/g)) out.set(parseInt(m[1], 16), str(m[2]));
+  for (const b of txt.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
+    const tok = b[1].match(/<[0-9A-Fa-f]+>|\[|\]/g) || [];
+    for (let i = 0; i < tok.length;) {
+      if (tok[i] === "[" || tok[i] === "]" || i + 2 >= tok.length) { i++; continue; }
+      const lo = parseInt(tok[i].slice(1, -1), 16), hi = parseInt(tok[i + 1].slice(1, -1), 16);
+      if (tok[i + 2] === "[") { let j = i + 3, k = lo; while (j < tok.length && tok[j] !== "]") { out.set(k++, str(tok[j].slice(1, -1))); j++; } i = j + 1; }
+      else { const d = tok[i + 2].slice(1, -1), base = parseInt(d, 16); for (let k = lo; k <= hi && k - lo < 65536; k++) out.set(k, str((base + k - lo).toString(16).toUpperCase().padStart(d.length, "0"))); i += 3; }
+    }
+  }
+  return out;
+}
+
 /** Returns repaired bytes for reading, or null when nothing needs repair. */
 export async function repairForReading(bytes) {
   if (bytes.length > 60 * 1024 * 1024) return null;
@@ -80,7 +182,14 @@ export async function repairForReading(bytes) {
     let raw;
     try { raw = st instanceof PL.PDFRawStream ? PL.decodePDFRawStream(st).decode() : st.getContents(); } catch { continue; }
     const txt = new TextDecoder("latin1").decode(raw);
-    const fixed = reverseLigatureEntries(txt);
+    let fixed = reverseLigatureEntries(txt);
+    const nf = nameFixes(doc, obj, fixed || txt);
+    if (nf) {                                                         // later entries replace earlier ones
+      const add = "1 beginbfchar\n".replace("1", String(nf.length)) + nf.map(([c, w]) => "<" + c.toString(16).toUpperCase().padStart(4, "0") + "> <" + [...w].map((ch) => ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")).join("") + ">").join("\n") + "\nendbfchar\n";
+      const base = fixed || txt;
+      const at = base.lastIndexOf("endcmap");
+      fixed = at >= 0 ? base.slice(0, at) + add + base.slice(at) : base + "\n" + add;
+    }
     if (!fixed) continue;
     const u = new Uint8Array(fixed.length);
     for (let i = 0; i < fixed.length; i++) u[i] = fixed.charCodeAt(i) & 255;
