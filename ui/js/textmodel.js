@@ -489,6 +489,8 @@ function buildModelOnce(items) {
           ext.sort((p, q) => p.x0 - q.x0);
           // a dash / bracket / full stop that the file put in the text but that belongs to the number or letter next to it ("1" + "- text")
           const TAIL = /^[-–—)\]\.:،]$/;
+          // right-to-left: a closing bracket typed after the number is drawn mirrored, and fonts that name glyphs by their shape give it as "("
+          const TAIL_R = /^[(\[]$/;
           const isLbl = (e) => (e.a.find((g) => g.it._grp)?.it._grp || "")[0] === "m";
           for (let i = 0; i < ext.length - 1; i++) {
             for (const [lab, body, rightSide] of [[ext[i], ext[i + 1], false], [ext[i + 1], ext[i], true]]) {
@@ -496,7 +498,7 @@ function buildModelOnce(items) {
               for (;;) {
                 const vis = body.a.filter((g) => g.it.str.trim());
                 const g = rightSide ? vis.reduce((m, q) => (m && m.x + m.w > q.x + q.w ? m : q), null) : vis.reduce((m, q) => (m && m.x < q.x ? m : q), null);
-                if (!g || !TAIL.test(g.it.str.trim()) || vis.length < 2) break;
+                if (!g || !(TAIL.test(g.it.str.trim()) || (rightSide && TAIL_R.test(g.it.str.trim()))) || vis.length < 2) break;
                 if (Math.abs(rightSide ? (Math.min(...lab.a.map((q) => q.x)) - (g.x + g.w)) : (g.x - Math.max(...lab.a.map((q) => q.x + q.w)))) > g.h * 1.2) break;
                 body.a.splice(body.a.indexOf(g), 1); lab.a.push(g);
               }

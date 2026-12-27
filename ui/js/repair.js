@@ -109,6 +109,7 @@ export function glyphCharsOf(font) {
   } catch { return null; }
 }
 
+const BRACKET_MIRROR = { "(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "«": "»", "»": "«" };
 /** Corrected map entries for a Type0 / Identity-H / TrueType font: "<code> <dst>" lines, or null. */
 function nameFixes(doc, fontDict, toUnicodeText) {
   const sub = fontDict.get(PL.PDFName.of("Subtype"));
@@ -131,7 +132,10 @@ function nameFixes(doc, fontDict, toUnicodeText) {
     if (!cps0) continue;
     const cps = [...new Set(cps0)];
     const hasMark = [...dst].some((c) => isMark(c.codePointAt(0)));
-    if (cps.every(isMark)) {
+    if (cps.length === 1 && BRACKET_MIRROR[String.fromCodePoint(cps[0])] === dst) {
+      // a bracket the map names by its mirror image (Word's right-to-left copy of a font): the file draws the shape the font has
+      fixes.push([code, String.fromCodePoint(cps[0])]);
+    } else if (cps.every(isMark)) {
       // a mark that the map calls a letter (a space is left alone: it costs nothing today)
       const want = String.fromCharCode(cps[0]);
       if (dst !== want && /\p{L}/u.test(dst)) fixes.push([code, want]);
