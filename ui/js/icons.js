@@ -2,6 +2,7 @@
 const P = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>',
+  power: '<path d="M12 3v8"/><path d="M7 6.3a8 8 0 1 0 10 0"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   fwd: '<rect x="3" y="8" width="12" height="12" rx="1.5"/><path d="M9 4h10a1 1 0 0 1 1 1v10"/>',
   bwd: '<rect x="9" y="4" width="12" height="12" rx="1.5"/><path d="M15 20H5a1 1 0 0 1-1-1V9"/>',

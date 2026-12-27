@@ -9,9 +9,7 @@
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { shapeLine, paraDir, FONT_DIR, FAMILIES, fontFile } from "./textwrite.js";
 
-export const ORDER = ["merge", "blank", "crop", "rotate", "number", "mark", "split"];
-/** Tools that cannot be ticked together (ticking one unticks the other). */
-export const EXCLUSIVE = [["merge", "split"]];
+export const ORDER = ["blank", "crop", "rotate", "number", "mark"];
 export const PT_CM = 72 / 2.54;
 /** A file locked with a password (the /Encrypt entry is in the trailer, near the end). */
 export function isEncrypted(bytes) {
@@ -248,36 +246,86 @@ async function applyPageSteps(doc, infos, cfg, hooks, onStep) {
   }
 }
 
-/** Join several inputs ([{name, bytes}]) into one: [{name, bytes}] in the same shape as an input. */
-export async function mergeInputs(inputs) {
-  const out = await PL.PDFDocument.create();
-  for (const inp of inputs) {
-    if (isEncrypted(inp.bytes)) throw Object.assign(new Error("ENCRYPTED"), { file: inp.name });
-    let src;
-    try { src = await PL.PDFDocument.load(inp.bytes, { updateMetadata: false }); } catch (e) { throw Object.assign(new Error("BADFILE"), { file: inp.name }); }
-    const pages = await out.copyPages(src, src.getPageIndices());
-    pages.forEach((p) => out.addPage(p));
-  }
-  return { name: inputs[0].name, bytes: await out.save(), merged: inputs.length };
-}
-
-/** The name stem of the results: "name - suffix" (one tool: its word; several tools: the "processed" word). */
-export function stemOf(name, cfg, words) {
-  const stem = String(name).replace(/\.pdf$/i, "");
-  const others = ORDER.filter((k) => cfg[k] && k !== "split");
-  if (others.length === 1) return `${stem} - ${words[others[0]] || words.multi}`;
-  if (others.length > 1) return `${stem} - ${words.multi}`;
-  return stem;
+/** The name of one output: "name" / "word - name" / "name - word" / "01 - name", then " - part 02" (or the bookmark's title) when a file gives several. */
+export function outName(stem, naming, seqIndex, part, words) {
+  const nm = naming || {}, txt = String(nm.text || "").trim();
+  let base = String(stem).replace(/\.pdf$/i, "");
+  if (nm.mode === "prefix" && txt) base = `${txt} - ${base}`;
+  else if (nm.mode === "suffix" && txt) base = `${base} - ${txt}`;
+  else if (nm.mode === "seq") base = `${String(Math.max(0, Math.floor(+nm.start || 0)) + seqIndex).padStart(2, "0")} - ${base}`;
+  if (part && part.n > 1) base += part.label ? ` - ${part.label}` : ` - ${(words && words.split) || "part"} ${String(part.i + 1).padStart(String(part.n).length, "0")}`;
+  return base;
 }
 
 /**
- * Run the ticked tools on one input {name, bytes}. Returns [{name, bytes, pages}] (several with Split).
- * hooks: {analyze(bytes, {bbox, pages}) → [{ink, bbox}], words, onStep(key), loadBytes, fontkit, stop()}
+ * The page groups one file gives, from its own "pages" choice:
+ * all / odd / even / range → one group; single → a group per page; every → groups of N pages;
+ * bookmarks → one group per bookmark of the chosen level (marks = [{page, title}], pages before the first bookmark join the first group).
+ * Returns [{pages:[0-based…], label?}] and flags whole = the group is the entire file in its own order.
  */
-export async function processOne(input, cfg, hooks) {
-  const { bytes } = input;
+export function partsOf(total, sel, marks) {
+  const mode = (sel && sel.mode) || "all";
+  const all = Array.from({ length: total }, (_, i) => i);
+  if (mode === "all") return [{ pages: all, whole: true }];
+  if (mode === "odd") return [{ pages: all.filter((i) => i % 2 === 0) }];
+  if (mode === "even") return [{ pages: all.filter((i) => i % 2 === 1) }];
+  if (mode === "range") { const pages = []; for (const [a, b] of parseRanges(sel.range, total)) for (let i = a; i <= b; i++) pages.push(i - 1); return [{ pages }]; }
+  if (mode === "single") return all.map((i) => ({ pages: [i] }));
+  if (mode === "every") { const n = Math.max(1, Math.floor(+sel.n || 1)), out = []; for (let i = 0; i < total; i += n) out.push({ pages: all.slice(i, i + n) }); return out; }
+  if (mode === "bookmarks") {
+    const ms = [...new Map((marks || []).filter((m) => m.page >= 0 && m.page < total).sort((x, y) => x.page - y.page).map((m) => [m.page, m])).values()];
+    if (!ms.length) throw new Error("NOBOOKMARKS");
+    return ms.map((m, k) => ({ pages: all.slice(k === 0 ? 0 : m.page, k + 1 < ms.length ? ms[k + 1].page : total), label: String(m.title || "").trim() || undefined }));
+  }
+  throw new Error("RANGE");
+}
+
+/** The pages of a source document, in the order given, as a new document (bytes). */
+async function unitBytes(src, pages) {
+  const out = await PL.PDFDocument.create();
+  const copied = await out.copyPages(src, pages);
+  copied.forEach((p) => out.addPage(p));
+  return out.save();
+}
+async function loadSrc(input) {
+  if (isEncrypted(input.bytes)) throw Object.assign(new Error("ENCRYPTED"), { file: input.name });
+  try { return await PL.PDFDocument.load(input.bytes, { updateMetadata: false }); } catch (e) { throw Object.assign(new Error("BADFILE"), { file: input.name }); }
+}
+/** Page groups of one input: [{bytes, pages, label?, i, n}] — the original bytes when the group is the whole file. */
+export async function unitsOf(input, hooks) {
+  if (!input.bytes && input.load) input.bytes = await input.load();
+  const src = await loadSrc(input);
+  const total = src.getPageCount();
+  let marks = null;
+  if (input.sel && input.sel.mode === "bookmarks") marks = await hooks.outline(input.bytes, +input.sel.level || 1);
+  const parts = partsOf(total, input.sel, marks);
+  const out = [];
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    out.push({ bytes: p.whole ? input.bytes : await unitBytes(src, p.pages), pages: p.pages.length, label: p.label, i, n: parts.length });
+    if (hooks.stop && hooks.stop()) throw new Error("STOPPED");
+  }
+  return out;
+}
+/** Join several documents (bytes) into one. */
+export async function joinBytes(list) {
+  const out = await PL.PDFDocument.create();
+  for (const b of list) {
+    const src = await PL.PDFDocument.load(b, { updateMetadata: false });
+    (await out.copyPages(src, src.getPageIndices())).forEach((p) => out.addPage(p));
+  }
+  return out.save();
+}
+
+/**
+ * The ticked page tools on one document (bytes). Returns {bytes, pages}; with no tool ticked the bytes come back untouched.
+ * hooks: {analyze(bytes, {bbox, pages}) → [{ink, bbox}], onStep(key), fontkit, stop()}
+ */
+export async function applyTools(bytes, cfg, hooks) {
   if (isEncrypted(bytes)) throw new Error("ENCRYPTED");
   const stop = () => { if (hooks.stop && hooks.stop()) throw new Error("STOPPED"); };
+  const any = ORDER.some((k) => cfg[k]);
+  if (!any) { const d = await PL.PDFDocument.load(bytes, { updateMetadata: false }); return { bytes, pages: d.getPageCount() }; }
   const autoCrop = cfg.crop && cfg.crop.mode === "auto";
   let an = null;
   if (cfg.blank || autoCrop) { hooks.onStep && hooks.onStep("scan"); an = await hooks.analyze(bytes, { bbox: !!autoCrop, stop: hooks.stop, onPage: hooks.onPage }); stop(); }
@@ -296,33 +344,56 @@ export async function processOne(input, cfg, hooks) {
   stop();
   await applyPageSteps(doc, infos, cfg, hooks, hooks.onStep);
   stop();
-  const words = hooks.words || {};
-  const stem = stemOf(input.name, cfg, words);
-  if (!cfg.split) return [{ name: stem, bytes: await doc.save(), pages: infos.length }];
-  hooks.onStep && hooks.onStep("split");
-  const parts = splitParts(infos.length, cfg.split);
-  const outs = [];
-  const pad = String(parts.length).length;
-  for (let k = 0; k < parts.length; k++) {
-    const part = await PL.PDFDocument.create();
-    const copied = await part.copyPages(doc, parts[k]);
-    copied.forEach((p) => part.addPage(p));
-    outs.push({ name: `${stem} - ${words.split || "part"} ${String(k + 1).padStart(pad, "0")}`, bytes: await part.save(), pages: parts[k].length });
-    stop();
-  }
-  return outs;
+  return { bytes: await doc.save(), pages: infos.length };
 }
 
-/** Page groups for Split: every N pages / by ranges / one page each. Returns [[index,…],…]. */
-export function splitParts(total, cfg) {
-  const out = [];
-  if (cfg.mode === "ranges") {
-    for (const [a, b] of parseRanges(cfg.ranges, total)) { const g = []; for (let i = a; i <= b; i++) g.push(i - 1); out.push(g); }
-  } else {
-    const n = cfg.mode === "each" ? 1 : Math.max(1, Math.floor(+cfg.n || 1));
-    for (let i = 0; i < total; i += n) { const g = []; for (let j = i; j < Math.min(total, i + n); j++) g.push(j); out.push(g); }
+/**
+ * One whole job. inputs = [{name, bytes | load(), sel:{mode,n,level,range}}] in list order (load() reads the bytes when the file's turn comes, and they are let go of afterwards).
+ * out = {merge:boolean, naming:{mode,text,start}}. Returns [{name, bytes, pages, from:[input index…]}].
+ * hooks as applyTools, plus outline(bytes, level) → [{page, title}], words, onFile(i, "start"|"done"), onStep(key, i),
+ * onOut(item, i) (each result is handed over as soon as it exists, so it need not be kept), onFileError(i, e).
+ */
+export async function runJob(inputs, cfg, out, hooks) {
+  const words = hooks.words || {};
+  const results = [];
+  const stepFor = (i) => (key) => hooks.onStep && hooks.onStep(key, i);
+  if (out.merge) {
+    const all = [];
+    for (let i = 0; i < inputs.length; i++) {
+      hooks.onFile && hooks.onFile(i, "start"); stepFor(i)("read");
+      try { for (const u of await unitsOf(inputs[i], hooks)) all.push(u.bytes); } catch (e) { throw Object.assign(e, { index: i }); }
+      if (inputs[i].load) inputs[i].bytes = null;
+    }
+    stepFor(0)("merge");
+    const joined = all.length === 1 ? all[0] : await joinBytes(all);
+    const r = await applyTools(joined, cfg, { ...hooks, onStep: stepFor(0), onPage: hooks.onPage && ((a, b) => hooks.onPage(0, a, b)) });
+    const item = { name: outName(inputs[0].name, out.naming, 0, null, words), bytes: r.bytes, pages: r.pages, from: inputs.map((_, i) => i) };
+    if (hooks.onOut) await hooks.onOut(item, 0);
+    results.push(hooks.onOut ? { ...item, bytes: null } : item);
+    inputs.forEach((_, i) => hooks.onFile && hooks.onFile(i, "done", [{ pages: r.pages, bytes: r.bytes }]));
+    return results;
   }
-  return out;
+  let seq = 0;
+  for (let i = 0; i < inputs.length; i++) {
+    hooks.onFile && hooks.onFile(i, "start"); stepFor(i)("read");
+    try {
+      const units = await unitsOf(inputs[i], hooks);
+      const mine = [];
+      for (const u of units) {
+        const r = await applyTools(u.bytes, cfg, { ...hooks, onStep: stepFor(i), onPage: hooks.onPage && ((a, b) => hooks.onPage(i, a, b)) });
+        const item = { name: outName(inputs[i].name, out.naming, seq++, { i: u.i, n: u.n, label: u.label }, words), bytes: r.bytes, pages: r.pages, from: [i] };
+        if (hooks.onOut) await hooks.onOut(item, i);
+        mine.push(hooks.onOut ? { ...item, bytes: null } : item);
+      }
+      hooks.onFile && hooks.onFile(i, "done", mine);
+      results.push(...mine);
+      if (inputs[i].load) inputs[i].bytes = null;
+    } catch (e) {
+      if (hooks.onFileError && String(e && e.message) !== "STOPPED") { hooks.onFileError(i, e); continue; }
+      throw e;
+    }
+  }
+  return results;
 }
 
 /** One page of a file with the visible tools (crop, rotate, numbers, watermark) applied: the preview. Returns PDF bytes. */

@@ -1,7 +1,7 @@
 // PDFStudio — Tools mode (the fifth tab).
-// A list of tools with a tick box each, the settings and a live preview of the open tool, and a bar of files at the
-// bottom. The ticked tools run on every file of the list, one file after the other, always in the same fixed order
-// (see tools-engine.js). The results are written to a folder; the originals are never touched.
+// Three parts: the files (each with its own choice of pages and, from it, its own splitting) beside the preview, then
+// the row of tools with the options of the open tool, then the output options and the buttons. The ticked tools run on
+// the output of every file; the originals are never touched. The whole job is described in tools-engine.js (runJob).
 
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { t, getLang } from "./i18n.js";
@@ -17,36 +17,35 @@ let C = null;
 export function init(ctx) { C = ctx; }
 
 // ------------------------------------------------------------------ the tools
-const GROUPS = [["tlGPages", ["blank", "crop", "rotate", "merge", "split"]], ["tlGAdd", ["number", "mark"]]];
-const ICON = { merge: "merge", blank: "page", crop: "crop", rotate: "rotR", number: "hash", mark: "droplet", split: "splitFile" };
-const NAME = { merge: "tlMerge", blank: "tlBlank", crop: "tlCrop", rotate: "tlRotate", number: "tlNumber", mark: "tlMark", split: "tlSplit" };
-const DESC = { merge: "tlDescMerge", blank: "tlDescBlank", crop: "tlDescCrop", rotate: "tlDescRotate", number: "tlDescNumber", mark: "tlDescMark", split: "tlDescSplit" };
-const HAS_PREVIEW = new Set(["crop", "rotate", "number", "mark"]);
+const KEYS = ["blank", "crop", "rotate", "number", "mark"];
+const ICON = { blank: "page", crop: "crop", rotate: "rotR", number: "hash", mark: "droplet" };
+const NAME = { blank: "tlBlank", crop: "tlCrop", rotate: "tlRotate", number: "tlNumber", mark: "tlMark" };
+const DESC = { blank: "tlDescBlank", crop: "tlDescCrop", rotate: "tlDescRotate", number: "tlDescNumber", mark: "tlDescMark" };
 const DEF = {
-  merge: {},
   blank: { sens: "normal" },
   crop: { mode: "fixed", top: 0, bottom: 0, left: 0, right: 0, margin: 0.5 },
-  rotate: { angle: 90, pages: "all", range: "" },
-  number: { preset: "n", pattern: "{n}", pos: "bc", size: 11, color: "#000000", margin: 1.2, start: 1, digits: "latin", style: "sans", bold: false, pages: "all", range: "" },
-  mark: { text: "", style: "sans", bold: true, size: 64, color: "#8a8a8a", opacity: 30, angle: 45, layout: "center", pages: "all", range: "" },
-  split: { mode: "every", n: 1, ranges: "" },
+  rotate: { angle: 90 },
+  number: { preset: "n", pattern: "{n}", pos: "bc", size: 11, color: "#000000", margin: 1.2, start: 1, digits: "latin", style: "sans", bold: false },
+  mark: { text: "", style: "sans", bold: true, size: 64, color: "#8a8a8a", opacity: 30, angle: 45, layout: "center" },
 };
+const DEF_OUT = { merge: false, naming: { mode: "suffix", start: 1 } };
 const STYLES = { sans: { ar: "sans", lat: "sans" }, serif: { ar: "naskh", lat: "serif" }, amiri: { ar: "amiri", lat: "serif" } };
 
-let st = null;                       // {on:{}, cfg:{}, sel}
+let st = null;                       // {on:{}, cfg:{}, sel, out}
 function state() {
   if (st) return st;
   const s = C.settings.tools || {};
-  st = { on: s.on || {}, cfg: s.cfg || {}, sel: ["merge", "blank", "crop", "rotate", "number", "mark", "split"].includes(s.sel) ? s.sel : "number" };
+  const out = s.out || {};
+  st = { on: s.on || {}, cfg: s.cfg || {}, sel: KEYS.includes(s.sel) ? s.sel : "crop", out: { merge: !!out.merge, naming: { ...DEF_OUT.naming, ...(out.naming || {}) } } };
   return st;
 }
 const cfgOf = (k) => { const s = state(); return (s.cfg[k] = { ...DEF[k], ...(s.cfg[k] || {}) }); };
-function save() { C.settings.tools = { on: st.on, cfg: st.cfg, sel: st.sel }; C.saveSettings(); }
+function save() { C.settings.tools = { on: st.on, cfg: st.cfg, sel: st.sel, out: st.out }; C.saveSettings(); }
 const enabled = () => E.ORDER.filter((k) => state().on[k]);
 
-/** The settings of tool k in the form the engine wants. */
+/** The settings of tool k in the form the engine wants (every tool works on all the pages of what comes out). */
 function runCfg(k) {
-  const c = { ...cfgOf(k) };
+  const c = { ...cfgOf(k), pages: "all", range: "" };
   if (k === "number") {
     const P = { n: "{n}", dash: "- {n} -", total: "{n} / {total}", word: t("tlWordPattern"), custom: c.pattern || "{n}" };
     c.pattern = P[c.preset] || "{n}";
@@ -62,14 +61,13 @@ function buildCfg() {
 }
 
 // ------------------------------------------------------------------ files
-let files = [];                      // {id, name, ref, bytes, size, pages, locked, bad, state, step, msg, outs}
-let seq = 0, listOpen = false, busy = false, stopFlag = false, summary = "", lastDir = "";
-let pv = null, pvTok = 0, drag = null;
+let files = [];                      // {id, name, ref, bytes, size, pages, locked, bad, hasOutline, sel:{mode,n,level,range}, state, step, pct, msg, bad2}
+let seq = 0, busy = false, stopFlag = false, summary = "", lastDir = "";
+let pv = null, pvTok = 0, drag = null, zoom = 1;
 const sel = { id: null };
 
 const baseName = (p) => String(p).split(/[\\/]/).pop();
 const fmtSize = (n) => "\u2066" + (n >= 1048576 ? (n / 1048576).toFixed(n >= 10485760 ? 0 : 1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB") + "\u2069";
-/** "1 file / 2 files …" with the right Arabic form for the number. */
 function filesWord(n) {
   if (getLang() === "ar") return t(n === 1 ? "tlFiles1" : n === 2 ? "tlFiles2" : n >= 3 && n <= 10 ? "tlFilesFew" : "tlFiles", { n });
   return t(n === 1 ? "tlFiles1" : "tlFiles", { n });
@@ -77,10 +75,6 @@ function filesWord(n) {
 function pagesWord(n) {
   if (getLang() === "ar") return t(n === 1 ? "tlPages1" : n === 2 ? "tlPages2" : n >= 3 && n <= 10 ? "tlPagesFew" : "tlPages", { n });
   return t(n === 1 ? "tlPages1" : "tlPages", { n });
-}
-function toolsWord(n) {
-  if (getLang() === "ar") return t(n === 1 ? "tlTools1" : n === 2 ? "tlTools2" : n >= 3 && n <= 10 ? "tlToolsFew" : "tlTools", { n });
-  return t(n === 1 ? "tlTools1" : "tlTools", { n });
 }
 const keyOf = (f) => (f.ref && f.ref.path) || `${f.name}|${f.size}`;
 
@@ -95,7 +89,7 @@ async function addItems(list) {
     if (!size && x.ref && x.ref.path) size = (await platform.fileInfo(x.ref.path))?.size || 0;
     else if (!size && x.ref && x.ref.file) size = x.ref.file.size;
     else if (!size && x.bytes) size = x.bytes.length;
-    const f = { id: ++seq, name: /\.pdf$/i.test(x.name) ? x.name : x.name + ".pdf", ref: x.ref || null, bytes: x.bytes || null, size, pages: null, locked: false, bad: false, state: "wait", step: "", msg: "", outs: [] };
+    const f = { id: ++seq, name: /\.pdf$/i.test(x.name) ? x.name : x.name + ".pdf", ref: x.ref || null, bytes: x.bytes || null, size, pages: null, locked: false, bad: false, hasOutline: false, sel: { mode: "all", n: 10, level: 1, range: "" }, state: "wait", step: "", pct: null, msg: "" };
     if (files.some((q) => keyOf(q) === keyOf(f))) continue;
     files.push(f); added++;
   }
@@ -117,14 +111,14 @@ async function countPages() {
       try {
         const bytes = await bytesOf(f);
         if (E.isEncrypted(bytes)) { f.locked = true; f.msg = t("tlErrEncrypted"); }
-        else f.pages = (await PL.PDFDocument.load(bytes, { updateMetadata: false })).getPageCount();
+        else { const d = await PL.PDFDocument.load(bytes, { updateMetadata: false }); f.pages = d.getPageCount(); f.hasOutline = d.catalog.has(PL.PDFName.of("Outlines")); }
         if (!f.size) f.size = bytes.length;
       } catch (e) { console.warn(e); f.bad = true; f.msg = t("tlUnsupported"); }
       renderFiles();
       await new Promise((r) => setTimeout(r, 0));
     }
   } finally { counting = false; }
-  schedulePreview();
+  schedulePreview(); renderFoot();
 }
 
 // ------------------------------------------------------------------ page analysis (blank pages, content box)
@@ -168,82 +162,121 @@ async function analyze(bytes, opts = {}) {
   return out;
 }
 export { analyze };
-const words = () => ({ merge: t("tlSufMerge"), blank: t("tlSufBlank"), crop: t("tlSufCrop"), rotate: t("tlSufRotate"), number: t("tlSufNumber"), mark: t("tlSufMark"), multi: t("tlSufMulti"), split: t("tlSufSplit") });
-const hooks = (extra = {}) => ({ analyze, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
+/** The bookmarks of one level of a file: [{page (0-based), title}] — read with pdf.js, which resolves the destinations. */
+async function outlineOf(bytes, level) {
+  const task = loadDocument(bytes.slice());
+  const pdf = await task.promise;
+  const out = [];
+  try {
+    const tree = (await pdf.getOutline()) || [];
+    const walk = async (items, lv) => {
+      for (const it of items) {
+        if (lv === level) {
+          try {
+            let dest = it.dest;
+            if (typeof dest === "string") dest = await pdf.getDestination(dest);
+            if (Array.isArray(dest) && dest[0] != null) {
+              const page = typeof dest[0] === "object" ? await pdf.getPageIndex(dest[0]) : +dest[0];
+              if (Number.isFinite(page)) out.push({ page, title: it.title });
+            }
+          } catch { /* a bookmark that points nowhere is skipped */ }
+        } else if (lv < level && it.items && it.items.length) await walk(it.items, lv + 1);
+      }
+    };
+    await walk(tree, 1);
+  } finally { try { await pdf.destroy(); } catch { /* ignore */ } }
+  return out;
+}
+const words = () => ({ split: t("tlSufSplit") });
+const hooks = (extra = {}) => ({ analyze, outline: outlineOf, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
 
 // ------------------------------------------------------------------ the screen
 let built = false;
 export function bind() {
   const v = $("toolsView");
   v.innerHTML = `
-    <aside class="tl-side" id="tlSide"></aside>
-    <section class="tl-main">
-      <div class="tl-top">
-        <div class="tl-set" id="tlSet"></div>
-        <div class="tl-prev" id="tlPrev">
-          <div class="tl-stage"><canvas id="tlCanvas"></canvas><div class="tl-info" id="tlInfo"></div></div>
+    <div class="tl-wrap">
+      <div class="tl-upper">
+        <section class="tl-files" id="tlFiles"></section>
+        <section class="tl-prev" id="tlPrev">
+          <div class="tl-stage"><div class="tl-scroll" id="tlScroll" dir="ltr"><canvas id="tlCanvas"></canvas></div><div class="tl-info" id="tlInfo"></div></div>
           <div class="tl-nav" id="tlNav"></div>
-        </div>
+        </section>
       </div>
-      <div class="tl-files" id="tlFiles"></div>
-    </section>`;
+      <section class="tl-lower">
+        <div class="tl-strip" id="tlStrip"></div>
+        <div class="tl-cols"><div class="tl-set" id="tlSet"></div><div class="tl-outp" id="tlOutp"></div></div>
+        <div class="tl-foot" id="tlFoot"></div>
+      </section>
+    </div>`;
   built = true;
-  $("tlSide").addEventListener("click", onSideClick);
-  $("tlSide").addEventListener("change", onSideChange);
+  const strip = $("tlStrip");
+  strip.addEventListener("click", onStripClick);
+  strip.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.matches(".tl-tb")) { e.preventDefault(); e.target.click(); } });
   const set = $("tlSet");
   set.addEventListener("input", onField);
   set.addEventListener("change", onField);
   set.addEventListener("click", onSegClick);
+  const op = $("tlOutp");
+  op.addEventListener("input", onOutField);
+  op.addEventListener("change", onOutField);
+  op.addEventListener("click", onOutClick);
+  $("tlFoot").addEventListener("click", onFootClick);
   $("tlNav").addEventListener("click", onNav);
+  const sc = $("tlScroll");
+  sc.addEventListener("wheel", (e) => { if (!e.ctrlKey) return; e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); }, { passive: false });
+  let pan = null;
+  sc.addEventListener("pointerdown", (e) => { if (e.button !== 0 || (sc.scrollWidth <= sc.clientWidth && sc.scrollHeight <= sc.clientHeight)) return; pan = { x: e.clientX, y: e.clientY, l: sc.scrollLeft, t: sc.scrollTop }; sc.setPointerCapture(e.pointerId); sc.classList.add("pan"); });
+  sc.addEventListener("pointermove", (e) => { if (!pan) return; sc.scrollLeft = pan.l - (e.clientX - pan.x); sc.scrollTop = pan.t - (e.clientY - pan.y); });
+  const endPan = () => { pan = null; sc.classList.remove("pan"); };
+  sc.addEventListener("pointerup", endPan); sc.addEventListener("pointercancel", endPan);
   const fb = $("tlFiles");
   fb.addEventListener("click", onFilesClick);
-  fb.addEventListener("dragstart", (e) => { const r = e.target.closest(".tl-row[data-id]"); if (!r || busy) return; drag = +r.dataset.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", "x"); });
+  fb.addEventListener("change", onFilesField);
+  fb.addEventListener("input", onFilesField);
+  fb.addEventListener("pointerdown", (e) => { const g = e.target.closest(".tl-grip"); if (!g || busy) return; const r = g.closest(".tl-row"); if (r) r.draggable = true; });
+  fb.addEventListener("dragstart", (e) => { const r = e.target.closest && e.target.closest(".tl-row[data-id]"); if (!r || busy || !r.draggable) { return; } drag = +r.dataset.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", "x"); });
   fb.addEventListener("dragover", (e) => { if (drag == null) return; e.preventDefault(); const r = e.target.closest(".tl-row[data-id]"); fb.querySelectorAll(".drop-before").forEach((x) => x.classList.remove("drop-before")); if (r) r.classList.add("drop-before"); });
-  fb.addEventListener("dragend", () => { drag = null; fb.querySelectorAll(".drop-before").forEach((x) => x.classList.remove("drop-before")); });
+  const endDrag = () => { drag = null; fb.querySelectorAll(".drop-before").forEach((x) => x.classList.remove("drop-before")); fb.querySelectorAll(".tl-row[draggable=true]").forEach((x) => { x.draggable = false; }); };
+  fb.addEventListener("dragend", endDrag);
   fb.addEventListener("drop", (e) => {
     if (drag == null) return; e.preventDefault();
     const r = e.target.closest(".tl-row[data-id]");
-    const from = files.findIndex((f) => f.id === drag); drag = null;
-    if (from < 0) return;
-    const [it] = files.splice(from, 1);
-    let to = r ? files.findIndex((f) => f.id === +r.dataset.id) : files.length;
-    if (to < 0) to = files.length;
-    files.splice(to, 0, it);
-    renderFiles();
+    const from = files.findIndex((f) => f.id === drag);
+    if (from >= 0) {
+      const [it] = files.splice(from, 1);
+      let to = r ? files.findIndex((f) => f.id === +r.dataset.id) : files.length;
+      if (to < 0) to = files.length;
+      files.splice(to, 0, it);
+    }
+    endDrag(); renderFiles(); renderFoot();
   });
 }
 export function enter() { if (!built) bind(); render(); schedulePreview(); }
 export const isBusy = () => busy;
-export function render() { if (!built) return; renderSide(); renderForm(); renderFiles(); }
+export function render() { if (!built) return; renderStrip(); renderForm(); renderOut(); renderFiles(); renderFoot(); }
 
-// ---- the list of tools
-function renderSide() {
+// ---- the row of tools: each button has a power switch (the tool takes part in the run) and a name (opens its options)
+function renderStrip() {
   const s = state();
-  $("tlSide").innerHTML = GROUPS.map(([g, keys]) => `<div class="tl-group">${esc(t(g))}</div>` + keys.map((k) => `
-    <div class="tl-item${s.sel === k ? " sel" : ""}" data-tool="${k}">
-      <input type="checkbox" data-on="${k}" ${s.on[k] ? "checked" : ""} title="${esc(t("tlToggle"))}" aria-label="${esc(t("tlToggle"))}">
-      ${icon(ICON[k])}<span class="nm">${esc(t(NAME[k]))}</span>
-    </div>`).join("")).join("");
+  $("tlStrip").innerHTML = KEYS.map((k) => {
+    const on = !!s.on[k], op = s.sel === k;
+    return `<div class="tl-tb${on ? " on" : ""}${op ? " open" : ""}" data-tool="${k}" role="button" tabindex="0" aria-pressed="${op}">
+      <button type="button" class="tl-pw" data-pw="${k}" title="${esc(t(on ? "tlPwOff" : "tlPwOn"))}" aria-label="${esc(t(on ? "tlPwOff" : "tlPwOn"))}" aria-pressed="${on}">${icon("power")}</button>
+      ${icon(ICON[k])}<span class="nm">${esc(t(NAME[k]))}</span></div>`;
+  }).join("");
 }
-function onSideClick(e) {
-  if (e.target.matches("input")) return;
-  const it = e.target.closest(".tl-item[data-tool]");
+function onStripClick(e) {
+  if (busy) return;
+  const s = state();
+  const pw = e.target.closest("[data-pw]");
+  if (pw) { const k = pw.dataset.pw; s.on[k] = !s.on[k]; if (s.on[k]) s.sel = k; save(); renderStrip(); renderForm(); renderFoot(); schedulePreview(); return; }
+  const it = e.target.closest(".tl-tb[data-tool]");
   if (!it) return;
-  state().sel = it.dataset.tool; save(); renderSide(); renderForm(); schedulePreview();
-}
-function onSideChange(e) {
-  const cb = e.target.closest("input[data-on]");
-  if (!cb || busy) { if (cb) cb.checked = !cb.checked; return; }
-  const k = cb.dataset.on, s = state();
-  s.on[k] = cb.checked;
-  if (cb.checked) {
-    for (const pair of E.EXCLUSIVE) if (pair.includes(k)) for (const o of pair) if (o !== k && s.on[o]) { s.on[o] = false; C.toast(t("tlConflict", { n: t(NAME[o]) })); }
-    s.sel = k;
-  }
-  save(); renderSide(); renderForm(); renderFiles(); schedulePreview();
+  s.sel = it.dataset.tool; save(); renderStrip(); renderForm(); schedulePreview();
 }
 
-// ---- the settings of the open tool
+// ---- the options of the open tool
 const row = (label, inner, cls = "") => `<div class="tl-fr ${cls}"><span class="tl-lbl">${esc(label)}</span><div class="tl-in">${inner}</div></div>`;
 function formHtml(k) {
   const c = cfgOf(k);
@@ -252,40 +285,33 @@ function formHtml(k) {
   const seg = (f, opts) => `<div class="tl-seg" data-f="${f}">${opts.map(([v, l]) => `<button type="button" data-v="${esc(v)}" class="${String(c[f]) === String(v) ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`;
   const text = (f, ph = "") => `<input type="text" data-f="${f}" placeholder="${esc(ph)}" value="${esc(c[f])}" dir="auto">`;
   const color = (f) => `<input type="color" data-f="${f}" value="${esc(c[f])}">`;
-  const scope = () => row(t("tlPagesOf"), select("pages", [["all", t("tlAll")], ["odd", t("tlOdd")], ["even", t("tlEven")], ["range", t("tlRangeOpt")]]) + (c.pages === "range" ? `<input type="text" data-f="range" placeholder="${esc(t("tlRangeHint"))}" value="${esc(c.range)}" dir="ltr">` : ""));
   const fontRows = () => row(t("tlFontStyle"), select("style", [["sans", t("tlFsSans")], ["serif", t("tlFsSerif")], ["amiri", t("tlFsAmiri")]], false) + `<label class="tl-chk"><input type="checkbox" data-f="bold" data-t="b" ${c.bold ? "checked" : ""}>${esc(t("tlBold"))}</label>`);
   let body = "";
-  if (k === "merge") body = "";
-  else if (k === "blank") body = row(t("tlSens"), select("sens", [["strict", t("tlSensStrict")], ["normal", t("tlSensNormal")], ["loose", t("tlSensLoose")]]));
+  if (k === "blank") body = row(t("tlSens"), select("sens", [["strict", t("tlSensStrict")], ["normal", t("tlSensNormal")], ["loose", t("tlSensLoose")]]));
   else if (k === "crop") {
     body = row(t("tlCropMode"), seg("mode", [["fixed", t("tlCropFixed")], ["auto", t("tlCropAuto")]]).replace('class="tl-seg"', 'class="tl-seg" data-re="1"'));
     body += c.mode === "auto" ? row(t("tlKeep"), num("margin", 0, 5, 0.1, t("tlCm")))
       : row(t("tlTop"), num("top", 0, 30, 0.1, t("tlCm"))) + row(t("tlBottom"), num("bottom", 0, 30, 0.1, t("tlCm"))) + row(t("tlLeft"), num("left", 0, 30, 0.1, t("tlCm"))) + row(t("tlRight"), num("right", 0, 30, 0.1, t("tlCm")));
   } else if (k === "rotate") {
-    body = row(t("tlAngle"), select("angle", [[90, t("tlRotR")], [-90, t("tlRotL")], [180, t("tlRot180")]], false)) + scope();
+    body = row(t("tlAngle"), select("angle", [[90, t("tlRotR")], [-90, t("tlRotL")], [180, t("tlRot180")]], false));
   } else if (k === "number") {
     const grid = ["tl", "tc", "tr", "bl", "bc", "br"].map((p) => `<button type="button" data-v="${p}" class="${c.pos === p ? "active" : ""}"></button>`).join("");
     body = row(t("tlPattern"), select("preset", [["n", t("tlPatN")], ["dash", t("tlPatDash")], ["total", t("tlPatTotal")], ["word", t("tlPatWord")], ["custom", t("tlPatCustom")]]))
       + (c.preset === "custom" ? row(t("tlPatCustom"), `<input type="text" data-f="pattern" value="${esc(c.pattern)}" dir="auto" placeholder="${esc(t("tlPatCustomHint"))}">`) : "")
       + row(t("tlPosition"), `<div class="tl-pos tl-seg" data-f="pos" dir="ltr">${grid}</div>`)
       + row(t("tlSize"), num("size", 5, 72, 1)) + row(t("tlColor"), color("color")) + row(t("tlMargin"), num("margin", 0, 10, 0.1, t("tlCm")))
-      + row(t("tlStart"), num("start", 0, 99999, 1)) + row(t("tlDigits"), select("digits", [["latin", t("tlDigLatin")], ["indic", t("tlDigIndic")]], false)) + fontRows() + scope();
+      + row(t("tlStart"), num("start", 0, 99999, 1)) + row(t("tlDigits"), select("digits", [["latin", t("tlDigLatin")], ["indic", t("tlDigIndic")]], false)) + fontRows();
   } else if (k === "mark") {
     body = row(t("tlText"), text("text", t("tlTextHint")))
       + fontRows() + row(t("tlSize"), num("size", 8, 400, 1)) + row(t("tlColor"), color("color"))
       + row(t("tlOpacity"), `<input type="range" data-f="opacity" data-t="n" min="5" max="100" step="5" value="${esc(c.opacity)}"><span class="tl-unit" id="tlOpV">${esc(c.opacity)}%</span>`)
-      + row(t("tlAngleDeg"), num("angle", -180, 180, 5)) + row(t("tlLayout"), seg("layout", [["center", t("tlLayCenter")], ["tile", t("tlLayTile")]])) + scope();
-  } else if (k === "split") {
-    body = row(t("tlSplitMode"), select("mode", [["every", t("tlSplitEvery")], ["ranges", t("tlSplitRanges")], ["each", t("tlSplitEach")]]))
-      + (c.mode === "every" ? row(t("tlEveryN"), num("n", 1, 9999, 1)) : c.mode === "ranges" ? row(t("tlRanges"), `<input type="text" data-f="ranges" value="${esc(c.ranges)}" placeholder="${esc(t("tlRangeHint"))}" dir="ltr">`) : "");
+      + row(t("tlAngleDeg"), num("angle", -180, 180, 5)) + row(t("tlLayout"), seg("layout", [["center", t("tlLayCenter")], ["tile", t("tlLayTile")]]));
   }
-  return `<div class="tl-title">${icon(ICON[k])}<span>${esc(t(NAME[k]))}</span><label class="tl-on"><input type="checkbox" data-top="${k}" ${state().on[k] ? "checked" : ""}>${esc(t("tlToggle"))}</label></div>
+  return `<div class="tl-title">${icon(ICON[k])}<span>${esc(t(NAME[k]))}</span><span class="tl-state${state().on[k] ? " on" : ""}">${esc(t(state().on[k] ? "tlStateOn" : "tlStateOff"))}</span></div>
     <p class="tl-desc">${esc(t(DESC[k]))}</p>${body}`;
 }
 function renderForm() { if (built) $("tlSet").innerHTML = formHtml(state().sel); }
 function onField(e) {
-  const top = e.target.closest("input[data-top]");
-  if (top) { if (e.type === "change") { const cb = document.querySelector(`#tlSide input[data-on="${top.dataset.top}"]`); if (cb) { cb.checked = top.checked; onSideChange({ target: cb }); } } return; }
   const el = e.target.closest("[data-f]");
   if (!el || el.classList.contains("tl-seg")) return;
   const k = state().sel, c = cfgOf(k), f = el.dataset.f;
@@ -308,7 +334,50 @@ function onSegClick(e) {
   schedulePreview(60);
 }
 
-// ---- the preview of the open tool
+// ---- the options of the output
+const dirNow = () => C.settings.toolsOut || "";
+/** The naming as the engine wants it: a word never typed is the default word of the current language. */
+const effNaming = () => { const nm = state().out.naming; return { ...nm, text: nm.text ?? t("tlDefSuffix") }; };
+function exampleName() {
+  const f = files.find((x) => x.id === sel.id) || files[0];
+  const stem = f ? f.name : t("tlExampleName");
+  return E.outName(stem, effNaming(), 0, null, words()) + ".pdf";
+}
+function renderOut() {
+  if (!built) return;
+  const o = state().out, nm = o.naming, tauri = platform.isTauri;
+  const NM = [["none", t("tlNmNone")], ["prefix", t("tlNmPrefix")], ["suffix", t("tlNmSuffix")], ["seq", t("tlNmSeq")]];
+  $("tlOutp").innerHTML = `
+    <div class="tl-title small">${esc(t("tlOutTitle"))}</div>
+    ${row(t("tlOutType"), `<div class="tl-seg" data-o="merge">${[[0, t("tlOutSep")], [1, t("tlOutMerge")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${(o.merge ? 1 : 0) === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`)}
+    ${row(t("tlCompress"), `<div class="tl-seg">${[["none", t("tlCmpNone")], ["low", t("tlCmpLow")], ["mid", t("tlCmpMid")], ["high", t("tlCmpHigh")]].map(([v, l]) => `<button type="button" class="${v === "none" ? "active" : ""}" ${v === "none" ? "" : "disabled"}>${esc(l)}</button>`).join("")}</div><span class="tl-soon">${esc(t("tlSoon"))}</span>`)}
+    ${row(t("tlNaming"), `<select data-o="nmode">${NM.map(([v, l]) => `<option value="${v}" ${nm.mode === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`
+      + (nm.mode === "prefix" || nm.mode === "suffix" ? `<input type="text" data-o="ntext" value="${esc(effNaming().text)}" dir="auto" placeholder="${esc(t("tlNmWord"))}">`
+        : nm.mode === "seq" ? `<input type="number" data-o="nstart" min="0" max="99999" step="1" value="${esc(nm.start)}" title="${esc(t("tlNmStart"))}"><span class="tl-unit">${esc(t("tlNmStart"))}</span>` : "") )}
+    <div class="tl-ex" id="tlEx" dir="auto">${esc(t("tlExample"))}: <span dir="auto">${esc(exampleName())}</span></div>
+    ${row(t("tlOutFolder"), tauri ? `<input type="text" readonly id="tlDirIn" class="tl-dirin" dir="ltr" value="${esc(dirNow())}" placeholder="${esc(t("tlNoFolder"))}" title="${esc(dirNow())}"><button class="secondary small" data-oa="pickOut">${esc(t("tlAddDir"))}</button><button class="secondary small" data-oa="clearOut" ${dirNow() ? "" : "disabled"}>${esc(t("tlDelDir"))}</button>` : `<span class="tl-unit">${esc(t("tlBrowserOut"))}</span>`)}`;
+}
+function updateExample() { const ex = $("tlEx"); if (ex) ex.innerHTML = `${esc(t("tlExample"))}: <span dir="auto">${esc(exampleName())}</span>`; }
+function onOutField(e) {
+  const el = e.target.closest("[data-o]");
+  if (!el || el.classList.contains("tl-seg")) return;
+  const o = state().out, nm = o.naming, a = el.dataset.o;
+  if (a === "nmode") { nm.mode = el.value; save(); renderOut(); renderFoot(); return; }
+  if (a === "ntext") nm.text = el.value;
+  else if (a === "nstart") nm.start = Math.max(0, Math.floor(+el.value || 0));
+  save();
+  updateExample();
+}
+async function onOutClick(e) {
+  const b = e.target.closest(".tl-seg[data-o] button[data-v]");
+  if (b) { if (busy) return; state().out.merge = b.dataset.v === "1"; save(); renderOut(); renderFoot(); return; }
+  const a = e.target.closest("[data-oa]");
+  if (!a || busy) return;
+  if (a.dataset.oa === "pickOut") { const d = await platform.pickFolder(); if (d) { C.settings.toolsOut = d; C.saveSettings(); renderOut(); renderFoot(); } }
+  else if (a.dataset.oa === "clearOut") { C.settings.toolsOut = ""; C.saveSettings(); renderOut(); renderFoot(); }
+}
+
+// ---- the preview
 let pvTimer = 0;
 function schedulePreview(ms = 120) { clearTimeout(pvTimer); pvTimer = setTimeout(drawPreview, ms); }
 const previewItem = () => files.find((f) => f.id === sel.id && !f.locked && !f.bad) || files.find((f) => !f.locked && !f.bad) || null;
@@ -317,7 +386,7 @@ async function ensurePv(item) {
   const bytes = await bytesOf(item);
   if (E.isEncrypted(bytes)) throw new Error("ENCRYPTED");
   const doc = await PL.PDFDocument.load(bytes, { updateMetadata: false });
-  pv = { id: item.id, bytes, doc, n: doc.getPageCount(), page: 0, an: null };
+  pv = { id: item.id, bytes, doc, n: doc.getPageCount(), page: 0, an: null, shown: null };
   return pv;
 }
 function setInfo(text, showCanvas) {
@@ -327,36 +396,49 @@ function setInfo(text, showCanvas) {
   info.textContent = text || "";
   info.hidden = !text;
 }
+function setZoom(z) { zoom = Math.max(0.5, Math.min(5, Math.round(z * 100) / 100)); if (pv && pv.shown) repaint(); else schedulePreview(0); updateNavZoom(); }
+function updateNavZoom() { const z = $("tlZoomV"); if (z) z.textContent = Math.round(zoom * 100) + "%"; }
+async function repaint() { const tok = ++pvTok; try { await paintBytes(pv.shown, tok); } catch (e) { console.warn(e); } }
 async function paintBytes(bytes, tok) {
-  const cv = $("tlCanvas"), stage = cv.parentElement;
+  const cv = $("tlCanvas"), sc = cv.parentElement;
   const task = loadDocument(bytes.slice());
   const pdf = await task.promise;
   try {
     const page = await pdf.getPage(1);
     const v0 = page.getViewport({ scale: 1 });
-    const bw = Math.max(80, stage.clientWidth - 24), bh = Math.max(80, stage.clientHeight - 24);
-    const css = Math.min(bw / v0.width, bh / v0.height), dpr = window.devicePixelRatio || 1;
-    const vp = page.getViewport({ scale: css * dpr });
+    const bw = Math.max(80, sc.clientWidth - 24), bh = Math.max(80, sc.clientHeight - 24);
+    const css = Math.min(bw / v0.width, bh / v0.height) * zoom, dpr = window.devicePixelRatio || 1;
+    let k = css * dpr;
+    const cap = 4096 / Math.max(v0.width, v0.height);
+    if (k > cap) k = cap;
+    const vp = page.getViewport({ scale: k });
     if (tok !== pvTok) return;
     const off = document.createElement("canvas");
     off.width = Math.ceil(vp.width); off.height = Math.ceil(vp.height);
     await page.render({ canvasContext: off.getContext("2d"), viewport: vp }).promise;
     if (tok !== pvTok) return;
     cv.width = off.width; cv.height = off.height;
-    cv.style.width = Math.round(vp.width / dpr) + "px"; cv.style.height = Math.round(vp.height / dpr) + "px";
+    cv.style.width = Math.round(v0.width * css) + "px"; cv.style.height = Math.round(v0.height * css) + "px";
     cv.getContext("2d").drawImage(off, 0, 0);
+    sc.classList.toggle("zoomed", zoom > 1.001);
   } finally { try { await pdf.destroy(); } catch { /* ignore */ } }
+}
+function navHtml(item, p) {
+  const zoomBtns = `<span class="tl-zoom"><button data-z="-1" title="${esc(t("tlZoomOut"))}" aria-label="${esc(t("tlZoomOut"))}">${icon("minus")}</button><span id="tlZoomV">${Math.round(zoom * 100)}%</span><button data-z="1" title="${esc(t("tlZoomIn"))}" aria-label="${esc(t("tlZoomIn"))}">${icon("plus")}</button><button data-z="0" class="txt" title="${esc(t("tlZoomFit"))}">${esc(t("tlZoomFit"))}</button></span>`;
+  if (!p) return `<span class="tl-pn">${esc(item.name)}</span>`;
+  return `<button data-n="-1" title="${esc(t("tlPrevPrev"))}" ${p.page <= 0 ? "disabled" : ""}>${icon("next")}</button><span class="tl-pn">${esc(t("tlPrevPage", { p: p.page + 1, n: p.n }))} · ${esc(item.name)}</span><button data-n="1" title="${esc(t("tlPrevNext"))}" ${p.page >= p.n - 1 ? "disabled" : ""}>${icon("prev")}</button>${zoomBtns}`;
 }
 async function drawPreview() {
   if (!built || !$("toolsView") || $("toolsView").hidden) return;
   const tok = ++pvTok, k = state().sel, nav = $("tlNav");
   const item = previewItem();
+  if (pv) pv.shown = null;
   if (!item) { setInfo(t("tlPrevEmpty"), false); nav.innerHTML = ""; return; }
   try {
     const p = await ensurePv(item);
     if (tok !== pvTok) return;
     if (k === "blank") {
-      nav.innerHTML = `<span class="tl-pn">${esc(item.name)}</span>`;
+      nav.innerHTML = navHtml(item, null);
       setInfo(t("tlBlankScan"), false);
       p.an ||= await analyze(p.bytes, {});
       if (tok !== pvTok) return;
@@ -365,24 +447,14 @@ async function drawPreview() {
       setInfo(list.length ? t("tlBlankFound", { p: list.join(t("tlSep")), n: p.n }) : t("tlBlankNone"), false);
       return;
     }
-    if (k === "split") {
-      nav.innerHTML = `<span class="tl-pn">${esc(item.name)}</span>`;
-      let msg = "";
-      try { msg = t("tlSplitInfo", { k: E.splitParts(p.n, cfgOf("split")).length }); } catch { msg = t("tlErrRange"); }
-      setInfo(msg, false); return;
-    }
-    if (k === "merge") {
-      nav.innerHTML = "";
-      const ok = files.filter((f) => !f.locked && !f.bad);
-      setInfo(ok.length < 2 ? t("tlNeedFiles") : t("tlMergeInfo", { n: ok.length, p: ok.reduce((s, f) => s + (f.pages || 0), 0) }), false); return;
-    }
     p.page = Math.max(0, Math.min(p.page, p.n - 1));
     const out = await E.previewPage(p.doc, p.bytes, p.page, { [k]: runCfg(k) }, hooks());
     if (tok !== pvTok) return;
     await paintBytes(out, tok);
     if (tok !== pvTok) return;
+    p.shown = out;
     setInfo("", true);
-    nav.innerHTML = `<button data-n="-1" title="${esc(t("tlPrevPrev"))}" ${p.page <= 0 ? "disabled" : ""}>${icon("next")}</button><span class="tl-pn">${esc(t("tlPrevPage", { p: p.page + 1, n: p.n }))} · ${esc(item.name)}</span><button data-n="1" title="${esc(t("tlPrevNext"))}" ${p.page >= p.n - 1 ? "disabled" : ""}>${icon("prev")}</button>`;
+    nav.innerHTML = navHtml(item, p);
   } catch (e) {
     if (tok !== pvTok) return;
     const m = String(e && e.message || e);
@@ -391,95 +463,120 @@ async function drawPreview() {
   }
 }
 function onNav(e) {
+  const z = e.target.closest("button[data-z]");
+  if (z) { const d = +z.dataset.z; setZoom(d === 0 ? 1 : d > 0 ? zoom * 1.25 : zoom / 1.25); return; }
   const b = e.target.closest("button[data-n]");
   if (!b || !pv) return;
   pv.page += +b.dataset.n; schedulePreview(0);
 }
 
-// ---- the bar of files
+// ---- the files
 function totalSize() { return files.reduce((s, f) => s + (f.size || 0), 0); }
+/** null when the file's choice of pages fits it, else the reason. */
+function selProblem(f) {
+  if (f.pages == null) return null;
+  if (f.sel.mode === "bookmarks" && !f.hasOutline) return "NOBOOKMARKS";
+  try { if (f.sel.mode !== "bookmarks") E.partsOf(f.pages, f.sel, []); } catch (e) { return String(e.message); }
+  return null;
+}
 function statusHtml(f) {
-  if (f.state === "run") return `<span class="tl-st run"><span class="tl-bar"><i></i></span>${esc(f.step || t("tlRunning"))}</span>`;
-  if (f.state === "done") return `<span class="tl-st ok">${icon("checkc")}${esc(f.msg || t("tlDone"))}</span>`;
-  if (f.state === "fail") return `<span class="tl-st bad" title="${esc(f.msg)}">${icon("warn")}${esc(f.msg || t("tlFail"))}</span>`;
-  if (f.locked || f.bad) return `<span class="tl-st bad" title="${esc(f.msg)}">${icon("warn")}${esc(f.msg)}</span>`;
-  if (f.state === "skip") return `<span class="tl-st">${esc(t("tlSkipped"))}</span>`;
-  return `<span class="tl-st">${esc(t("tlWait"))}</span>`;
+  if (f.state === "run") return `<span class="tl-st run"><span class="tl-bar${f.pct != null ? " det" : ""}"><i${f.pct != null ? ` style="width:${Math.round(f.pct)}%"` : ""}></i></span><span class="tx">${esc(f.step || t("tlRunning"))}</span></span>`;
+  if (f.state === "done") return `<span class="tl-st ok">${icon("checkc")}<span class="tx">${esc(f.msg || t("tlDone"))}</span></span>`;
+  if (f.state === "fail") return `<span class="tl-st bad" title="${esc(f.msg)}">${icon("warn")}<span class="tx">${esc(f.msg || t("tlFail"))}</span></span>`;
+  if (f.locked || f.bad) return `<span class="tl-st bad" title="${esc(f.msg)}">${icon("warn")}<span class="tx">${esc(f.msg)}</span></span>`;
+  if (f.state === "skip") return `<span class="tl-st"><span class="tx">${esc(t("tlSkipped"))}</span></span>`;
+  return `<span class="tl-st"></span>`;
+}
+function pgHtml(f) {
+  const m = f.sel.mode;
+  const O = [["all", t("tlPgAll")], ["single", t("tlPgSingle")], ["odd", t("tlPgOdd")], ["even", t("tlPgEven")], ["every", t("tlPgEvery")], ["bookmarks", t("tlPgBook")], ["range", t("tlPgRange")]];
+  const dis = busy || f.locked || f.bad ? "disabled" : "";
+  const bad = selProblem(f) ? " bad" : "";
+  let x = "";
+  if (m === "every") x = `<input type="number" data-pg="n" min="1" max="9999" step="1" value="${esc(f.sel.n)}" ${dis} title="${esc(t("tlPgEveryN"))}">`;
+  else if (m === "bookmarks") x = `<select data-pg="level" ${dis} title="${esc(t("tlPgLevel"))}">${[1, 2, 3, 4].map((l) => `<option value="${l}" ${+f.sel.level === l ? "selected" : ""}>${esc(t("tlPgLevelN", { n: l }))}</option>`).join("")}</select>`;
+  else if (m === "range") x = `<input type="text" data-pg="range" dir="ltr" value="${esc(f.sel.range)}" placeholder="${esc(t("tlRangeHint"))}" ${dis}>`;
+  return `<span class="tl-pg${bad}"><select data-pg="mode" ${dis}>${O.map(([v, l]) => `<option value="${v}" ${m === v ? "selected" : ""} ${v === "bookmarks" && !f.hasOutline && f.pages != null ? "disabled" : ""}>${esc(l)}</option>`).join("")}</select>${x}</span>`;
+}
+function rowHtml(f) {
+  const cur = f.id === (previewItem() || {}).id;
+  const i = files.indexOf(f);
+  return `<div class="tl-row${cur ? " cur" : ""}${f.state === "run" ? " run" : ""}" data-id="${f.id}" draggable="false">
+    <span class="tl-grip" title="${esc(t("tlDrag"))}">${icon("grip")}</span>
+    <span class="tl-name" dir="auto" title="${esc(f.name)}">${esc(f.name)}</span>
+    <span class="tl-meta">${f.pages != null ? esc(pagesWord(f.pages)) : f.locked || f.bad ? "" : esc(t("tlCounting"))}</span>
+    <span class="tl-meta">${f.size ? esc(fmtSize(f.size)) : ""}</span>
+    ${pgHtml(f)}
+    ${statusHtml(f)}
+    <button class="icon-btn small" data-a="up" title="${esc(t("tlMoveUp"))}" aria-label="${esc(t("tlMoveUp"))}" ${busy || i === 0 ? "disabled" : ""}>${icon("up")}</button>
+    <button class="icon-btn small" data-a="down" title="${esc(t("tlMoveDown"))}" aria-label="${esc(t("tlMoveDown"))}" ${busy || i === files.length - 1 ? "disabled" : ""}>${icon("down")}</button>
+    <button class="icon-btn small" data-a="rm" title="${esc(t("tlRemove"))}" aria-label="${esc(t("tlRemove"))}" ${busy ? "disabled" : ""}>${icon("close")}</button>
+  </div>`;
 }
 let rafId = 0;
 function renderFiles() { if (!built) return; if (busy) { touch(); return; } if (rafId) return; rafId = requestAnimationFrame(() => { rafId = 0; paintFiles(); }); }
-function progHtml() {
-  const n = files.length, tauri = platform.isTauri;
-  const done = files.filter((f) => f.state === "done").length, bad = files.filter((f) => f.state === "fail").length;
-  if (busy) {
-    const cur = files.find((f) => f.state === "run"), finished = done + bad;
-    return `<div class="tl-prog"><div class="tl-pbar"><i style="width:${n ? Math.round((finished / n) * 100) : 0}%"></i></div><span>${esc(t("tlProgress", { i: Math.min(n, finished + 1), n, step: cur ? cur.step || t("tlRunning") : "" }))}</span></div>`;
-  }
-  return summary ? `<div class="tl-prog sum"><span>${esc(summary)}</span>${lastDir && tauri ? `<button class="secondary small" data-a="openDir">${esc(t("tlOpenFolder"))}</button>` : ""}</div>` : `<div class="tl-prog"></div>`;
-}
-/** While a job runs only the changing parts are redrawn (rows, progress), so the Stop button is never replaced under the mouse. */
+/** While a job runs only the changing parts are redrawn, so nothing is replaced under the mouse. */
 function touch() {
   const box = $("tlFiles"); if (!box) return;
   for (const f of files) {
     const r = box.querySelector(`.tl-row[data-id="${f.id}"]`); if (!r) continue;
     r.classList.toggle("run", f.state === "run");
-    const st = r.querySelector(".tl-st"); if (st) st.outerHTML = statusHtml(f);
+    const s = r.querySelector(".tl-st"); if (s) s.outerHTML = statusHtml(f);
   }
-  const pr = box.querySelector(".tl-prog"); if (pr) pr.outerHTML = progHtml();
+  renderFoot();
 }
 function paintFiles() {
   const box = $("tlFiles"); if (!box) return;
-  const n = files.length, on = enabled();
-  const chips = files.slice(0, 2).map((f) => `<span class="tl-chip" dir="auto">${esc(f.name)}</span>`).join("") + (n > 2 ? `<span class="tl-chip" dir="ltr">+${n - 2}</span>` : "");
+  const n = files.length, tauri = platform.isTauri;
   const total = files.reduce((s, f) => s + (f.pages || 0), 0);
-  const tauri = platform.isTauri;
-  const dirNote = tauri ? (C.settings.toolsOut ? `<span class="tl-dir" dir="ltr" title="${esc(C.settings.toolsOut)}">${esc(C.settings.toolsOut)}</span>` : `<span class="tl-dir none">${esc(t("tlNoFolder"))}</span>`) : `<span class="tl-dir none">${esc(t("tlBrowserOut"))}</span>`;
-  const done = files.filter((f) => f.state === "done").length, bad = files.filter((f) => f.state === "fail").length;
-  const prog = progHtml();
-  box.classList.toggle("open", listOpen);
+  const keep = box.querySelector(".tl-list"), top = keep ? keep.scrollTop : 0;
   box.innerHTML = `
     <div class="tl-fhead">
-      ${icon("files")}<b>${esc(filesWord(n))}</b><span class="tl-sub">${n ? esc(fmtSize(totalSize())) + (total ? " · " + esc(pagesWord(total)) : "") : ""}</span>
-      <span class="tl-chips">${chips}</span>
       <span class="tl-add">
         <button class="secondary small" data-a="addFiles" ${busy ? "disabled" : ""}>${icon("plus")}<span>${esc(t("tlAddFiles"))}</span></button>
         ${tauri ? `<button class="secondary small" data-a="addDir" ${busy ? "disabled" : ""}>${icon("folder")}<span>${esc(t("tlAddFolder"))}</span></button>` : ""}
         <button class="secondary small" data-a="addOpen" ${busy ? "disabled" : ""}>${icon("file")}<span>${esc(t("tlFromOpen"))}</span></button>
         <button class="secondary small" data-a="clear" ${busy || !n ? "disabled" : ""}>${icon("trash")}<span>${esc(t("tlClear"))}</span></button>
       </span>
-      <button class="secondary small" data-a="toggle">${icon(listOpen ? "chevdown" : "chevup")}<span>${esc(t(listOpen ? "tlHideList" : "tlShowList"))}</span></button>
+      <span class="tl-sub">${n ? esc(filesWord(n)) + " · " + esc(fmtSize(totalSize())) + (total ? " · " + esc(pagesWord(total)) : "") : ""}</span>
     </div>
-    ${listOpen ? `<div class="tl-list">${n ? files.map((f) => `
-      <div class="tl-row${f.id === (previewItem() || {}).id ? " cur" : ""}${f.state === "run" ? " run" : ""}" data-id="${f.id}" draggable="${busy ? "false" : "true"}" title="${esc(t("tlDrag"))}">
-        <span class="tl-grip">${icon("grip")}</span>
-        <span class="tl-name" dir="auto">${esc(f.name)}</span>
-        <span class="tl-meta">${f.pages != null ? esc(pagesWord(f.pages)) : f.locked || f.bad ? "" : esc(t("tlCounting"))}</span>
-        <span class="tl-meta">${f.size ? esc(fmtSize(f.size)) : ""}</span>
-        ${statusHtml(f)}
-        <button class="icon-btn small" data-a="rm" title="${esc(t("tlRemove"))}" ${busy ? "disabled" : ""}>${icon("close")}</button>
-      </div>`).join("") : `<div class="tl-empty">${esc(t("tlEmptyList"))}</div>`}</div>` : ""}
-    <div class="tl-fbot">
-      <span class="tl-out">${icon("folder")}<span class="tl-lbl2">${esc(t("tlOutFolder"))}:</span>${dirNote}${tauri ? `<button class="secondary small" data-a="pickOut" ${busy ? "disabled" : ""}>${esc(t("tlChange"))}</button>` : ""}</span>
-      ${prog}
-      ${busy ? `<button class="secondary" data-a="stop">${icon("stop")}<span>${esc(t("tlStop"))}</span></button>`
-        : `<button class="primary" data-a="run" ${on.length && n ? "" : "disabled"}>${icon("play")}<span>${esc(on.length && n ? t("tlRunSum", { t: toolsWord(on.length), n: filesWord(n) }) : t("tlRun"))}</span></button>`}
-    </div>`;
+    <div class="tl-list">${n ? files.map(rowHtml).join("") : `<div class="tl-empty">${esc(t("tlEmptyList"))}</div>`}</div>`;
+  const l = box.querySelector(".tl-list"); if (l) l.scrollTop = top;
+  updateExample();
+  renderFoot();
 }
 async function onFilesClick(e) {
   const b = e.target.closest("[data-a]");
   const rowEl = e.target.closest(".tl-row[data-id]");
-  if (!b) { if (rowEl && !busy) { sel.id = +rowEl.dataset.id; pv = pv && pv.id === sel.id ? pv : null; renderFiles(); schedulePreview(0); } return; }
+  if (!b) {
+    if (rowEl && !busy && !e.target.closest("select, input")) {
+      sel.id = +rowEl.dataset.id; pv = pv && pv.id === sel.id ? pv : null;
+      $("tlFiles").querySelectorAll(".tl-row").forEach((x) => x.classList.toggle("cur", x === rowEl));
+      zoom = 1; schedulePreview(0); updateExample();
+    }
+    return;
+  }
   const a = b.dataset.a;
-  if (a === "toggle") { listOpen = !listOpen; paintFiles(); }
-  else if (a === "addFiles") { const refs = await platform.pickPdfFiles({ pdfOnly: true }); if (refs && refs.length) await addRefs(refs); }
+  if (a === "addFiles") { const refs = await platform.pickPdfFiles({ pdfOnly: true }); if (refs && refs.length) await addRefs(refs); }
   else if (a === "addDir") await addFolder();
   else if (a === "addOpen") addFromOpen();
   else if (a === "clear") { files = []; pv = null; summary = ""; renderFiles(); schedulePreview(0); }
   else if (a === "rm") { files = files.filter((f) => f.id !== +rowEl.dataset.id); if (pv && !files.some((f) => f.id === pv.id)) pv = null; renderFiles(); schedulePreview(0); }
-  else if (a === "pickOut") { const d = await platform.pickFolder(); if (d) { C.settings.toolsOut = d; C.saveSettings(); renderFiles(); } }
-  else if (a === "openDir") platform.openFolder(lastDir);
-  else if (a === "run") run();
-  else if (a === "stop") { stopFlag = true; }
+  else if (a === "up" || a === "down") {
+    const i = files.findIndex((f) => f.id === +rowEl.dataset.id), j = a === "up" ? i - 1 : i + 1;
+    if (i >= 0 && j >= 0 && j < files.length) { [files[i], files[j]] = [files[j], files[i]]; renderFiles(); }
+  }
+}
+function onFilesField(e) {
+  const el = e.target.closest("[data-pg]");
+  const rowEl = e.target.closest(".tl-row[data-id]");
+  if (!el || !rowEl || busy) return;
+  const f = files.find((x) => x.id === +rowEl.dataset.id); if (!f) return;
+  const k = el.dataset.pg;
+  if (k === "mode") { if (e.type !== "change") return; f.sel.mode = el.value; renderFiles(); return; }
+  f.sel[k] = k === "range" ? el.value : Math.max(1, Math.floor(+el.value || 1));
+  const w = rowEl.querySelector(".tl-pg"); if (w) w.classList.toggle("bad", !!selProblem(f));
+  renderFoot();
 }
 async function addFolder() {
   const dir = await platform.pickFolder();
@@ -504,27 +601,68 @@ function addFromOpen() {
   ]);
 }
 
+
+// ---- the summary and the buttons at the bottom
+function sumLine() {
+  const s = state(), on = enabled();
+  if (!files.length) return t("tlSumNone");
+  const tools = on.length ? on.map((k) => t(NAME[k])).join(" + ") : t("tlNoTools");
+  const dir = platform.isTauri ? (dirNow() || t("tlNoFolder")) : t("tlBrowserOut");
+  return t("tlSumLine", { tools, files: filesWord(files.length), mode: t(s.out.merge ? "tlOutMergeLong" : "tlOutSepLong"), dir });
+}
+function progText() {
+  const n = files.length, done = files.filter((f) => f.state === "done").length, bad = files.filter((f) => f.state === "fail").length;
+  const cur = files.find((f) => f.state === "run");
+  const finished = done + bad;
+  return { pct: n ? Math.round((finished / n) * 100) : 0, text: t("tlProgress", { i: Math.min(n, finished + 1), n, step: cur ? cur.step || t("tlRunning") : "" }) };
+}
+/** The summary / progress text is changed in place; the buttons are only rebuilt when they really change (so a click on one is never lost to a redraw). */
+function renderFoot() {
+  const box = $("tlFoot"); if (!box) return;
+  const n = files.length;
+  let mid, cls = "tl-prog sum";
+  if (busy) { const p = progText(); mid = `<div class="tl-pbar"><i style="width:${p.pct}%"></i></div><span>${esc(p.text)}</span>`; cls = "tl-prog"; }
+  else if (summary) mid = `<span>${esc(summary)}</span>${lastDir && platform.isTauri ? `<button class="secondary small" data-a="openDir">${esc(t("tlOpenFolder"))}</button>` : ""}`;
+  else mid = `<span>${esc(sumLine())}</span>`;
+  const key = `${busy ? 1 : 0}|${n ? 1 : 0}|${getLang()}`;
+  if (box.dataset.key !== key) {
+    box.dataset.key = key;
+    box.innerHTML = `<div class="${cls}"></div><span class="tl-btns">${busy
+      ? `<button class="secondary" data-a="stop">${icon("stop")}<span>${esc(t("tlStop"))}</span></button>`
+      : `<button class="primary" data-a="runOne" ${n ? "" : "disabled"} title="${esc(t("tlRunOneTip"))}">${icon("play")}<span>${esc(t("tlRun"))}</span></button>
+       <button class="secondary" data-a="runAll" ${n ? "" : "disabled"} title="${esc(t("tlRunAllTip"))}"><span>${esc(t("tlRunAll"))}</span></button>
+       <button class="secondary" data-a="restore" title="${esc(t("tlRestoreTip"))}">${icon("undo")}<span>${esc(t("tlRestore"))}</span></button>`}</span>`;
+  }
+  const pr = box.querySelector(".tl-prog");
+  if (pr) { pr.className = cls; if (pr.dataset.h !== mid) { pr.innerHTML = mid; pr.dataset.h = mid; } }
+}
+function onFootClick(e) {
+  const b = e.target.closest("[data-a]"); if (!b) return;
+  const a = b.dataset.a;
+  if (a === "runOne") run("one");
+  else if (a === "runAll") run("all");
+  else if (a === "stop") stopFlag = true;
+  else if (a === "openDir") platform.openFolder(lastDir);
+  else if (a === "restore") { const k = state().sel; state().cfg[k] = { ...DEF[k] }; save(); renderForm(); schedulePreview(0); C.toast(t("tlRestored", { n: t(NAME[k]) })); }
+}
+
 // ------------------------------------------------------------------ running
-const STEP = { read: "tlStepRead", scan: "tlStepScan", merge: "tlStepMerge", blank: "tlStepBlank", crop: "tlStepCrop", rotate: "tlStepRotate", number: "tlStepNumber", mark: "tlStepMark", split: "tlStepSplit", save: "tlStepSave" };
+const STEP = { read: "tlStepRead", scan: "tlStepScan", merge: "tlStepMerge", blank: "tlStepBlank", crop: "tlStepCrop", rotate: "tlStepRotate", number: "tlStepNumber", mark: "tlStepMark", save: "tlStepSave" };
 function errText(e) {
   const m = String((e && e.message) || e);
-  const map = { ENCRYPTED: "tlErrEncrypted", BADFILE: "tlErrBad", ALLBLANK: "tlErrAllBlank", RANGE: "tlErrRange", NOTEXT: "tlErrNoText", MISMATCH: "tlErrMismatch" };
+  const map = { ENCRYPTED: "tlErrEncrypted", BADFILE: "tlErrBad", ALLBLANK: "tlErrAllBlank", RANGE: "tlErrRange", NOTEXT: "tlErrNoText", MISMATCH: "tlErrMismatch", NOBOOKMARKS: "tlErrNoBookmarks" };
   if (map[m]) return t(map[m]);
   return t("tlErrOther", { e: m.slice(0, 120) });
 }
-function validate() {
-  const on = enabled();
-  if (!on.length) { C.toast(t("tlNothingOn")); return false; }
-  if (!files.length) { C.toast(t("tlNoFiles")); return false; }
-  const bad = (k) => { state().sel = k; save(); renderSide(); renderForm(); };
-  for (const k of on) {
-    const c = cfgOf(k);
-    if (k === "mark" && !String(c.text).trim()) { bad(k); C.toast(t("tlTextMissing")); return false; }
-    if (c.pages === "range" || (k === "split" && c.mode === "ranges")) {
-      try { E.parseRanges(k === "split" ? c.ranges : c.range, 99999); } catch { bad(k); C.toast(t("tlRangeBad", { n: t(NAME[k]) })); return false; }
-    }
+function validate(list) {
+  const on = enabled(), s = state();
+  if (!list.length) { C.toast(t("tlNoFiles")); return false; }
+  for (const f of list) {
+    const pr = selProblem(f);
+    if (pr) { sel.id = f.id; pv = null; renderFiles(); schedulePreview(0); C.toast(t("tlPgBad", { n: f.name, e: errText({ message: pr }) })); return false; }
   }
-  if (state().on.merge && files.filter((f) => !f.locked && !f.bad).length < 2) { C.toast(t("tlNeedFiles")); return false; }
+  if (!on.length && !s.out.merge && list.every((f) => f.sel.mode === "all")) { C.toast(t("tlNothingToDo")); return false; }
+  if (on.includes("mark") && !String(cfgOf("mark").text).trim()) { s.sel = "mark"; save(); renderStrip(); renderForm(); C.toast(t("tlTextMissing")); return false; }
   return true;
 }
 const safeName = (s) => String(s).replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, " ").trim().slice(0, 150) || "file";
@@ -537,66 +675,59 @@ async function freePath(dir, name) {
   }
   throw new Error("name");
 }
-async function saveOuts(dir, outs) {
-  const names = [];
-  for (const o of outs) {
-    if (platform.isTauri) { const p = await freePath(dir, o.name); await platform.writeBytes(p, o.bytes); names.push(baseName(p)); }
-    else { await platform.writeBytes(safeName(o.name) + ".pdf", o.bytes); names.push(o.name + ".pdf"); }
-  }
-  return names;
+async function saveOut(dir, o) {
+  if (platform.isTauri) { const p = await freePath(dir, o.name); await platform.writeBytes(p, o.bytes); return baseName(p); }
+  await platform.writeBytes(safeName(o.name) + ".pdf", o.bytes); return o.name + ".pdf";
 }
-async function run() {
-  if (busy || !validate()) return;
-  let dir = C.settings.toolsOut || "";
-  if (platform.isTauri && !dir) { dir = (await platform.pickFolder()) || ""; if (!dir) return; C.settings.toolsOut = dir; C.saveSettings(); }
-  const cfg = buildCfg();
-  busy = true; stopFlag = false; summary = ""; lastDir = dir; listOpen = true;
-  for (const f of files) { f.state = f.locked || f.bad ? "fail" : "wait"; f.step = ""; f.outs = []; if (f.locked || f.bad) f.msg = f.locked ? t("tlErrEncrypted") : t("tlUnsupported"); else f.msg = ""; }
+async function run(scope) {
+  if (busy) return;
+  const list = (scope === "one" ? [previewItem()].filter(Boolean) : files).filter((f) => !f.locked && !f.bad);
+  if (!validate(list)) return;
+  let dir = dirNow();
+  if (platform.isTauri && !dir) { dir = (await platform.pickFolder()) || ""; if (!dir) return; C.settings.toolsOut = dir; C.saveSettings(); renderOut(); }
+  const cfg = buildCfg(), out = { merge: state().out.merge, naming: effNaming() };
+  busy = true; stopFlag = false; summary = ""; lastDir = dir;
+  for (const f of files) { f.state = f.locked || f.bad ? "fail" : "wait"; f.step = ""; f.pct = null; f.msg = f.locked ? t("tlErrEncrypted") : f.bad ? t("tlUnsupported") : ""; f.nOut = 0; f.outPages = 0; f.outSize = 0; }
   paintFiles();
-  const step = (f) => (k) => { f.step = t(STEP[k] || "tlRunning"); touch(); };
-  const tick = (f) => { let last = 0; return (i, n) => { const now = Date.now(); if (now - last < 200 && i < n) return; last = now; f.step = `${t("tlStepScan")} ${i}/${n}`; touch(); }; };
-  try {
-    if (cfg.merge) {
-      const group = files.filter((f) => f.state === "wait");
-      for (const f of group) { f.state = "run"; f.step = t("tlStepRead"); }
-      renderFiles();
-      const inputs = [];
-      for (const f of group) { inputs.push({ name: f.name, bytes: await bytesOf(f) }); if (stopFlag) throw new Error("STOPPED"); }
-      group[0].step = t("tlStepMerge"); renderFiles();
-      const merged = await E.mergeInputs(inputs);
-      const outs = await E.processOne(merged, cfg, hooks({ onStep: step(group[0]), onPage: tick(group[0]) }));
-      group[0].step = t("tlStepSave"); renderFiles();
-      const names = await saveOuts(dir, outs);
-      for (const f of group) { f.state = "done"; f.msg = f === group[0] ? pagesWord(outs.reduce((s, o) => s + o.pages, 0)) + " · " + fmtSize(outs.reduce((s, o) => s + o.bytes.length, 0)) : t("tlDone"); }
-      void names;
-    } else {
-      for (const f of files) {
-        if (f.state !== "wait") continue;
-        if (stopFlag) { f.state = "skip"; continue; }
-        f.state = "run"; f.step = t("tlStepRead"); renderFiles();
-        try {
-          const bytes = await bytesOf(f);
-          const outs = await E.processOne({ name: f.name, bytes }, cfg, hooks({ onStep: step(f), onPage: tick(f) }));
-          f.step = t("tlStepSave"); renderFiles();
-          const names = await saveOuts(dir, outs);
-          f.outs = names; f.state = "done";
-          f.msg = outs.length > 1 ? filesWord(outs.length) : pagesWord(outs[0].pages) + " · " + fmtSize(outs[0].bytes.length);
-        } catch (e) {
-          if (String(e && e.message) === "STOPPED") { f.state = "skip"; stopFlag = true; }
-          else { console.warn(e); f.state = "fail"; f.msg = errText(e); }
-        }
-        renderFiles();
-        await new Promise((r) => setTimeout(r, 0));
+  const inputs = list.map((f) => ({ name: f.name, sel: { ...f.sel }, load: () => bytesOf(f) }));
+  let outCount = 0;
+  const h = hooks({
+    onFile: (i, what, mine) => {
+      const f = list[i];
+      if (what === "start") { f.state = "run"; f.step = t("tlStepRead"); f.pct = null; }
+      else if (what === "done") {
+        f.state = "done";
+        if (out.merge) f.msg = i === 0 ? `${pagesWord(f.outPages)} · ${fmtSize(f.outSize)}` : t("tlDone");
+        else f.msg = f.nOut > 1 ? `${filesWord(f.nOut)} · ${pagesWord(f.outPages)}` : `${pagesWord(f.outPages)} · ${fmtSize(f.outSize)}`;
       }
-    }
+      renderFiles();
+    },
+    onStep: (key, i) => { const f = list[i]; if (!f) return; f.step = t(STEP[key] || "tlRunning"); if (key !== "scan") f.pct = null; renderFiles(); },
+    onPage: (i, a, b) => { const f = list[i]; if (!f) return; f.step = `${t("tlStepScan")} ${a}/${b}`; f.pct = (a / b) * 100; renderFiles(); },
+    onOut: async (item, i) => {
+      const f = list[i];
+      f.step = t("tlStepSave"); renderFiles();
+      await saveOut(dir, item);
+      outCount++; f.nOut++; f.outPages += item.pages; f.outSize += item.bytes.length;
+    },
+    onFileError: (i, e) => { const f = list[i]; console.warn(e); f.state = "fail"; f.msg = errText(e); renderFiles(); },
+  });
+  try {
+    await E.runJob(inputs, cfg, out, h);
   } catch (e) {
     const m = String(e && e.message);
-    if (m !== "STOPPED") { console.warn(e); for (const f of files) if (f.state === "run") { f.state = "fail"; f.msg = e.file ? `${e.file}: ${errText(e)}` : errText(e); } }
-    else for (const f of files) if (f.state === "run" || f.state === "wait") f.state = "skip";
+    if (m !== "STOPPED") {
+      console.warn(e);
+      const bad = e && e.index != null ? [list[e.index]] : list.filter((f) => f.state === "run");
+      for (const f of bad) { f.state = "fail"; f.msg = errText(e); }
+      for (const f of list) if (f.state === "run") f.state = "fail", f.msg ||= errText(e);
+    }
   }
+  for (const f of files) if (f.state === "run" || (stopFlag && f.state === "wait" && list.includes(f))) f.state = "skip";
   busy = false;
-  const ok = files.filter((f) => f.state === "done").length, bad = files.filter((f) => f.state === "fail" && !f.locked && !f.bad).length;
+  const ok = list.filter((f) => f.state === "done").length, bad = list.filter((f) => f.state === "fail").length;
   summary = stopFlag ? t("tlStopped") + (ok ? " · " + t("tlFinishedOk", { ok: filesWord(ok) }) : "") : bad ? t("tlFinished", { ok, bad }) : t("tlFinishedOk", { ok: filesWord(ok) });
+  if (outCount && !stopFlag) summary += " · " + t("tlOutCount", { n: filesWord(outCount) });
   stopFlag = false;
   paintFiles();
   C.toast(summary);
