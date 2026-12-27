@@ -292,6 +292,7 @@ export class TextEdits {
     const k = this.#k;
     const keep = this.editor && this.editor.seg.num === num ? this.editor.el : null;
     [...o.box.children].forEach((c) => { if (c !== keep && !(keep && c.contains(keep))) c.remove(); });
+    if (keep) this.#rescaleEditor(o);
     this.#renderImages(num, o, k);
     for (const s of [...(o.segs || []), ...this.#newSegs(num)]) {
       const e = this.edits.get(s.key);
@@ -928,6 +929,18 @@ export class TextEdits {
     c.style.cssText = `position:absolute;left:0;right:0;top:${-up * k}px;bottom:${-down * k}px;background:${bg};pointer-events:none`;
     el.prepend(c);
   }
+  /** The open editor follows a change of the page scale (zoom, fit-to-width after a panel opens) instead of keeping the old size. */
+  #rescaleEditor(o) {
+    const ed = this.editor; if (!ed) return;
+    const { el, seg: s, rec } = ed, k = this.#k, pad = 1.5;
+    if (ed.k === k) return;
+    ed.k = k;
+    el.style.left = (s.D.x0 - pad) * k + "px"; el.style.top = (s.D.y0 - pad) * k + "px";
+    el.style.width = (s.D.x1 - s.D.x0 + 2 * pad) * k + "px"; el.style.height = (s.D.y1 - s.D.y0 + 2 * pad) * k + "px";
+    const c = el.querySelector(".ecover");
+    if (c) { const { up, down } = this.#reach(o, s); c.style.top = -up * k + "px"; c.style.bottom = -down * k + "px"; }
+    this.#styleText(ed.ed, s, rec);
+  }
   /** Grab bars along the frame of a line: dragging them moves the line (Ctrl: a copy). */
   #addEdges(el, s) {
     for (const c of ["t", "b", "l", "r"]) {
@@ -1146,7 +1159,7 @@ export class TextEdits {
     this.#styleText(ed, s, rec);
     el.append(ed);
     o.box.append(el);
-    this.editor = { el, ed, seg: s, rec, existed, before: rec.text };
+    this.editor = { el, ed, seg: s, rec, existed, before: rec.text, k };
     ed.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
         ev.preventDefault();
