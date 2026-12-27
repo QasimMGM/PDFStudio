@@ -23,19 +23,33 @@ export async function enrichItems(page, tc, items, OPS) {
 function markSpaces(items, ol, OPS, page) {
   const gs = [];
   let font = null;       // name of the font the next glyphs are drawn with (as the file names it)
+  // where every glyph starts, in em of the font size: the gap to the glyph drawn before it (null = another line)
+  let x = 0, y = 0, fs = 1, sc = 1, prevEnd = null, prevY = 0, tj = 0;
   for (let k = 0; k < ol.fnArray.length; k++) {
-    if (ol.fnArray[k] === OPS.setFont) {
-      font = null;
-      try { const id = ol.argsArray[k][0]; if (page.commonObjs.has(id)) font = page.commonObjs.get(id)?.name || null; } catch (_) { /* name unknown */ }
+    const fn = ol.fnArray[k], ar = ol.argsArray[k];
+    if (fn === OPS.setFont) {
+      font = null; fs = +ar[1] || 1;
+      try { const id = ar[0]; if (page.commonObjs.has(id)) font = page.commonObjs.get(id)?.name || null; } catch (_) { /* name unknown */ }
       continue;
     }
-    if (ol.fnArray[k] !== OPS.showText) continue;
-    for (const g of ol.argsArray[k][0]) {
-      if (g && g.unicode !== undefined) gs.push({ u: g.unicode.replace(stripRe, ""), sp: !!g.isSpace || /^\s+$/.test(g.unicode), code: g.originalCharCode, font });
+    if (fn === OPS.beginText) { x = 0; y = 0; sc = 1; continue; }
+    if (fn === OPS.setTextMatrix) { const m = ar[0]; if (m) { x = m[4]; y = m[5]; sc = Math.abs(m[0]) || 1; } continue; }
+    if (fn === OPS.moveText || fn === OPS.setLeadingMoveText) { x += ar[0] * sc; y += ar[1] * sc; continue; }
+    if (fn !== OPS.showText) continue;
+    let cx = x, first = true;
+    const gapNext = prevEnd !== null && Math.abs(y - prevY) < 0.6 * fs * sc ? (x - prevEnd) / (fs * sc) : null;
+    tj = 0;
+    for (const g of ar[0]) {
+      if (typeof g === "number") { cx -= g / 1000 * fs * sc; tj += g; continue; }
+      if (g && g.unicode !== undefined) {
+        gs.push({ u: g.unicode.replace(stripRe, ""), sp: !!g.isSpace || /^\s+$/.test(g.unicode), code: g.originalCharCode, font, w: g.width, gap: first ? gapNext : -tj / 1000 });
+        first = false; tj = 0; cx += (g.width || 0) / 1000 * fs * sc;
+      }
     }
+    prevEnd = cx; prevY = y;
   }
   const pairs = [], drawn = [];
-  let gp = 0, last = -1, spFlag = false;
+  let gp = 0, last = -1, spFlag = false, skipped = 0;
   for (let i = 0; i < items.length; i++) {
     let need = items[i].str.replace(stripRe, "").length;
     if (!need) continue;
@@ -44,11 +58,11 @@ function markSpaces(items, ol, OPS, page) {
     while (need > 0) {
       if (gp >= gs.length) return;           // the two lists do not line up: trust nothing on this page
       const g = gs[gp++];
-      if (g.sp) { spFlag = true; continue; }
+      if (g.sp) { spFlag = true; skipped++; continue; }
       if (!started) { if (last >= 0 && spFlag) pairs.push([last, i]); spFlag = false; started = true; }
       need -= g.u.length;
       seq += g.u;
-      used.push(g);
+      used.push({ ...g, sb: skipped }); skipped = 0;
     }
     if (need < 0) return;
     drawn.push([i, seq, used]);
@@ -56,7 +70,7 @@ function markSpaces(items, ol, OPS, page) {
     last = i;
   }
   // the characters of every item in the order the file DRAWS them (left to right) — used to read mixed Arabic/number items exactly
-  for (const [i, seq, used] of drawn) { items[i]._drawn = seq; items[i]._gl = used; }
+  for (const [i, seq, used] of drawn) { items[i]._drawn = seq; items[i]._gl = used; dropFalseSpaces(items[i], used); }
   for (const [a, b] of pairs) {
     (items[a]._sp ||= []).push(items[b]._k);
     (items[b]._sp ||= []).push(items[a]._k);
@@ -135,4 +149,43 @@ function verticalLines(ol, OPS) {
     }
   }
   return out;
+}
+
+/**
+ * pdf.js puts a space into the text where a glyph starts away from the end of the one drawn before it. Word draws some
+ * Arabic letters as zero-width pieces (a piece is placed ahead, the next letter steps back): the net distance between
+ * the two real neighbours is then about zero or negative, the letters touch on the page — and no space glyph is there.
+ * Such a space is removed — only for pieces that are letters (marks sit on their letter and say nothing about the gap after it). Only items whose letters can be matched one to one with the drawn glyphs are touched.
+ */
+function dropFalseSpaces(it, used) {
+  const str = it.str;
+  if (!str || !/[\u0600-\u06FF]/.test(str) || !/\S\s+\S/.test(str.trim())) return;
+  const R = used.slice().reverse();                       // logical order of a right-to-left item
+  const logical = str.replace(stripRe, "");
+  if (R.map((g) => g.u).join("") !== logical) return;
+  if (!R.some((g) => g.w === 0)) return;
+  const bounds = [];                                      // character count before each glyph boundary → glyph index
+  let n = 0;
+  R.forEach((g, j) => { n += g.u.length; bounds[n] = j; });
+  const chars = [...str], out = [];
+  let seen = 0, drop = false;
+  const lead = str.length - str.trimStart().length, end = str.trimEnd().length;
+  let pos = 0;
+  for (const c of chars) {
+    const isSp = /\s/.test(c), inner = pos >= lead && pos < end;
+    pos += c.length;
+    if (!isSp) { if (!/\p{Cf}/u.test(c)) seen++; out.push(c); continue; }
+    if (inner && c === " " && bounds[seen] !== undefined && seen > 0 && seen < n) {
+      const j = bounds[seen];                             // boundary between R[j] and R[j+1]
+      const a = R[j + 1], b = R[j];                       // a is drawn first, b after it
+      if (b.sb === 0 && b.gap !== null && b.gap !== undefined) {
+        let net = null;
+        if (b.w === 0 && /^\p{L}+$/u.test(b.u)) { const nx = R[j - 1]; if (nx && nx.gap != null && !nx.sb) net = b.gap + nx.gap; }
+        else if (a.w === 0 && /^\p{L}+$/u.test(a.u) && a.gap != null) net = a.gap + b.gap;
+        if (net !== null && net < 0.15) { drop = true; continue; }
+      }
+    }
+    out.push(c);
+  }
+  if (drop) it.str = out.join("");
 }
