@@ -640,6 +640,7 @@ function onTextLayer(tab, p) {
 function renderProps() {
   if (mode === "annotate") { AUI.renderProps(); return; }
   if (mode === "edit") { EUI.renderProps(); return; }
+  if (mode === "tools") { TL.renderSide($("propsBody")); return; }
   const body = $("propsBody");
   if (!active) { body.innerHTML = `<div class="empty-note">${esc(t("noDoc"))}</div>`; return; }
   const tab = active;
@@ -751,7 +752,8 @@ function setModeNow(m) {
   if (m !== "edit") { FB.hide(); for (const x of tabs) { x.links?.setActive(false); x.redact?.setActive(false); } }
   mode = m;
   // both side panels were opened for the previous mode's tools: a new mode starts with them closed (its own tools reopen the properties)
-  if (m !== prev) { setSideCollapsed(true); setPropsCollapsed(true); }
+  if (m !== prev) { setSideCollapsed(true); setPropsCollapsed(m !== "tools"); }   // the tools mode needs the panel (preview and operations)
+  applyPropsW();
   for (const x of tabs) x.redact?.setShown(m === "edit" && x === active);
   syncDoc(active);
   for (const x of tabs) { x.ann.setActive(m === "annotate" && x === active); if (m !== "annotate") x.ann.setTool("select"); x.edits.setActive(m === "edit" && x === active); }
@@ -797,6 +799,24 @@ document.querySelector(".side-rail").addEventListener("click", (e) => {
   if (b.dataset.panel === "thumbs" && active) markThumb(active);
 });
 $("btnSideCollapse").addEventListener("click", () => setSideCollapsed(!settings.sideCollapsed));
+// the width of the properties panel: dragged from its inner edge, double-click puts it back to the default of the mode
+const propsKey = () => (mode === "tools" ? "tools" : "std");
+const propsDefW = () => (mode === "tools" ? 340 : 280);
+function applyPropsW() { const w = settings.propsW && settings.propsW[propsKey()]; $("props").style.flexBasis = (w || propsDefW()) + "px"; }
+(() => {
+  const grip = $("propsGrip"); let drag = null;
+  const widthAt = (x) => { const r = $("props").getBoundingClientRect(), rtl = getComputedStyle(document.documentElement).direction === "rtl"; return rtl ? x - r.left : r.right - x; };
+  grip.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; drag = e.pointerId; grip.setPointerCapture(e.pointerId); document.body.classList.add("props-sizing"); e.preventDefault(); });
+  grip.addEventListener("pointermove", (e) => {
+    if (drag !== e.pointerId) return;
+    const max = Math.max(300, Math.min(760, Math.round($("props").parentElement.clientWidth * 0.6)));
+    const w = Math.max(240, Math.min(max, Math.round(widthAt(e.clientX))));
+    (settings.propsW ||= {})[propsKey()] = w; applyPropsW();
+  });
+  const end = (e) => { if (drag !== e.pointerId) return; drag = null; document.body.classList.remove("props-sizing"); saveSettings(); };
+  grip.addEventListener("pointerup", end); grip.addEventListener("pointercancel", end);
+  grip.addEventListener("dblclick", () => { if (settings.propsW) delete settings.propsW[propsKey()]; applyPropsW(); saveSettings(); });
+})();
 function setPropsCollapsed(v) {
   settings.propsCollapsed = v;
   $("props").classList.toggle("collapsed", v);
@@ -1283,6 +1303,7 @@ platform.onFileDrop((refs) => { if (!refs.length) return; if (mode === "tools" &
   setSidePanel(settings.sidePanel || "thumbs");
   setSideCollapsed(!!settings.sideCollapsed);
   setPropsCollapsed(!!settings.propsCollapsed);
+  applyPropsW();
   updateStatus();
   renderProps();
   const files = await platform.startupFiles();

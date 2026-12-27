@@ -33,8 +33,10 @@ export function hasOurMarker(bytes) {
   return false;
 }
 export function isEncrypted(bytes) {
+  // the trailer sits at the end, but in "fast web view" (linearized) files the first trailer is at the start
   const tail = dec.decode(bytes.subarray(Math.max(0, bytes.length - 4096)));
-  return /\/Encrypt\b/.test(tail);
+  const head = dec.decode(bytes.subarray(0, Math.min(bytes.length, 4096)));
+  return /\/Encrypt\b/.test(tail) || /\/Encrypt\b/.test(head);
 }
 
 function pageMapper(page) {

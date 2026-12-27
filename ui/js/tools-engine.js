@@ -13,8 +13,10 @@ export const ORDER = ["blank", "crop", "rotate", "number", "mark"];
 export const PT_CM = 72 / 2.54;
 /** A file locked with a password (the /Encrypt entry is in the trailer, near the end). */
 export function isEncrypted(bytes) {
-  const tail = new TextDecoder("latin1").decode(bytes.subarray(Math.max(0, bytes.length - 4096)));
-  return /\/Encrypt\b/.test(tail);
+  const dec = new TextDecoder("latin1");
+  const tail = dec.decode(bytes.subarray(Math.max(0, bytes.length - 4096)));
+  const head = dec.decode(bytes.subarray(0, Math.min(bytes.length, 4096)));   // linearized files keep a trailer at the start
+  return /\/Encrypt\b/.test(tail) || /\/Encrypt\b/.test(head);
 }
 
 const L1 = (s) => { const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i) & 255; return u; };

@@ -18,12 +18,14 @@ export function init(ctx) { C = ctx; }
 
 // ------------------------------------------------------------------ the tools
 const KEYS = ["blank", "crop", "rotate", "number", "mark"];
+const DEF_TOPDF = { size: "fit" };
 const DEF = {
   blank: { sens: "normal" },
   crop: { mode: "fixed", top: 0, bottom: 0, left: 0, right: 0, margin: 0.5 },
   rotate: { angle: 90 },
   number: { preset: "n", pattern: "{n}", pos: "bc", size: 11, color: "#000000", margin: 1.2, start: 1, digits: "latin", style: "sans", bold: false },
   mark: { text: "", style: "sans", bold: true, size: 64, color: "#8a8a8a", opacity: 30, angle: 45, layout: "center" },
+  toPdf: DEF_TOPDF,
 };
 const DEF_OUT = { merge: false, naming: { mode: "suffix", start: 1 } };
 const STYLES = { sans: { ar: "sans", lat: "sans" }, serif: { ar: "naskh", lat: "serif" }, amiri: { ar: "amiri", lat: "serif" } };
@@ -33,11 +35,11 @@ function state() {
   if (st) return st;
   const s = C.settings.tools || {};
   const out = s.out || {};
-  st = { on: s.on || {}, cfg: s.cfg || {}, sel: KEYS.includes(s.sel) ? s.sel : "rotate", group: ["file", "pages", "page", "content", "compare"].includes(s.group) ? s.group : "pages", out: { merge: !!out.merge, naming: { ...DEF_OUT.naming, ...(out.naming || {}) } } };
+  st = { on: s.on || {}, cfg: s.cfg || {}, sel: KEYS.includes(s.sel) ? s.sel : "rotate", group: ["file", "pages", "page", "content", "compare", "out"].includes(s.group) ? s.group : "pages", out: { merge: !!out.merge, naming: { ...DEF_OUT.naming, ...(out.naming || {}) } } };
   return st;
 }
 const cfgOf = (k) => { const s = state(); return (s.cfg[k] = { ...DEF[k], ...(s.cfg[k] || {}) }); };
-function save() { C.settings.tools = { on: st.on, cfg: st.cfg, sel: st.sel, group: st.group, out: st.out }; C.saveSettings(); }
+function save() { C.settings.tools = { on: st.on, cfg: st.cfg, sel: st.sel, group: st.group, out: st.out }; C.saveSettings(); renderOps(); }
 const enabled = () => E.ORDER.filter((k) => state().on[k]);
 
 /** The settings of tool k in the form the engine wants (every tool works on all the pages of what comes out). */
@@ -74,7 +76,89 @@ function pagesWord(n) {
   return t(n === 1 ? "tlPages1" : "tlPages", { n });
 }
 
+const kindOf = (n) => (/\.pdf$/i.test(n) ? "pdf" : platform.isOfficeName(n) ? "office" : platform.isImageName(n) ? "image" : "");
+const stemOf = (n) => String(n).replace(/\.[^.\\/]+$/, "");
+
+// ---- pictures and Office files become PDF first (the first step of every run)
+function exifOrientation(b) {
+  if (b[0] !== 0xff || b[1] !== 0xd8) return 1;
+  let i = 2;
+  while (i + 4 < b.length) {
+    if (b[i] !== 0xff) return 1;
+    const mk = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+    if (mk === 0xe1 && b[i + 4] === 0x45 && b[i + 5] === 0x78 && b[i + 6] === 0x69 && b[i + 7] === 0x66) {
+      const o = i + 10, le = b[o] === 0x49;
+      const u16 = (p) => (le ? b[p] | (b[p + 1] << 8) : (b[p] << 8) | b[p + 1]);
+      const u32 = (p) => (le ? (b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)) >>> 0 : ((b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]) >>> 0);
+      let ifd = o + u32(o + 4);
+      const n = u16(ifd); ifd += 2;
+      for (let q = 0; q < n; q++) { const e = ifd + q * 12; if (u16(e) === 0x0112) return u16(e + 8) || 1; }
+      return 1;
+    }
+    if (mk === 0xda) return 1;
+    i += 2 + len;
+  }
+  return 1;
+}
+/** One picture → a one-page PDF. size: "fit" (the page is the picture), "a4" or "letter" (the picture is fitted into the page). */
+async function imageToPdf(src, size) {
+  const doc = await PL.PDFDocument.create();
+  const isJpg = src[0] === 0xff && src[1] === 0xd8, isPng = src[0] === 0x89 && src[1] === 0x50 && src[2] === 0x4e;
+  let img;
+  if (isJpg && exifOrientation(src) === 1) img = await doc.embedJpg(src);
+  else if (isPng) img = await doc.embedPng(src);
+  else {
+    // other formats, and photos stored turned: the browser decodes them (and applies the turn)
+    const bmp = await createImageBitmap(new Blob([src]), { imageOrientation: "from-image" });
+    const cv = document.createElement("canvas"); cv.width = bmp.width; cv.height = bmp.height;
+    cv.getContext("2d").drawImage(bmp, 0, 0); bmp.close && bmp.close();
+    const blob = await new Promise((r) => cv.toBlob(r, isJpg ? "image/jpeg" : "image/png", 0.95));
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    img = isJpg ? await doc.embedJpg(bytes) : await doc.embedPng(bytes);
+  }
+  const iw = img.width, ih = img.height;
+  let pw, ph, x = 0, y = 0, w, h;
+  if (size === "a4" || size === "letter") {
+    const [a, b] = size === "a4" ? [595.28, 841.89] : [612, 792];
+    [pw, ph] = iw > ih ? [b, a] : [a, b];
+    const m = 28, k = Math.min((pw - 2 * m) / iw, (ph - 2 * m) / ih);
+    w = iw * k; h = ih * k; x = (pw - w) / 2; y = (ph - h) / 2;
+  } else {
+    const k = Math.min(0.75, 1500 / Math.max(iw, ih));       // 96 pixels per inch, the longest side at most about 21 inches
+    pw = w = iw * k; ph = h = ih * k;
+  }
+  const page = doc.addPage([pw, ph]);
+  page.drawImage(img, { x, y, width: w, height: h });
+  return await doc.save();
+}
+async function convertedBytes(f) {
+  if (f.kind === "image") {
+    const key = cfgOf("toPdf").size;
+    if (f.cb && f.ck === key) return f.cb;
+    const src = f.bytes || await platform.readBytes(f.ref);
+    try { f.cb = await imageToPdf(src, key); } catch (e) { console.warn(e); throw new Error("CONV:IMAGE"); }
+    f.ck = key; return f.cb;
+  }
+  if (f.cb) return f.cb;
+  if (!platform.isTauri || !(f.ref && f.ref.path)) throw new Error("CONV:UNSUPPORTED");
+  try { f.cb = await platform.convertOffice(f.ref.path); } catch (e) { throw new Error("CONV:" + String((e && e.message) || e || "")); }
+  return f.cb;
+}
+/** The words for a failed conversion (null when the error is not one). */
+function convMsg(e, name) {
+  const m = String((e && e.message) || e);
+  if (!m.startsWith("CONV:")) return null;
+  const c = m.slice(5), f = name;
+  if (c.startsWith("NO_APP:")) return t("officeNoApp", { f, app: c.slice(7) });
+  if (c === "PASSWORD") return t("officePassword", { f });
+  if (c === "EMPTY") return t("officeEmpty", { f });
+  if (c === "TIMEOUT") return t("officeTimeout", { f });
+  if (c === "UNSUPPORTED") return t("officeNeedsApp", { f });
+  if (c === "IMAGE") return t("tlErrImage", { f });
+  return t("officeFailed", { f, e: c.replace(/^FAILED:/, "") });
+}
 async function bytesOf(f) {
+  if (f.kind === "image" || f.kind === "office") return convertedBytes(f);
   if (f.bytes) return f.bytes;
   return platform.readBytes(f.ref);
 }
@@ -85,14 +169,16 @@ async function addItems(list) {
     if (!size && x.ref && x.ref.path) size = (await platform.fileInfo(x.ref.path))?.size || 0;
     else if (!size && x.ref && x.ref.file) size = x.ref.file.size;
     else if (!size && x.bytes) size = x.bytes.length;
-    const f = { id: ++seq, name: /\.pdf$/i.test(x.name) ? x.name : x.name + ".pdf", ref: x.ref || null, bytes: x.bytes || null, size, pages: null, locked: false, bad: false, hasOutline: false, sel: { mode: "all", n: 10, level: 1, range: "" }, state: "wait", step: "", pct: null, msg: "" };
+    const kind = kindOf(x.name) || "pdf";
+    const f = { id: ++seq, kind, name: kind !== "pdf" || /\.pdf$/i.test(x.name) ? x.name : x.name + ".pdf", outName: kind !== "pdf" ? stemOf(x.name) + ".pdf" : null, ref: x.ref || null, bytes: x.bytes || null, size, pages: null, locked: false, bad: false, hasOutline: false, sel: { mode: "all", n: 10, level: 1, range: "" }, state: "wait", step: "", pct: null, msg: "" };
     files.push(f); added++;
   }
   if (added) { summary = ""; renderFiles(); countPages(); schedulePreview(); }
   return added;
 }
 export async function addRefs(refs) {
-  const pdfs = refs.filter((r) => /\.pdf$/i.test(r.name));
+  const pdfs = refs.filter((r) => kindOf(r.name));
+  if (pdfs.length < refs.length) C.toast(t("tlIgnored", { n: refs.length - pdfs.length }));
   if (!pdfs.length) return;
   await addItems(pdfs.map((r) => ({ name: r.name, ref: r.path ? { path: r.path, name: r.name } : { file: r.file, name: r.name } })));
 }
@@ -104,11 +190,13 @@ async function countPages() {
     for (const f of files) {
       if (f.pages != null || f.bad || f.locked) continue;
       try {
+        if (f.kind !== "pdf" && !f.cb) { f.state = "run"; f.step = t("tlConverting"); f.pct = null; renderFiles(); }
         const bytes = await bytesOf(f);
+        if (f.state === "run") { f.state = "wait"; f.step = ""; }
         if (E.isEncrypted(bytes)) { f.locked = true; f.msg = t("tlErrEncrypted"); }
         else { const d = await PL.PDFDocument.load(bytes, { updateMetadata: false }); f.pages = d.getPageCount(); f.hasOutline = d.catalog.has(PL.PDFName.of("Outlines")); }
         if (!f.size) f.size = bytes.length;
-      } catch (e) { console.warn(e); f.bad = true; f.msg = t("tlUnsupported"); }
+      } catch (e) { console.warn(e); f.bad = true; if (f.state === "run") { f.state = "wait"; f.step = ""; } f.msg = convMsg(e, f.name) || t("tlUnsupported"); }
       renderFiles();
       await new Promise((r) => setTimeout(r, 0));
     }
@@ -191,30 +279,15 @@ export function bind() {
   const v = $("toolsView");
   v.innerHTML = `
     <div class="tl-wrap">
-      <div class="tl-upper">
-        <section class="tl-files" id="tlFiles"></section>
-        <section class="tl-prev" id="tlPrev">
-          <div class="tl-stage"><div class="tl-scroll" id="tlScroll" dir="ltr"><canvas id="tlCanvas"></canvas></div><div class="tl-info" id="tlInfo"></div></div>
-          <div class="tl-nav" id="tlNav"></div>
-        </section>
-      </div>
-      <section class="tl-lower">
-        <div class="tl-strip" id="tlStrip"></div>
-        <div class="tl-cols"><div class="tl-set" id="tlSet"></div><div class="tl-outp" id="tlOutp"></div></div>
-        <div class="tl-foot" id="tlFoot"></div>
+      <section class="tl-files" id="tlFiles"></section>
+      <section class="tl-tools">
+        <div class="tl-sbar"><div class="tl-strip" id="tlStrip"></div></div>
+        <div class="tl-body"><div class="tl-set" id="tlSet"></div><div class="tl-outp" id="tlOutp" hidden></div></div>
       </section>
     </div>`;
   built = true;
-  const fitPrev = () => {
-    const up = v.querySelector(".tl-upper"), pr = $("tlPrev"); if (!up || !pr) return;
-    const h = up.clientHeight - 20 - 40;
-    pr.style.width = Math.max(300, Math.min(Math.round(up.clientWidth * 0.5), Math.round(h * 0.74))) + "px";
-  };
-  if (typeof ResizeObserver !== "undefined") new ResizeObserver(fitPrev).observe(v.querySelector(".tl-upper"));
-  fitPrev();
   const strip = $("tlStrip");
   strip.addEventListener("click", onStripClick);
-  strip.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.matches(".tl-tb")) { e.preventDefault(); e.target.click(); } });
   const set = $("tlSet");
   set.addEventListener("input", onField);
   set.addEventListener("change", (e) => { if (!onTickChange(e)) onField(e); });
@@ -226,20 +299,7 @@ export function bind() {
   const op = $("tlOutp");
   op.addEventListener("input", onOutField);
   op.addEventListener("change", onOutField);
-  op.addEventListener("click", onOutClick);
-  $("tlFoot").addEventListener("click", onFootClick);
-  $("tlNav").addEventListener("click", onNav);
-  const sc = $("tlScroll");
-  sc.addEventListener("wheel", (e) => {
-    e.preventDefault();
-    const r = sc.getBoundingClientRect();
-    setZoom(zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12), { x: e.clientX - r.left, y: e.clientY - r.top });
-  }, { passive: false });
-  let pan = null;
-  sc.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; pan = { x: e.clientX, y: e.clientY, l: sc.scrollLeft, t: sc.scrollTop }; sc.setPointerCapture(e.pointerId); sc.classList.add("pan"); e.preventDefault(); });
-  sc.addEventListener("pointermove", (e) => { if (!pan) return; sc.scrollLeft = pan.l - (e.clientX - pan.x); sc.scrollTop = pan.t - (e.clientY - pan.y); });
-  const endPan = () => { pan = null; sc.classList.remove("pan"); };
-  sc.addEventListener("pointerup", endPan); sc.addEventListener("pointercancel", endPan);
+  op.addEventListener("click", (e) => { onFootClick(e); onOutClick(e); });
   const fb = $("tlFiles");
   fb.addEventListener("click", onFilesClick);
   fb.addEventListener("change", onFilesField);
@@ -289,7 +349,63 @@ export function bind() {
 }
 export function enter() { if (!built) bind(); render(); schedulePreview(); }
 export const isBusy = () => busy;
-export function render() { if (!built) return; renderGroups(); renderTools(); renderOut(); renderFiles(); renderFoot(); }
+export function render() { if (!built) return; renderGroups(); renderTools(); renderFiles(); renderOps(); }
+
+
+// ---- the properties panel (the side panel of the program) shows the preview of the chosen file and the operations that will run
+/** Called by the program when the properties panel is drawn in the tools mode. */
+export function renderSide(body) {
+  if (!built) bind();
+  if (body.querySelector("#tlSide")) { renderOps(); return; }
+  body.innerHTML = `<div class="tl-side" id="tlSide">
+    <section class="tl-prev" id="tlPrev">
+      <div class="tl-stage"><div class="tl-scroll" id="tlScroll" dir="ltr"><canvas id="tlCanvas"></canvas></div><div class="tl-info" id="tlInfo"></div></div>
+      <div class="tl-nav" id="tlNav"></div>
+    </section>
+    <section class="tl-ops" id="tlOps"></section>
+  </div>`;
+  $("tlNav").addEventListener("click", onNav);
+  const sc = $("tlScroll");
+  sc.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = sc.getBoundingClientRect();
+    setZoom(zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12), { x: e.clientX - r.left, y: e.clientY - r.top });
+  }, { passive: false });
+  let pan = null;
+  sc.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; pan = { x: e.clientX, y: e.clientY, l: sc.scrollLeft, t: sc.scrollTop }; sc.setPointerCapture(e.pointerId); sc.classList.add("pan"); e.preventDefault(); });
+  sc.addEventListener("pointermove", (e) => { if (!pan) return; sc.scrollLeft = pan.l - (e.clientX - pan.x); sc.scrollTop = pan.t - (e.clientY - pan.y); });
+  const endPan = () => { pan = null; sc.classList.remove("pan"); };
+  sc.addEventListener("pointerup", endPan); sc.addEventListener("pointercancel", endPan);
+  // the panel can be resized: the preview follows its size
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => { clearTimeout(rsTimer); rsTimer = setTimeout(() => { if (pv && pv.shown && $("tlCanvas")) repaint(); }, 150); }).observe(sc);
+  renderOps();
+  schedulePreview(0);
+}
+let rsTimer = 0;
+/** One line about the options of tool k, for the list of operations. */
+function optsSummary(k) {
+  const c = cfgOf(k), cm = t("tlCm");
+  if (k === "blank") return `${t("tlSens")}: ${t({ strict: "tlSensStrict", normal: "tlSensNormal", loose: "tlSensLoose" }[c.sens] || "tlSensNormal")}`;
+  if (k === "rotate") return t({ 90: "tlRotR", "-90": "tlRotL", 180: "tlRot180" }[c.angle] || "tlRotR");
+  if (k === "crop") return c.mode === "auto" ? `${t("tlCropAuto")} · ${t("tlKeep")} ${c.margin} ${cm}` : `${t("tlTop")} ${c.top} · ${t("tlBottom")} ${c.bottom} · ${t("tlLeft")} ${c.left} · ${t("tlRight")} ${c.right} ${cm}`;
+  if (k === "number") return `${t({ n: "tlPatN", dash: "tlPatDash", total: "tlPatTotal", word: "tlPatWord", custom: "tlPatCustom" }[c.preset] || "tlPatN")} · ${t("tlSize")} ${c.size} · ${t("tlStart")} ${c.start}`;
+  if (k === "mark") return `${String(c.text || "").trim() ? "«" + String(c.text).trim().slice(0, 24) + "»" : t("tlTextMissing")} · ${t(c.layout === "tile" ? "tlLayTile" : "tlLayCenter")} · ${c.opacity}%`;
+  return "";
+}
+function renderOps() {
+  const box = $("tlOps"); if (!box) return;
+  const on = enabled(), s = state();
+  const dir = platform.isTauri ? (dirNow() || t("tlNoFolder")) : t("tlBrowserOut");
+  const conv = files.filter((f) => f.kind && f.kind !== "pdf");
+  const items = [];
+  if (conv.length) items.push([t("tlToPdf"), `${filesWord(conv.length)}${conv.some((f) => f.kind === "image") ? " · " + t("tlImgPage") + ": " + t({ fit: "tlSizeFit", a4: "tlSizeA4", letter: "tlSizeLetter" }[cfgOf("toPdf").size] || "tlSizeFit") : ""}`]);
+  for (const k of on) items.push([t(TNM[k]), optsSummary(k)]);
+  const list = items.length
+    ? `<ol class="tl-oplist">${items.map(([n, d], i) => `<li><span class="n">${i + 1}</span><div><b>${esc(n)}</b><span class="d" dir="auto">${esc(d)}</span></div></li>`).join("")}</ol>`
+    : `<div class="tl-opnone">${esc(t("tlNoTools"))}</div>`;
+  box.innerHTML = `<h3>${esc(t("tlOpsTitle"))}</h3>${list}
+    <div class="tl-opout"><b>${esc(t("tlGOut"))}</b><span class="d" dir="auto">${esc(t(s.out.merge ? "tlOutMergeLong" : "tlOutSepLong"))} · ${esc(dir)}</span></div>`;
+}
 
 // ---- the five buttons (groups); the tools of the open group are rows below, each with its own tick box and options
 const GROUPS = [
@@ -298,6 +414,7 @@ const GROUPS = [
   { id: "page", name: "tlGPage", tools: ["enhance", "mark", "header", "number"] },
   { id: "content", name: "tlGContent", tools: ["fromPdf", "extract", "ocr", "translate"] },
   { id: "compare", name: "tlGCompare", tools: [] },
+  { id: "out", name: "tlGOut", tools: [] },
 ];
 const TNM = { rotate: "tlNmRotate", blank: "tlNmBlank", crop: "tlNmCrop", number: "tlNmNumber", mark: "tlNmMark",
   toPdf: "tlToPdf", flatten: "tlFlatten", protect: "tlProtect", unprotect: "tlUnprotect", meta: "tlMeta", resize: "tlResize", arrange: "tlArrange",
@@ -305,17 +422,13 @@ const TNM = { rotate: "tlNmRotate", blank: "tlNmBlank", crop: "tlNmCrop", number
 /** Tools that cannot be ticked together (ticking one unticks the other). */
 const EXCL = [["protect", "unprotect"]];
 const groupOf = (k) => GROUPS.find((g) => g.tools.includes(k));
-const countOn = (g) => g.tools.filter((k) => state().on[k] && KEYS.includes(k)).length;
 function renderGroups() {
   const s = state();
-  $("tlStrip").innerHTML = GROUPS.map((g) => {
-    const n = countOn(g);
-    return `<div class="tl-tb${g.id === s.group ? " open" : ""}${n ? " on" : ""}" data-group="${g.id}" role="button" tabindex="0" aria-pressed="${g.id === s.group}"><span class="nm">${esc(t(g.name))}</span>${n ? `<span class="tl-n">${n}</span>` : ""}</div>`;
-  }).join("");
+  $("tlStrip").innerHTML = GROUPS.map((g) => `<button type="button" class="tl-gb${g.id === s.group ? " active" : ""}" data-group="${g.id}" aria-pressed="${g.id === s.group}">${esc(t(g.name))}</button>`).join("");
 }
 function onStripClick(e) {
   if (busy) return;
-  const it = e.target.closest(".tl-tb[data-group]");
+  const it = e.target.closest("[data-group]");
   if (!it) return;
   const s = state(); s.group = it.dataset.group; save(); renderGroups(); renderTools();
 }
@@ -330,6 +443,7 @@ function optsHtml(k) {
   const seg = (f, opts, re = false) => `<div class="tl-seg" ${d} data-f="${f}" ${re ? 'data-re="1"' : ""}>${opts.map(([v, l]) => `<button type="button" data-v="${esc(v)}" class="${String(c[f]) === String(v) ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`;
   const color = (f) => `<input type="color" ${d} data-f="${f}" value="${esc(c[f])}">`;
   const font = () => lab(t("tlFontStyle"), select("style", [["sans", t("tlFsSans")], ["serif", t("tlFsSerif")], ["amiri", t("tlFsAmiri")]])) + `<label class="tl-chk"><input type="checkbox" ${d} data-f="bold" data-t="b" ${c.bold ? "checked" : ""}>${esc(t("tlBold"))}</label>`;
+  if (k === "toPdf") return lab(t("tlImgPage"), select("size", [["fit", t("tlSizeFit")], ["a4", "A4"], ["letter", "Letter"]]));
   if (k === "blank") return lab(t("tlSens"), select("sens", [["strict", t("tlSensStrict")], ["normal", t("tlSensNormal")], ["loose", t("tlSensLoose")]]));
   if (k === "rotate") return lab(t("tlAngle"), select("angle", [[90, t("tlRotR")], [-90, t("tlRotL")], [180, t("tlRot180")]]));
   if (k === "crop") {
@@ -355,12 +469,16 @@ function optsHtml(k) {
 }
 function rowHtml2(k) {
   const s = state(), name = esc(t(TNM[k]));
+  if (k === "toPdf") return `<div class="tl-trow auto" data-k="toPdf"><span class="tl-tcb"><span class="tl-tnm">${name}</span></span><div class="tl-opts"><span class="tl-auto">${esc(t("tlAutoNote"))}</span>${optsHtml("toPdf")}</div></div>`;
   if (!KEYS.includes(k)) return `<div class="tl-trow soon" data-k="${k}"><label class="tl-tcb"><input type="checkbox" disabled><span class="tl-tnm">${name}</span></label><span class="tl-soon">${esc(t("tlSoon"))}</span></div>`;
   return `<div class="tl-trow${s.on[k] ? " on" : ""}${s.sel === k ? " cur" : ""}" data-k="${k}"><label class="tl-tcb"><input type="checkbox" data-on="${k}" ${s.on[k] ? "checked" : ""}><span class="tl-tnm">${name}</span></label><div class="tl-opts">${optsHtml(k)}</div></div>`;
 }
 function renderTools() {
   if (!built) return;
   const g = GROUPS.find((x) => x.id === state().group) || GROUPS[1];
+  const isOut = g.id === "out";
+  $("tlSet").hidden = isOut; $("tlOutp").hidden = !isOut;
+  if (isOut) { renderOut(); return; }
   $("tlSet").innerHTML = g.tools.length ? g.tools.map(rowHtml2).join("") : `<div class="tl-empty">${esc(t("tlCompareSoon"))}</div>`;
 }
 function renderRow(k) { const r = $("tlSet").querySelector(`.tl-trow[data-k="${k}"]`); if (r) r.outerHTML = rowHtml2(k); }
@@ -378,6 +496,7 @@ function onField(e) {
   let v = el.type === "checkbox" ? el.checked : el.value;
   if (el.dataset.t === "n") { v = parseFloat(v); if (!Number.isFinite(v)) return; }
   c[f] = v;
+  if (k === "toPdf") { if (e.type === "change") { save(); pv = null; schedulePreview(60); } return; }
   if (f === "opacity") { const u = el.parentElement.querySelector(".tl-unit"); if (u) u.textContent = v + "%"; }
   const isText = el.type === "text" || el.type === "number" || el.type === "range" || el.type === "color";
   if (e.type === "change" || isText) save();
@@ -406,7 +525,7 @@ function onTickChange(e) {
   const r = el.closest(".tl-trow"); if (r) r.classList.toggle("on", el.checked);
   s.sel = k; save();
   $("tlSet").querySelectorAll(".tl-trow").forEach((x) => x.classList.toggle("cur", x.dataset.k === k));
-  renderGroups(); renderFoot(); schedulePreview(60);
+  schedulePreview(60);
   return true;
 }
 
@@ -416,22 +535,23 @@ const dirNow = () => C.settings.toolsOut || "";
 const effNaming = () => { const nm = state().out.naming; return { ...nm, text: nm.text ?? t("tlDefSuffix") }; };
 function exampleName() {
   const f = files.find((x) => x.id === sel.id) || files[0];
-  const stem = f ? f.name : t("tlExampleName");
+  const stem = f ? f.outName || f.name : t("tlExampleName");
   return E.outName(stem, effNaming(), 0, null, words()) + ".pdf";
 }
 function renderOut() {
   if (!built) return;
   const o = state().out, nm = o.naming, tauri = platform.isTauri;
   const NM = [["none", t("tlNmNone")], ["prefix", t("tlNmPrefix")], ["suffix", t("tlNmSuffix")], ["seq", t("tlNmSeq")]];
-  $("tlOutp").innerHTML = `
-    <div class="tl-title small">${esc(t("tlOutTitle"))}</div>
+  $("tlOutp").innerHTML = `<div class="tl-outgrid"><div class="tl-outopts">
     ${row(t("tlOutType"), `<div class="tl-seg" data-o="merge">${[[0, t("tlOutSep")], [1, t("tlOutMerge")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${(o.merge ? 1 : 0) === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`)}
     ${row(t("tlCompress"), `<div class="tl-seg">${[["none", t("tlCmpNone")], ["low", t("tlCmpLow")], ["mid", t("tlCmpMid")], ["high", t("tlCmpHigh")]].map(([v, l]) => `<button type="button" class="${v === "none" ? "active" : ""}" ${v === "none" ? "" : "disabled"}>${esc(l)}</button>`).join("")}</div><span class="tl-soon">${esc(t("tlSoon"))}</span>`)}
     ${row(t("tlNaming"), `<select data-o="nmode">${NM.map(([v, l]) => `<option value="${v}" ${nm.mode === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`
       + (nm.mode === "prefix" || nm.mode === "suffix" ? `<input type="text" data-o="ntext" value="${esc(effNaming().text)}" dir="auto" placeholder="${esc(t("tlNmWord"))}">`
         : nm.mode === "seq" ? `<input type="number" data-o="nstart" min="0" max="99999" step="1" value="${esc(nm.start)}" title="${esc(t("tlNmStart"))}"><span class="tl-unit">${esc(t("tlNmStart"))}</span>` : "") )}
     <div class="tl-ex" id="tlEx" dir="auto">${esc(t("tlExample"))}: <span dir="auto">${esc(exampleName())}</span></div>
-    ${row(t("tlOutFolder"), tauri ? `<input type="text" readonly id="tlDirIn" class="tl-dirin" dir="ltr" value="${esc(dirNow())}" placeholder="${esc(t("tlNoFolder"))}" title="${esc(dirNow())}"><button class="secondary small" data-oa="pickOut">${esc(t("tlAddDir"))}</button><button class="secondary small" data-oa="clearOut" ${dirNow() ? "" : "disabled"}>${esc(t("tlDelDir"))}</button>` : `<span class="tl-unit">${esc(t("tlBrowserOut"))}</span>`)}`;
+    ${row(t("tlOutFolder"), tauri ? `<input type="text" readonly id="tlDirIn" class="tl-dirin" dir="ltr" value="${esc(dirNow())}" placeholder="${esc(t("tlNoFolder"))}" title="${esc(dirNow())}"><button class="secondary small" data-oa="pickOut">${esc(t("tlAddDir"))}</button><button class="secondary small" data-oa="clearOut" ${dirNow() ? "" : "disabled"}>${esc(t("tlDelDir"))}</button>` : `<span class="tl-unit">${esc(t("tlBrowserOut"))}</span>`)}
+    </div><div class="tl-foot" id="tlFoot"></div></div>`;
+  renderFoot(); renderOps();
 }
 function updateExample() { const ex = $("tlEx"); if (ex) ex.innerHTML = `${esc(t("tlExample"))}: <span dir="auto">${esc(exampleName())}</span>`; }
 function onOutField(e) {
@@ -490,7 +610,9 @@ function applyAnchor() {
   if (sc && a) { sc.scrollLeft = a.fx * sc.scrollWidth - a.x; sc.scrollTop = a.fy * sc.scrollHeight - a.y; }
 }
 async function paintBytes(bytes, tok) {
-  const cv = $("tlCanvas"), sc = cv.parentElement;
+  const cv = $("tlCanvas");
+  if (!cv) return;
+  const sc = cv.parentElement;
   const task = loadDocument(bytes.slice());
   const pdf = await task.promise;
   try {
@@ -507,6 +629,7 @@ async function paintBytes(bytes, tok) {
     off.width = Math.ceil(vp.width); off.height = Math.ceil(vp.height);
     await page.render({ canvasContext: off.getContext("2d"), viewport: vp }).promise;
     if (tok !== pvTok) return;
+    if (!cv.isConnected) return;
     cv.width = off.width; cv.height = off.height;
     cv.style.width = Math.round(v0.width * css) + "px"; cv.style.height = Math.round(v0.height * css) + "px";
     cv.getContext("2d").drawImage(off, 0, 0);
@@ -517,7 +640,7 @@ async function paintBytes(bytes, tok) {
 function navHtml(item, info) {
   const zoomBtns = `<span class="tl-zoom"><button data-z="-1" title="${esc(t("tlZoomOut"))}" aria-label="${esc(t("tlZoomOut"))}">${icon("minus")}</button><span id="tlZoomV">${Math.round(zoom * 100)}%</span><button data-z="1" title="${esc(t("tlZoomIn"))}" aria-label="${esc(t("tlZoomIn"))}">${icon("plus")}</button><button data-z="0" class="txt" title="${esc(t("tlZoomFit"))}">${esc(t("tlZoomFit"))}</button></span>`;
   if (!info) return `<span class="tl-pn"></span>${zoomBtns}`;
-  return `<button data-n="-1" title="${esc(t("tlPrevPrev"))}" ${info.prev ? "" : "disabled"}>${icon("next")}</button><span class="tl-pn">${esc(info.label)}</span><button data-n="1" title="${esc(t("tlPrevNext"))}" ${info.next ? "" : "disabled"}>${icon("prev")}</button>${zoomBtns}`;
+  return `<button data-n="-1" title="${esc(t("tlPrevPrev"))}" ${info.prev ? "" : "disabled"}>${icon("next")}</button><span class="tl-pn" title="${esc(info.label)}">${esc(info.label)}</span><button data-n="1" title="${esc(t("tlPrevNext"))}" ${info.next ? "" : "disabled"}>${icon("prev")}</button>${zoomBtns}`;
 }
 /** Blank pages of the shown file (0-based) under the chosen sensitivity, and the pages that stay. */
 function blankSplit(p) {
@@ -526,19 +649,25 @@ function blankSplit(p) {
   p.an.forEach((a, i) => (a && a.ink < lim ? blank : kept).push(i));
   return { blank, kept };
 }
+const setNav = (h) => { const n = $("tlNav"); if (n) n.innerHTML = h; };
 async function drawPreview() {
   if (!built || !$("toolsView") || $("toolsView").hidden) return;
-  const tok = ++pvTok, k = state().sel, nav = $("tlNav");
+  const nav = $("tlNav");
+  if (!nav) return;                                   // the properties panel is not showing the preview
+  const tok = ++pvTok;
+  // the preview shows what the tools that are switched on do to the page (the watermark waits for its text)
+  const act = enabled(), blankOn = act.includes("blank"), cfgs = {};
+  for (const x of act) if (x !== "blank" && !(x === "mark" && !String(cfgOf("mark").text).trim())) cfgs[x] = runCfg(x);
   const item = previewItem();
   if (pv) pv.shown = null;
-  if (!item) { setInfo(t("tlPrevEmpty"), false); nav.innerHTML = ""; return; }
+  if (!item) { setInfo(t("tlPrevEmpty"), false); setNav(""); return; }
   try {
     const p = await ensurePv(item);
     if (tok !== pvTok) return;
     let src = null, info = null;
-    if (k === "blank") {
+    if (blankOn) {
       if (!p.an) {
-        nav.innerHTML = navHtml(item, null);
+        setNav(navHtml(item, null));
         setInfo(t("tlBlankScan"), false);
         p.anP ||= analyze(p.bytes, { stop: () => pv !== p, onPage: (i, n) => { if (pv === p && pvTok === p.scanTok && i % 8 === 0) setInfo(`${t("tlBlankScan")} ${i}/${n}`, false); } });
         p.scanTok = tok;
@@ -547,7 +676,7 @@ async function drawPreview() {
       }
       const { blank, kept } = blankSplit(p);
       p.kept = kept;
-      if (!kept.length) { nav.innerHTML = navHtml(item, null); setInfo(t("tlErrAllBlank"), false); return; }
+      if (!kept.length) { setNav(navHtml(item, null)); setInfo(t("tlErrAllBlank"), false); return; }
       if (!kept.includes(p.page)) p.page = kept.find((x) => x >= p.page) ?? kept[kept.length - 1];
       const pos = kept.indexOf(p.page);
       const note = blank.length ? t("tlBlankNav", { k: blank.length, p: blank.map((x) => x + 1).join(t("tlSep")) }) : t("tlBlankNone");
@@ -559,13 +688,13 @@ async function drawPreview() {
       src = p.page;
       info = { label: t("tlPrevPage", { p: p.page + 1, n: p.n }), prev: p.page > 0, next: p.page < p.n - 1 };
     }
-    const out = await E.previewPage(p.doc, p.bytes, src, k === "blank" ? {} : { [k]: runCfg(k) }, hooks());
+    const out = await E.previewPage(p.doc, p.bytes, src, cfgs, hooks());
     if (tok !== pvTok) return;
     await paintBytes(out, tok);
     if (tok !== pvTok) return;
     p.shown = out;
     setInfo("", true);
-    nav.innerHTML = navHtml(item, info);
+    setNav(navHtml(item, info));
   } catch (e) {
     if (tok !== pvTok) return;
     const m = String(e && e.message || e);
@@ -579,7 +708,7 @@ function onNav(e) {
   const b = e.target.closest("button[data-n]");
   if (!b || !pv) return;
   const d = +b.dataset.n;
-  if (pv.kept && state().sel === "blank") { const pos = pv.kept.indexOf(pv.page); pv.page = pv.kept[Math.max(0, Math.min(pv.kept.length - 1, pos + d))]; }
+  if (pv.kept && enabled().includes("blank")) { const pos = pv.kept.indexOf(pv.page); pv.page = pv.kept[Math.max(0, Math.min(pv.kept.length - 1, pos + d))]; }
   else pv.page += d;
   schedulePreview(0);
 }
@@ -599,6 +728,7 @@ function statusHtml(f) {
   if (f.state === "fail") return `<span class="tl-st bad" title="${esc(f.msg)}">${icon("warn")}<span class="tx">${esc(f.msg || t("tlFail"))}</span></span>`;
   if (f.locked || f.bad) return `<span class="tl-st bad" title="${esc(f.msg)}">${icon("warn")}<span class="tx">${esc(f.msg)}</span></span>`;
   if (f.state === "skip") return `<span class="tl-st"><span class="tx">${esc(t("tlSkipped"))}</span></span>`;
+  if (f.kind && f.kind !== "pdf") return `<span class="tl-st conv" title="${esc(t("tlWillConvertTip"))}"><span class="tx">${esc(t("tlWillConvert"))}</span></span>`;
   return `<span class="tl-st"></span>`;
 }
 function pgHtml(f) {
@@ -658,6 +788,7 @@ function paintFiles() {
   const l = box.querySelector(".tl-list"); if (l) l.scrollTop = top;
   updateExample();
   renderFoot();
+  renderOps();
 }
 async function onFilesClick(e) {
   const b = e.target.closest("[data-a]");
@@ -671,7 +802,7 @@ async function onFilesClick(e) {
     return;
   }
   const a = b.dataset.a;
-  if (a === "addFiles") { const refs = await platform.pickPdfFiles({ pdfOnly: true }); if (refs && refs.length) await addRefs(refs); }
+  if (a === "addFiles") { const refs = await platform.pickPdfFiles({ tools: true }); if (refs && refs.length) await addRefs(refs); }
   else if (a === "addDir") await addFolder();
   else if (a === "addOpen") addFromOpen();
   else if (a === "clear") { files = []; pv = null; summary = ""; renderFiles(); schedulePreview(0); }
@@ -730,14 +861,14 @@ function progText() {
   const finished = done + bad;
   return { pct: n ? Math.round((finished / n) * 100) : 0, text: t("tlProgress", { i: Math.min(n, finished + 1), n, step: cur ? cur.step || t("tlRunning") : "" }) };
 }
-/** The summary / progress text is changed in place; the buttons are only rebuilt when they really change (so a click on one is never lost to a redraw). */
+/** The progress / result text is changed in place; the buttons are only rebuilt when they really change (so a click on one is never lost to a redraw). */
 function renderFoot() {
   const box = $("tlFoot"); if (!box) return;
   const n = files.length;
-  let mid, cls = "tl-prog sum";
-  if (busy) { const p = progText(); mid = `<div class="tl-pbar"><i style="width:${p.pct}%"></i></div><span>${esc(p.text)}</span>`; cls = "tl-prog"; }
+  let mid = "", cls = "tl-prog";
+  if (busy) { const p = progText(); mid = `<div class="tl-pbar"><i style="width:${p.pct}%"></i></div><span>${esc(p.text)}</span>`; }
   else if (summary) mid = `<span>${esc(summary)}</span>${lastDir && platform.isTauri ? `<button class="secondary small" data-a="openDir">${esc(t("tlOpenFolder"))}</button>` : ""}`;
-  else mid = `<span>${esc(sumLine())}</span>`;
+  else mid = `<span>${esc(files.length ? "" : t("tlSumNone"))}</span>`;
   const key = `${busy ? 1 : 0}|${n ? 1 : 0}|${getLang()}`;
   if (box.dataset.key !== key) {
     box.dataset.key = key;
@@ -757,13 +888,14 @@ function onFootClick(e) {
   else if (a === "runAll") run("all");
   else if (a === "stop") stopFlag = true;
   else if (a === "openDir") platform.openFolder(lastDir);
-  else if (a === "restore") { const g = GROUPS.find((x) => x.id === state().group); const ks = g.tools.filter((k) => KEYS.includes(k)); if (!ks.length) return; for (const k of ks) state().cfg[k] = { ...DEF[k] }; save(); renderTools(); schedulePreview(0); C.toast(t("tlRestored", { n: t(g.name) })); }
+  else if (a === "restore") { if (busy) return; state().on = {}; save(); renderTools(); schedulePreview(0); C.toast(t("tlAllOff")); }
 }
 
 // ------------------------------------------------------------------ running
 const STEP = { read: "tlStepRead", scan: "tlStepScan", merge: "tlStepMerge", blank: "tlStepBlank", crop: "tlStepCrop", rotate: "tlStepRotate", number: "tlStepNumber", mark: "tlStepMark", save: "tlStepSave" };
 function errText(e) {
   const m = String((e && e.message) || e);
+  if (m.startsWith("CONV:")) return convMsg(e, "");
   const map = { ENCRYPTED: "tlErrEncrypted", BADFILE: "tlErrBad", ALLBLANK: "tlErrAllBlank", RANGE: "tlErrRange", NOTEXT: "tlErrNoText", MISMATCH: "tlErrMismatch", NOBOOKMARKS: "tlErrNoBookmarks" };
   if (map[m]) return t(map[m]);
   return t("tlErrOther", { e: m.slice(0, 120) });
@@ -775,7 +907,7 @@ function validate(list) {
     const pr = selProblem(f);
     if (pr) { sel.id = f.id; pv = null; renderFiles(); schedulePreview(0); C.toast(t("tlPgBad", { n: f.name, e: errText({ message: pr }) })); return false; }
   }
-  if (!on.length && !s.out.merge && list.every((f) => f.sel.mode === "all")) { C.toast(t("tlNothingToDo")); return false; }
+  if (!on.length && !s.out.merge && list.every((f) => f.sel.mode === "all" && f.kind === "pdf")) { C.toast(t("tlNothingToDo")); return false; }
   if (on.includes("mark") && !String(cfgOf("mark").text).trim()) { s.group = "page"; s.sel = "mark"; save(); renderGroups(); renderTools(); C.toast(t("tlTextMissing")); return false; }
   return true;
 }
@@ -803,7 +935,7 @@ async function run(scope) {
   busy = true; stopFlag = false; summary = ""; lastDir = dir;
   for (const f of files) { f.state = f.locked || f.bad ? "fail" : "wait"; f.step = ""; f.pct = null; f.msg = f.locked ? t("tlErrEncrypted") : f.bad ? t("tlUnsupported") : ""; f.nOut = 0; f.outPages = 0; f.outSize = 0; }
   paintFiles();
-  const inputs = list.map((f) => ({ name: f.name, sel: { ...f.sel }, load: () => bytesOf(f) }));
+  const inputs = list.map((f) => ({ name: f.outName || f.name, sel: { ...f.sel }, load: () => bytesOf(f) }));
   let outCount = 0;
   const h = hooks({
     onFile: (i, what, mine) => {

@@ -9,6 +9,9 @@ function baseName(p) { return String(p).split(/[\\/]/).pop(); }
 /** Word / Excel / PowerPoint files that are converted to PDF by the installed Microsoft Office. */
 export const OFFICE_EXT = ["docx", "doc", "rtf", "odt", "xlsx", "xls", "xlsm", "ods", "csv", "pptx", "ppt", "pps", "odp"];
 export const isOfficeName = (n) => OFFICE_EXT.includes(String(n).split(".").pop().toLowerCase());
+/** Pictures that the tools turn into PDF pages. */
+export const IMAGE_EXT = ["jpg", "jpeg", "png", "webp", "bmp", "gif"];
+export const isImageName = (n) => IMAGE_EXT.includes(String(n).split(".").pop().toLowerCase());
 
 /** Convert an Office file (by path) to PDF bytes. Rejects with a short code: NO_APP:<name>, PASSWORD, EMPTY, TIMEOUT, UNSUPPORTED, FAILED:<text>. */
 export async function convertOffice(path) {
@@ -23,7 +26,10 @@ export async function pickPdfFiles(opts = {}) {
     const res = await T.dialog.open({
       multiple: true,
       directory: false,
-      filters: opts.pdfOnly ? [{ name: "PDF", extensions: ["pdf", "PDF"] }] : [
+      filters: opts.pdfOnly ? [{ name: "PDF", extensions: ["pdf", "PDF"] }] : opts.tools ? [
+        { name: "PDF / Office / Images", extensions: ["pdf", ...OFFICE_EXT, ...IMAGE_EXT] },
+        { name: "PDF", extensions: ["pdf", "PDF"] },
+      ] : [
         { name: "PDF / Office", extensions: ["pdf", ...OFFICE_EXT] },
         { name: "PDF", extensions: ["pdf", "PDF"] },
       ],
@@ -35,6 +41,8 @@ export async function pickPdfFiles(opts = {}) {
   return new Promise((resolve) => {
     const input = document.getElementById("fileInput");
     input.value = "";
+    if (!input.dataset.acc) input.dataset.acc = input.accept;
+    input.accept = opts.tools ? input.dataset.acc + "," + IMAGE_EXT.map((x) => "." + x).join(",") + ",image/*" : input.dataset.acc;
     input.onchange = () => resolve([...input.files].map((f) => ({ name: f.name, file: f })));
     input.click();
   });
