@@ -18,9 +18,6 @@ export function init(ctx) { C = ctx; }
 
 // ------------------------------------------------------------------ the tools
 const KEYS = ["blank", "crop", "rotate", "number", "mark"];
-const ICON = { blank: "page", crop: "crop", rotate: "rotR", number: "hash", mark: "droplet" };
-const NAME = { blank: "tlBlank", crop: "tlCrop", rotate: "tlRotate", number: "tlNumber", mark: "tlMark" };
-const DESC = { blank: "tlDescBlank", crop: "tlDescCrop", rotate: "tlDescRotate", number: "tlDescNumber", mark: "tlDescMark" };
 const DEF = {
   blank: { sens: "normal" },
   crop: { mode: "fixed", top: 0, bottom: 0, left: 0, right: 0, margin: 0.5 },
@@ -36,11 +33,11 @@ function state() {
   if (st) return st;
   const s = C.settings.tools || {};
   const out = s.out || {};
-  st = { on: s.on || {}, cfg: s.cfg || {}, sel: KEYS.includes(s.sel) ? s.sel : "crop", out: { merge: !!out.merge, naming: { ...DEF_OUT.naming, ...(out.naming || {}) } } };
+  st = { on: s.on || {}, cfg: s.cfg || {}, sel: KEYS.includes(s.sel) ? s.sel : "rotate", group: ["file", "pages", "page", "content", "compare"].includes(s.group) ? s.group : "pages", out: { merge: !!out.merge, naming: { ...DEF_OUT.naming, ...(out.naming || {}) } } };
   return st;
 }
 const cfgOf = (k) => { const s = state(); return (s.cfg[k] = { ...DEF[k], ...(s.cfg[k] || {}) }); };
-function save() { C.settings.tools = { on: st.on, cfg: st.cfg, sel: st.sel, out: st.out }; C.saveSettings(); }
+function save() { C.settings.tools = { on: st.on, cfg: st.cfg, sel: st.sel, group: st.group, out: st.out }; C.saveSettings(); }
 const enabled = () => E.ORDER.filter((k) => state().on[k]);
 
 /** The settings of tool k in the form the engine wants (every tool works on all the pages of what comes out). */
@@ -76,7 +73,6 @@ function pagesWord(n) {
   if (getLang() === "ar") return t(n === 1 ? "tlPages1" : n === 2 ? "tlPages2" : n >= 3 && n <= 10 ? "tlPagesFew" : "tlPages", { n });
   return t(n === 1 ? "tlPages1" : "tlPages", { n });
 }
-const keyOf = (f) => (f.ref && f.ref.path) || `${f.name}|${f.size}`;
 
 async function bytesOf(f) {
   if (f.bytes) return f.bytes;
@@ -90,7 +86,6 @@ async function addItems(list) {
     else if (!size && x.ref && x.ref.file) size = x.ref.file.size;
     else if (!size && x.bytes) size = x.bytes.length;
     const f = { id: ++seq, name: /\.pdf$/i.test(x.name) ? x.name : x.name + ".pdf", ref: x.ref || null, bytes: x.bytes || null, size, pages: null, locked: false, bad: false, hasOutline: false, sel: { mode: "all", n: 10, level: 1, range: "" }, state: "wait", step: "", pct: null, msg: "" };
-    if (files.some((q) => keyOf(q) === keyOf(f))) continue;
     files.push(f); added++;
   }
   if (added) { summary = ""; renderFiles(); countPages(); schedulePreview(); }
@@ -210,13 +205,24 @@ export function bind() {
       </section>
     </div>`;
   built = true;
+  const fitPrev = () => {
+    const up = v.querySelector(".tl-upper"), pr = $("tlPrev"); if (!up || !pr) return;
+    const h = up.clientHeight - 20 - 40;
+    pr.style.width = Math.max(300, Math.min(Math.round(up.clientWidth * 0.5), Math.round(h * 0.74))) + "px";
+  };
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(fitPrev).observe(v.querySelector(".tl-upper"));
+  fitPrev();
   const strip = $("tlStrip");
   strip.addEventListener("click", onStripClick);
   strip.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target.matches(".tl-tb")) { e.preventDefault(); e.target.click(); } });
   const set = $("tlSet");
   set.addEventListener("input", onField);
-  set.addEventListener("change", onField);
-  set.addEventListener("click", onSegClick);
+  set.addEventListener("change", (e) => { if (!onTickChange(e)) onField(e); });
+  set.addEventListener("click", (e) => {
+    onSegClick(e);
+    const r = e.target.closest(".tl-trow[data-k]");
+    if (r && KEYS.includes(r.dataset.k) && !e.target.closest("input[data-on]")) touchTool(r.dataset.k);
+  });
   const op = $("tlOutp");
   op.addEventListener("input", onOutField);
   op.addEventListener("change", onOutField);
@@ -283,84 +289,125 @@ export function bind() {
 }
 export function enter() { if (!built) bind(); render(); schedulePreview(); }
 export const isBusy = () => busy;
-export function render() { if (!built) return; renderStrip(); renderForm(); renderOut(); renderFiles(); renderFoot(); }
+export function render() { if (!built) return; renderGroups(); renderTools(); renderOut(); renderFiles(); renderFoot(); }
 
-// ---- the row of tools: each button has a power switch (the tool takes part in the run) and a name (opens its options)
-function renderStrip() {
+// ---- the five buttons (groups); the tools of the open group are rows below, each with its own tick box and options
+const GROUPS = [
+  { id: "file", name: "tlGFile", tools: ["toPdf", "flatten", "protect", "unprotect", "meta"] },
+  { id: "pages", name: "tlGPages", tools: ["resize", "arrange", "rotate", "blank", "crop"] },
+  { id: "page", name: "tlGPage", tools: ["enhance", "mark", "header", "number"] },
+  { id: "content", name: "tlGContent", tools: ["fromPdf", "extract", "ocr", "translate"] },
+  { id: "compare", name: "tlGCompare", tools: [] },
+];
+const TNM = { rotate: "tlNmRotate", blank: "tlNmBlank", crop: "tlNmCrop", number: "tlNmNumber", mark: "tlNmMark",
+  toPdf: "tlToPdf", flatten: "tlFlatten", protect: "tlProtect", unprotect: "tlUnprotect", meta: "tlMeta", resize: "tlResize", arrange: "tlArrange",
+  enhance: "tlEnhance", header: "tlHeader", fromPdf: "tlFromPdf", extract: "tlExtract", ocr: "tlOcr", translate: "tlTranslate" };
+/** Tools that cannot be ticked together (ticking one unticks the other). */
+const EXCL = [["protect", "unprotect"]];
+const groupOf = (k) => GROUPS.find((g) => g.tools.includes(k));
+const countOn = (g) => g.tools.filter((k) => state().on[k] && KEYS.includes(k)).length;
+function renderGroups() {
   const s = state();
-  $("tlStrip").innerHTML = KEYS.map((k) => {
-    const on = !!s.on[k], op = s.sel === k;
-    return `<div class="tl-tb${on ? " on" : ""}${op ? " open" : ""}" data-tool="${k}" role="button" tabindex="0" aria-pressed="${op}">
-      <button type="button" class="tl-pw" data-pw="${k}" title="${esc(t(on ? "tlPwOff" : "tlPwOn"))}" aria-label="${esc(t(on ? "tlPwOff" : "tlPwOn"))}" aria-pressed="${on}">${icon("power")}</button>
-      ${icon(ICON[k])}<span class="nm">${esc(t(NAME[k]))}</span></div>`;
+  $("tlStrip").innerHTML = GROUPS.map((g) => {
+    const n = countOn(g);
+    return `<div class="tl-tb${g.id === s.group ? " open" : ""}${n ? " on" : ""}" data-group="${g.id}" role="button" tabindex="0" aria-pressed="${g.id === s.group}"><span class="nm">${esc(t(g.name))}</span>${n ? `<span class="tl-n">${n}</span>` : ""}</div>`;
   }).join("");
 }
 function onStripClick(e) {
   if (busy) return;
-  const s = state();
-  const pw = e.target.closest("[data-pw]");
-  if (pw) { const k = pw.dataset.pw; s.on[k] = !s.on[k]; if (s.on[k]) s.sel = k; save(); renderStrip(); renderForm(); renderFoot(); schedulePreview(); return; }
-  const it = e.target.closest(".tl-tb[data-tool]");
+  const it = e.target.closest(".tl-tb[data-group]");
   if (!it) return;
-  s.sel = it.dataset.tool; save(); renderStrip(); renderForm(); schedulePreview();
+  const s = state(); s.group = it.dataset.group; save(); renderGroups(); renderTools();
 }
 
-// ---- the options of the open tool
 const row = (label, inner, cls = "") => `<div class="tl-fr ${cls}"><span class="tl-lbl">${esc(label)}</span><div class="tl-in">${inner}</div></div>`;
-function formHtml(k) {
-  const c = cfgOf(k);
-  const num = (f, min, max, step = 1, unit = "") => `<input type="number" data-f="${f}" data-t="n" min="${min}" max="${max}" step="${step}" value="${esc(c[f])}">${unit ? `<span class="tl-unit">${esc(unit)}</span>` : ""}`;
-  const select = (f, opts, re = true) => `<select data-f="${f}" ${re ? 'data-re="1"' : ""}>${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(c[f]) === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
-  const seg = (f, opts) => `<div class="tl-seg" data-f="${f}">${opts.map(([v, l]) => `<button type="button" data-v="${esc(v)}" class="${String(c[f]) === String(v) ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`;
-  const text = (f, ph = "") => `<input type="text" data-f="${f}" placeholder="${esc(ph)}" value="${esc(c[f])}" dir="auto">`;
-  const color = (f) => `<input type="color" data-f="${f}" value="${esc(c[f])}">`;
-  const fontRows = () => row(t("tlFontStyle"), select("style", [["sans", t("tlFsSans")], ["serif", t("tlFsSerif")], ["amiri", t("tlFsAmiri")]], false) + `<label class="tl-chk"><input type="checkbox" data-f="bold" data-t="b" ${c.bold ? "checked" : ""}>${esc(t("tlBold"))}</label>`);
-  let body = "";
-  if (k === "blank") body = row(t("tlSens"), select("sens", [["strict", t("tlSensStrict")], ["normal", t("tlSensNormal")], ["loose", t("tlSensLoose")]]));
-  else if (k === "crop") {
-    body = row(t("tlCropMode"), seg("mode", [["fixed", t("tlCropFixed")], ["auto", t("tlCropAuto")]]).replace('class="tl-seg"', 'class="tl-seg" data-re="1"'));
-    body += c.mode === "auto" ? row(t("tlKeep"), num("margin", 0, 5, 0.1, t("tlCm")))
-      : row(t("tlTop"), num("top", 0, 30, 0.1, t("tlCm"))) + row(t("tlBottom"), num("bottom", 0, 30, 0.1, t("tlCm"))) + row(t("tlLeft"), num("left", 0, 30, 0.1, t("tlCm"))) + row(t("tlRight"), num("right", 0, 30, 0.1, t("tlCm")));
-  } else if (k === "rotate") {
-    body = row(t("tlAngle"), select("angle", [[90, t("tlRotR")], [-90, t("tlRotL")], [180, t("tlRot180")]], false));
-  } else if (k === "number") {
-    const grid = ["tl", "tc", "tr", "bl", "bc", "br"].map((p) => `<button type="button" data-v="${p}" class="${c.pos === p ? "active" : ""}"></button>`).join("");
-    body = row(t("tlPattern"), select("preset", [["n", t("tlPatN")], ["dash", t("tlPatDash")], ["total", t("tlPatTotal")], ["word", t("tlPatWord")], ["custom", t("tlPatCustom")]]))
-      + (c.preset === "custom" ? row(t("tlPatCustom"), `<input type="text" data-f="pattern" value="${esc(c.pattern)}" dir="auto" placeholder="${esc(t("tlPatCustomHint"))}">`) : "")
-      + row(t("tlPosition"), `<div class="tl-pos tl-seg" data-f="pos" dir="ltr">${grid}</div>`)
-      + row(t("tlSize"), num("size", 5, 72, 1)) + row(t("tlColor"), color("color")) + row(t("tlMargin"), num("margin", 0, 10, 0.1, t("tlCm")))
-      + row(t("tlStart"), num("start", 0, 99999, 1)) + row(t("tlDigits"), select("digits", [["latin", t("tlDigLatin")], ["indic", t("tlDigIndic")]], false)) + fontRows();
-  } else if (k === "mark") {
-    body = row(t("tlText"), text("text", t("tlTextHint")))
-      + fontRows() + row(t("tlSize"), num("size", 8, 400, 1)) + row(t("tlColor"), color("color"))
-      + row(t("tlOpacity"), `<input type="range" data-f="opacity" data-t="n" min="5" max="100" step="5" value="${esc(c.opacity)}"><span class="tl-unit" id="tlOpV">${esc(c.opacity)}%</span>`)
-      + row(t("tlAngleDeg"), num("angle", -180, 180, 5)) + row(t("tlLayout"), seg("layout", [["center", t("tlLayCenter")], ["tile", t("tlLayTile")]]));
+const lab = (txt, inner) => `<label class="tl-ol"><span>${esc(txt)}</span>${inner}</label>`;
+/** The options of tool k, in a line (they wrap to more lines when needed). */
+function optsHtml(k) {
+  const c = cfgOf(k), d = `data-k="${k}"`;
+  const num = (f, min, max, step = 1, unit = "") => `<input type="number" ${d} data-f="${f}" data-t="n" min="${min}" max="${max}" step="${step}" value="${esc(c[f])}">${unit ? `<span class="tl-unit">${esc(unit)}</span>` : ""}`;
+  const select = (f, opts, re = false) => `<select ${d} data-f="${f}" ${re ? 'data-re="1"' : ""}>${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(c[f]) === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+  const seg = (f, opts, re = false) => `<div class="tl-seg" ${d} data-f="${f}" ${re ? 'data-re="1"' : ""}>${opts.map(([v, l]) => `<button type="button" data-v="${esc(v)}" class="${String(c[f]) === String(v) ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`;
+  const color = (f) => `<input type="color" ${d} data-f="${f}" value="${esc(c[f])}">`;
+  const font = () => lab(t("tlFontStyle"), select("style", [["sans", t("tlFsSans")], ["serif", t("tlFsSerif")], ["amiri", t("tlFsAmiri")]])) + `<label class="tl-chk"><input type="checkbox" ${d} data-f="bold" data-t="b" ${c.bold ? "checked" : ""}>${esc(t("tlBold"))}</label>`;
+  if (k === "blank") return lab(t("tlSens"), select("sens", [["strict", t("tlSensStrict")], ["normal", t("tlSensNormal")], ["loose", t("tlSensLoose")]]));
+  if (k === "rotate") return lab(t("tlAngle"), select("angle", [[90, t("tlRotR")], [-90, t("tlRotL")], [180, t("tlRot180")]]));
+  if (k === "crop") {
+    return lab(t("tlCropMode"), seg("mode", [["fixed", t("tlCropFixed")], ["auto", t("tlCropAuto")]], true))
+      + (c.mode === "auto" ? lab(t("tlKeep"), num("margin", 0, 5, 0.1, t("tlCm")))
+        : lab(t("tlTop"), num("top", 0, 30, 0.1)) + lab(t("tlBottom"), num("bottom", 0, 30, 0.1)) + lab(t("tlLeft"), num("left", 0, 30, 0.1)) + lab(t("tlRight"), num("right", 0, 30, 0.1)) + `<span class="tl-unit">${esc(t("tlCm"))}</span>`);
   }
-  return `<div class="tl-title">${icon(ICON[k])}<span>${esc(t(NAME[k]))}</span><span class="tl-state${state().on[k] ? " on" : ""}">${esc(t(state().on[k] ? "tlStateOn" : "tlStateOff"))}</span></div>
-    <p class="tl-desc">${esc(t(DESC[k]))}</p>${body}`;
+  if (k === "number") {
+    const grid = ["tl", "tc", "tr", "bl", "bc", "br"].map((p) => `<button type="button" data-v="${p}" class="${c.pos === p ? "active" : ""}"></button>`).join("");
+    return lab(t("tlPattern"), select("preset", [["n", t("tlPatN")], ["dash", t("tlPatDash")], ["total", t("tlPatTotal")], ["word", t("tlPatWord")], ["custom", t("tlPatCustom")]], true))
+      + (c.preset === "custom" ? `<input type="text" ${d} data-f="pattern" value="${esc(c.pattern)}" dir="auto" placeholder="${esc(t("tlPatCustomHint"))}">` : "")
+      + lab(t("tlPosition"), `<div class="tl-pos tl-seg" ${d} data-f="pos" dir="ltr">${grid}</div>`)
+      + lab(t("tlSize"), num("size", 5, 72, 1)) + lab(t("tlColor"), color("color")) + lab(t("tlMargin"), num("margin", 0, 10, 0.1, t("tlCm")))
+      + lab(t("tlStart"), num("start", 0, 99999, 1)) + lab(t("tlDigits"), select("digits", [["latin", t("tlDigLatin")], ["indic", t("tlDigIndic")]])) + font();
+  }
+  if (k === "mark") {
+    return lab(t("tlText"), `<input type="text" ${d} data-f="text" placeholder="${esc(t("tlTextHint"))}" value="${esc(c.text)}" dir="auto">`)
+      + font() + lab(t("tlSize"), num("size", 8, 400, 1)) + lab(t("tlColor"), color("color"))
+      + lab(t("tlOpacity"), `<input type="range" ${d} data-f="opacity" data-t="n" min="5" max="100" step="5" value="${esc(c.opacity)}"><span class="tl-unit">${esc(c.opacity)}%</span>`)
+      + lab(t("tlAngleDeg"), num("angle", -180, 180, 5)) + seg("layout", [["center", t("tlLayCenter")], ["tile", t("tlLayTile")]]);
+  }
+  return "";
 }
-function renderForm() { if (built) $("tlSet").innerHTML = formHtml(state().sel); }
+function rowHtml2(k) {
+  const s = state(), name = esc(t(TNM[k]));
+  if (!KEYS.includes(k)) return `<div class="tl-trow soon" data-k="${k}"><label class="tl-tcb"><input type="checkbox" disabled><span class="tl-tnm">${name}</span></label><span class="tl-soon">${esc(t("tlSoon"))}</span></div>`;
+  return `<div class="tl-trow${s.on[k] ? " on" : ""}${s.sel === k ? " cur" : ""}" data-k="${k}"><label class="tl-tcb"><input type="checkbox" data-on="${k}" ${s.on[k] ? "checked" : ""}><span class="tl-tnm">${name}</span></label><div class="tl-opts">${optsHtml(k)}</div></div>`;
+}
+function renderTools() {
+  if (!built) return;
+  const g = GROUPS.find((x) => x.id === state().group) || GROUPS[1];
+  $("tlSet").innerHTML = g.tools.length ? g.tools.map(rowHtml2).join("") : `<div class="tl-empty">${esc(t("tlCompareSoon"))}</div>`;
+}
+function renderRow(k) { const r = $("tlSet").querySelector(`.tl-trow[data-k="${k}"]`); if (r) r.outerHTML = rowHtml2(k); }
+function touchTool(k) {
+  const s = state();
+  if (s.sel === k) return;
+  s.sel = k; save();
+  $("tlSet").querySelectorAll(".tl-trow").forEach((r) => r.classList.toggle("cur", r.dataset.k === k));
+  schedulePreview(60);
+}
 function onField(e) {
   const el = e.target.closest("[data-f]");
-  if (!el || el.classList.contains("tl-seg")) return;
-  const k = state().sel, c = cfgOf(k), f = el.dataset.f;
+  if (!el || el.classList.contains("tl-seg") || !el.dataset.k) return;
+  const k = el.dataset.k, c = cfgOf(k), f = el.dataset.f;
   let v = el.type === "checkbox" ? el.checked : el.value;
   if (el.dataset.t === "n") { v = parseFloat(v); if (!Number.isFinite(v)) return; }
   c[f] = v;
-  if (f === "opacity") { const o = $("tlOpV"); if (o) o.textContent = v + "%"; }
+  if (f === "opacity") { const u = el.parentElement.querySelector(".tl-unit"); if (u) u.textContent = v + "%"; }
   const isText = el.type === "text" || el.type === "number" || el.type === "range" || el.type === "color";
   if (e.type === "change" || isText) save();
-  if (e.type === "change" && el.dataset.re) renderForm();
+  touchTool(k);
+  if (e.type === "change" && el.dataset.re) renderRow(k);
   if (e.type === "change" || isText) schedulePreview(isText && e.type === "input" ? 220 : 60);
 }
 function onSegClick(e) {
   const b = e.target.closest(".tl-seg button[data-v]");
   if (!b) return;
-  const seg = b.closest(".tl-seg"), k = state().sel;
+  const seg = b.closest(".tl-seg"), k = seg.dataset.k;
+  if (!k) return;
   cfgOf(k)[seg.dataset.f] = b.dataset.v;
-  save();
-  if (seg.dataset.re) renderForm(); else { seg.querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b)); }
+  save(); touchTool(k);
+  if (seg.dataset.re) renderRow(k); else seg.querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
   schedulePreview(60);
+}
+function onTickChange(e) {
+  const el = e.target.closest("input[data-on]");
+  if (!el || busy) return false;
+  const k = el.dataset.on, s = state();
+  s.on[k] = el.checked;
+  if (el.checked) {
+    for (const pair of EXCL) if (pair.includes(k)) for (const o of pair) if (o !== k && s.on[o]) { s.on[o] = false; renderRow(o); C.toast(t("tlExclusive", { a: t(TNM[k]), b: t(TNM[o]) })); }
+  }
+  const r = el.closest(".tl-trow"); if (r) r.classList.toggle("on", el.checked);
+  s.sel = k; save();
+  $("tlSet").querySelectorAll(".tl-trow").forEach((x) => x.classList.toggle("cur", x.dataset.k === k));
+  renderGroups(); renderFoot(); schedulePreview(60);
+  return true;
 }
 
 // ---- the options of the output
@@ -469,8 +516,8 @@ async function paintBytes(bytes, tok) {
 /** The line under the preview: arrows, "page x of y", zoom. info = {label, prev, next} (the arrows are on while the preview can move). */
 function navHtml(item, info) {
   const zoomBtns = `<span class="tl-zoom"><button data-z="-1" title="${esc(t("tlZoomOut"))}" aria-label="${esc(t("tlZoomOut"))}">${icon("minus")}</button><span id="tlZoomV">${Math.round(zoom * 100)}%</span><button data-z="1" title="${esc(t("tlZoomIn"))}" aria-label="${esc(t("tlZoomIn"))}">${icon("plus")}</button><button data-z="0" class="txt" title="${esc(t("tlZoomFit"))}">${esc(t("tlZoomFit"))}</button></span>`;
-  if (!info) return `<span class="tl-pn">${esc(item.name)}</span>`;
-  return `<button data-n="-1" title="${esc(t("tlPrevPrev"))}" ${info.prev ? "" : "disabled"}>${icon("next")}</button><span class="tl-pn">${esc(info.label)} · ${esc(item.name)}</span><button data-n="1" title="${esc(t("tlPrevNext"))}" ${info.next ? "" : "disabled"}>${icon("prev")}</button>${zoomBtns}`;
+  if (!info) return `<span class="tl-pn"></span>${zoomBtns}`;
+  return `<button data-n="-1" title="${esc(t("tlPrevPrev"))}" ${info.prev ? "" : "disabled"}>${icon("next")}</button><span class="tl-pn">${esc(info.label)}</span><button data-n="1" title="${esc(t("tlPrevNext"))}" ${info.next ? "" : "disabled"}>${icon("prev")}</button>${zoomBtns}`;
 }
 /** Blank pages of the shown file (0-based) under the chosen sensitivity, and the pages that stay. */
 function blankSplit(p) {
@@ -673,7 +720,7 @@ function addFromOpen() {
 function sumLine() {
   const s = state(), on = enabled();
   if (!files.length) return t("tlSumNone");
-  const tools = on.length ? on.map((k) => t(NAME[k])).join(" + ") : t("tlNoTools");
+  const tools = on.length ? on.map((k) => t(TNM[k])).join(" + ") : t("tlNoTools");
   const dir = platform.isTauri ? (dirNow() || t("tlNoFolder")) : t("tlBrowserOut");
   return t("tlSumLine", { tools, files: filesWord(files.length), mode: t(s.out.merge ? "tlOutMergeLong" : "tlOutSepLong"), dir });
 }
@@ -710,7 +757,7 @@ function onFootClick(e) {
   else if (a === "runAll") run("all");
   else if (a === "stop") stopFlag = true;
   else if (a === "openDir") platform.openFolder(lastDir);
-  else if (a === "restore") { const k = state().sel; state().cfg[k] = { ...DEF[k] }; save(); renderForm(); schedulePreview(0); C.toast(t("tlRestored", { n: t(NAME[k]) })); }
+  else if (a === "restore") { const g = GROUPS.find((x) => x.id === state().group); const ks = g.tools.filter((k) => KEYS.includes(k)); if (!ks.length) return; for (const k of ks) state().cfg[k] = { ...DEF[k] }; save(); renderTools(); schedulePreview(0); C.toast(t("tlRestored", { n: t(g.name) })); }
 }
 
 // ------------------------------------------------------------------ running
@@ -729,7 +776,7 @@ function validate(list) {
     if (pr) { sel.id = f.id; pv = null; renderFiles(); schedulePreview(0); C.toast(t("tlPgBad", { n: f.name, e: errText({ message: pr }) })); return false; }
   }
   if (!on.length && !s.out.merge && list.every((f) => f.sel.mode === "all")) { C.toast(t("tlNothingToDo")); return false; }
-  if (on.includes("mark") && !String(cfgOf("mark").text).trim()) { s.sel = "mark"; save(); renderStrip(); renderForm(); C.toast(t("tlTextMissing")); return false; }
+  if (on.includes("mark") && !String(cfgOf("mark").text).trim()) { s.group = "page"; s.sel = "mark"; save(); renderGroups(); renderTools(); C.toast(t("tlTextMissing")); return false; }
   return true;
 }
 const safeName = (s) => String(s).replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, " ").trim().slice(0, 150) || "file";
