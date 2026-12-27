@@ -9,6 +9,8 @@ import { icon } from "./icons.js";
 import { loadDocument } from "./viewer.js";
 import * as platform from "./platform.js";
 import * as E from "./tools-engine.js";
+import * as FS from "./fontsrc.js";
+import { exportExtras } from "./tools-export.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -17,19 +19,29 @@ let C = null;
 export function init(ctx) { C = ctx; }
 
 // ------------------------------------------------------------------ the tools
-const KEYS = ["blank", "crop", "rotate", "number", "mark"];
+const KEYS = ["blank", "crop", "rotate", "number", "mark", "flatten", "resize", "arrange", "header", "meta", "fromPdf", "extract"];
+/** Tools that make other files (pictures, text) from the finished PDF instead of changing it. */
+const EXPORTS = ["fromPdf", "extract"];
 const DEF_TOPDF = { size: "fit" };
 const DEF = {
   blank: { sens: "normal" },
   crop: { mode: "fixed", top: 0, bottom: 0, left: 0, right: 0, margin: 0.5 },
   rotate: { angle: 90 },
-  number: { preset: "n", pattern: "{n}", pos: "bc", size: 11, color: "#000000", margin: 1.2, start: 1, digits: "latin", style: "sans", bold: false },
-  mark: { text: "", style: "sans", bold: true, size: 64, color: "#8a8a8a", opacity: 30, angle: 45, layout: "center" },
+  number: { preset: "n", pattern: "{n}", pos: "bc", size: 11, color: "#000000", marginV: 1.2, marginH: 1.2, start: 1, digits: "latin", style: "sans", font: "", bold: false, italic: false },
+  mark: { kind: "text", imgName: "", imgSize: 40, text: "", style: "sans", font: "", italic: false, bold: true, size: 64, color: "#8a8a8a", opacity: 30, angle: 45, layout: "center" },
+  flatten: {},
+  resize: { size: "a4", ori: "auto", fit: "fit" },
+  arrange: { mode: "reverse", rtl: true, border: false },
+  header: { head: "", headAlign: "c", foot: "", footAlign: "c", size: 10, color: "#555555", marginV: 1, marginH: 1.5, digits: "latin", style: "sans", font: "", bold: false, italic: false },
+  meta: { title: "", author: "", subject: "", keywords: "" },
+  fromPdf: { fmt: "png", dpi: 150, keepPdf: false },
+  extract: { fmt: "png", min: 50, keepPdf: false },
   toPdf: DEF_TOPDF,
 };
 const DEF_OUT = { merge: false, naming: { mode: "suffix", start: 1 } };
 const STYLES = { sans: { ar: "sans", lat: "sans" }, serif: { ar: "naskh", lat: "serif" }, amiri: { ar: "amiri", lat: "serif" } };
 
+let markImg = null;                  // the watermark picture {name, bytes, type:"png"|"jpg"} (kept in memory only)
 let st = null;                       // {on:{}, cfg:{}, sel, out}
 function state() {
   if (st) return st;
@@ -38,9 +50,14 @@ function state() {
   st = { on: s.on || {}, cfg: s.cfg || {}, sel: KEYS.includes(s.sel) ? s.sel : "rotate", group: ["file", "pages", "page", "content", "compare", "out"].includes(s.group) ? s.group : "pages", out: { merge: !!out.merge, naming: { ...DEF_OUT.naming, ...(out.naming || {}) } } };
   return st;
 }
-const cfgOf = (k) => { const s = state(); return (s.cfg[k] = { ...DEF[k], ...(s.cfg[k] || {}) }); };
+const cfgOf = (k) => {
+  const s = state(), c = (s.cfg[k] = { ...DEF[k], ...(s.cfg[k] || {}) });
+  if ((k === "number") && c.margin != null) { if (s.cfg[k].marginV == null || s.cfg[k].marginV === DEF.number.marginV) { c.marginV = c.marginH = c.margin; } delete c.margin; delete s.cfg[k].margin; }
+  if (k === "toPdf") c.size = c.size === "a4" ? "a4p" : c.size === "letter" ? "lp" : c.size;
+  return c;
+};
 function save() { C.settings.tools = { on: st.on, cfg: st.cfg, sel: st.sel, group: st.group, out: st.out }; C.saveSettings(); renderOps(); }
-const enabled = () => E.ORDER.filter((k) => state().on[k]);
+const enabled = () => [...E.ORDER, ...EXPORTS].filter((k) => state().on[k]);
 
 /** The settings of tool k in the form the engine wants (every tool works on all the pages of what comes out). */
 function runCfg(k) {
@@ -50,13 +67,27 @@ function runCfg(k) {
     c.pattern = P[c.preset] || "{n}";
     c.indic = c.digits === "indic";
   }
-  if (k === "number" || k === "mark") Object.assign(c, STYLES[c.style] || STYLES.sans);
+  if (k === "header") c.indic = c.digits === "indic";
+  if (k === "number" || k === "mark" || k === "header") Object.assign(c, STYLES[c.style] || STYLES.sans);
+  if (k === "mark" && c.kind === "image") c.img = markImg;
   return c;
 }
 function buildCfg() {
   const cfg = {};
-  for (const k of enabled()) cfg[k] = runCfg(k);
+  for (const k of enabled()) if (!EXPORTS.includes(k)) cfg[k] = runCfg(k);
   return cfg;
+}
+/** The ticked export tools with their settings, or null. */
+function exportsOn() {
+  const on = state().on, o = {};
+  for (const k of EXPORTS) if (on[k]) o[k] = { ...cfgOf(k) };
+  return Object.keys(o).length ? o : null;
+}
+/** Does the PDF itself still come out? Not when only export tools are ticked (and nothing else changes the files). */
+function pdfWanted(list) {
+  const ex = exportsOn();
+  if (!ex) return true;
+  return E.ORDER.some((k) => state().on[k]) || state().out.merge || Object.values(ex).some((c) => c.keepPdf) || list.some((f) => f.sel && f.sel.mode && f.sel.mode !== "all");
 }
 
 // ------------------------------------------------------------------ files
@@ -100,6 +131,14 @@ function exifOrientation(b) {
   }
   return 1;
 }
+/** "a4p" → [595.28, 841.89] (width, height in points); "fit" → null. Old settings "a4" / "letter" mean the portrait page. */
+const SIZES = { a4: [595.28, 841.89], a5: [419.53, 595.28], l: [612, 792] };
+function pageSizeOf(key) {
+  const m = /^(a4|a5|l)([pl])$/.exec(key === "a4" ? "a4p" : key === "letter" ? "lp" : String(key));
+  if (!m) return null;
+  const [a, b] = SIZES[m[1]];
+  return m[2] === "p" ? [a, b] : [b, a];
+}
 /** One picture → a one-page PDF. size: "fit" (the page is the picture), "a4" or "letter" (the picture is fitted into the page). */
 async function imageToPdf(src, size) {
   const doc = await PL.PDFDocument.create();
@@ -118,9 +157,9 @@ async function imageToPdf(src, size) {
   }
   const iw = img.width, ih = img.height;
   let pw, ph, x = 0, y = 0, w, h;
-  if (size === "a4" || size === "letter") {
-    const [a, b] = size === "a4" ? [595.28, 841.89] : [612, 792];
-    [pw, ph] = iw > ih ? [b, a] : [a, b];
+  const PS = pageSizeOf(size);
+  if (PS) {
+    [pw, ph] = PS;
     const m = 28, k = Math.min((pw - 2 * m) / iw, (ph - 2 * m) / ih);
     w = iw * k; h = ih * k; x = (pw - w) / 2; y = (ph - h) / 2;
   } else {
@@ -271,7 +310,7 @@ async function outlineOf(bytes, level) {
   return out;
 }
 const words = () => ({ split: t("tlSufSplit") });
-const hooks = (extra = {}) => ({ analyze, outline: outlineOf, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
+const hooks = (extra = {}) => ({ dateText: new Date().toLocaleDateString(getLang() === "ar" ? "ar-IQ" : "en-GB"), resolveFont: FS.resolveFont, analyze, outline: outlineOf, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
 
 // ------------------------------------------------------------------ the screen
 let built = false;
@@ -289,9 +328,11 @@ export function bind() {
   const strip = $("tlStrip");
   strip.addEventListener("click", onStripClick);
   const set = $("tlSet");
-  set.addEventListener("input", onField);
+  for (const ev of ["focusin", "focusout", "pointerdown", "keydown"]) set.addEventListener(ev, onFcEvent);
+  set.addEventListener("input", (e) => { if (!onFcEvent(e)) onField(e); });
   set.addEventListener("change", (e) => { if (!onTickChange(e)) onField(e); });
   set.addEventListener("click", (e) => {
+    if (e.target.closest("[data-ma=pickImg]")) { pickMarkImage(); return; }
     onSegClick(e);
     const r = e.target.closest(".tl-trow[data-k]");
     if (r && KEYS.includes(r.dataset.k) && !e.target.closest("input[data-on]")) touchTool(r.dataset.k);
@@ -385,20 +426,34 @@ let rsTimer = 0;
 /** One line about the options of tool k, for the list of operations. */
 function optsSummary(k) {
   const c = cfgOf(k), cm = t("tlCm");
-  if (k === "blank") return `${t("tlSens")}: ${t({ strict: "tlSensStrict", normal: "tlSensNormal", loose: "tlSensLoose" }[c.sens] || "tlSensNormal")}`;
+  if (k === "blank") {
+    const base = `${t("tlSens")}: ${t({ strict: "tlSensStrict", normal: "tlSensNormal", loose: "tlSensLoose" }[c.sens] || "tlSensNormal")}`;
+    const it = previewItem();
+    if (!pv || !it || pv.id !== it.id || !pv.an || !pv.blank) return base;
+    return base + " · " + (pv.blank.length ? t("tlBlankDel", { k: pv.blank.length, p: pv.blank.map((x) => x + 1).join(t("tlSep")) }) : t("tlBlankNone"));
+  }
   if (k === "rotate") return t({ 90: "tlRotR", "-90": "tlRotL", 180: "tlRot180" }[c.angle] || "tlRotR");
   if (k === "crop") return c.mode === "auto" ? `${t("tlCropAuto")} · ${t("tlKeep")} ${c.margin} ${cm}` : `${t("tlTop")} ${c.top} · ${t("tlBottom")} ${c.bottom} · ${t("tlLeft")} ${c.left} · ${t("tlRight")} ${c.right} ${cm}`;
-  if (k === "number") return `${t({ n: "tlPatN", dash: "tlPatDash", total: "tlPatTotal", word: "tlPatWord", custom: "tlPatCustom" }[c.preset] || "tlPatN")} · ${t("tlSize")} ${c.size} · ${t("tlStart")} ${c.start}`;
-  if (k === "mark") return `${String(c.text || "").trim() ? "«" + String(c.text).trim().slice(0, 24) + "»" : t("tlTextMissing")} · ${t(c.layout === "tile" ? "tlLayTile" : "tlLayCenter")} · ${c.opacity}%`;
+  if (k === "number") return `${c.font ? FS.labelOf(c.font) + " · " : ""}${t({ n: "tlPatN", dash: "tlPatDash", total: "tlPatTotal", word: "tlPatWord", custom: "tlPatCustom" }[c.preset] || "tlPatN")} · ${t("tlSize")} ${c.size} · ${t("tlStart")} ${c.start}`;
+  if (k === "fromPdf") return c.fmt === "txt" ? t("tlFmtTxt") : `${t(c.fmt === "jpg" ? "tlFmtJpg" : "tlFmtPng")} · ${c.dpi} DPI`;
+  if (k === "extract") return `${c.fmt.toUpperCase()} · ${t("tlMinPx")} ${c.min}`;
+  if (k === "flatten") return t("tlFlatNote");
+  if (k === "resize") return `${{ a3: "A3", a4: "A4", a5: "A5", letter: "Letter", legal: "Legal" }[c.size]} · ${t({ auto: "tlOriAuto", p: "tlPortrait", l: "tlLandscape" }[c.ori])} · ${t(c.fit === "stretch" ? "tlFitStretch" : "tlFitFit")}`;
+  if (k === "arrange") return `${t({ reverse: "tlArrRev", nup2: "tlArrN2", nup4: "tlArrN4", booklet: "tlArrBook" }[c.mode])}${c.mode === "reverse" ? "" : " · " + t(c.rtl ? "tlDirRtl" : "tlDirLtr")}`;
+  if (k === "header") { const a = String(c.head || "").trim(), b = String(c.foot || "").trim(); return [a && `${t("tlHead")}: «${a.slice(0, 20)}»`, b && `${t("tlFoot")}: «${b.slice(0, 20)}»`].filter(Boolean).join(" · ") || t("tlTextMissing"); }
+  if (k === "meta") return [["title", "tlMTitle"], ["author", "tlMAuthor"], ["subject", "tlMSubject"], ["keywords", "tlMKeywords"]].filter(([f]) => String(c[f] || "").trim()).map(([f, n]) => `${t(n)}: ${String(c[f]).trim().slice(0, 18)}`).join(" · ") || t("tlTextMissing");
+  if (k === "mark") return `${c.kind === "image" ? (markImg ? markImg.name : t("tlImgMissing")) : String(c.text || "").trim() ? "«" + String(c.text).trim().slice(0, 24) + "»" : t("tlTextMissing")} · ${t(c.layout === "tile" ? "tlLayTile" : "tlLayCenter")} · \u2066${c.opacity}%\u2069`;
   return "";
 }
+/** The watermark has nothing to draw yet (no text, or no picture). */
+const markMissing = () => { const c = cfgOf("mark"); return c.kind === "image" ? !markImg : !String(c.text || "").trim(); };
 function renderOps() {
   const box = $("tlOps"); if (!box) return;
   const on = enabled(), s = state();
   const dir = platform.isTauri ? (dirNow() || t("tlNoFolder")) : t("tlBrowserOut");
   const conv = files.filter((f) => f.kind && f.kind !== "pdf");
   const items = [];
-  if (conv.length) items.push([t("tlToPdf"), `${filesWord(conv.length)}${conv.some((f) => f.kind === "image") ? " · " + t("tlImgPage") + ": " + t({ fit: "tlSizeFit", a4: "tlSizeA4", letter: "tlSizeLetter" }[cfgOf("toPdf").size] || "tlSizeFit") : ""}`]);
+  if (conv.length) items.push([t("tlToPdf"), `${filesWord(conv.length)}${conv.some((f) => f.kind === "image") ? " · " + t("tlImgPage") + ": " + sizeLabel(cfgOf("toPdf").size) : ""}`]);
   for (const k of on) items.push([t(TNM[k]), optsSummary(k)]);
   const list = items.length
     ? `<ol class="tl-oplist">${items.map(([n, d], i) => `<li><span class="n">${i + 1}</span><div><b>${esc(n)}</b><span class="d" dir="auto">${esc(d)}</span></div></li>`).join("")}</ol>`
@@ -433,17 +488,99 @@ function onStripClick(e) {
   const s = state(); s.group = it.dataset.group; save(); renderGroups(); renderTools();
 }
 
+
+// ---- the font box (type to search the built-in, installed and extra-folder fonts)
+const BUNDLED = () => ({ sans: t("tlFsSans"), serif: t("tlFsSerif"), amiri: t("tlFsAmiri") });
+function fontBox(k, c) {
+  const names = BUNDLED(), cur = c.font || "style:" + (names[c.style] ? c.style : "sans");
+  const item = (v, n, kw = "") => `<div class="fc-item${v === cur ? " cur" : ""}" data-v="${esc(v)}" data-s="${esc((n + " " + kw).toLowerCase())}">${esc(n)}</div>`;
+  const group = (label, items) => items.length ? `<div class="fc-grp" data-g="1">${esc(label)}</div>${items.join("")}` : "";
+  const fams = FS.installedFamilies(), ffams = FS.folderFamilies();
+  const label = c.font ? FS.labelOf(c.font) : names[c.style] || names.sans;
+  let html = group(t("editFontsBundled"), Object.entries(names).map(([v, n]) => item("style:" + v, n, { sans: "sans arimo noto", serif: "serif tinos naskh", amiri: "amiri" }[v])));
+  html += group(t("editFontsFolders"), ffams.map((f) => item("fam:" + f, f)));
+  html += group(t("editFontsInstalled"), fams.map((f) => item("fam:" + f, f)));
+  return `<div class="fcombo" data-k="${k}" data-cur="${esc(cur)}" data-label="${esc(label)}"><input class="fc-in" type="text" dir="ltr" spellcheck="false" autocomplete="off" value="${esc(label)}" placeholder="${esc(t("editFontSearch"))}"><div class="fc-list" hidden>${html}</div></div>`;
+}
+function fcFilter(box) {
+  const q = box.querySelector(".fc-in").value.trim().toLowerCase();
+  const items = [...box.querySelectorAll(".fc-item")];
+  items.forEach((i) => { i.hidden = !(!q || i.dataset.s.includes(q)); i.classList.remove("hl"); });
+  box.querySelectorAll(".fc-grp").forEach((g) => { let n = g.nextElementSibling, any = false; while (n && !n.classList.contains("fc-grp")) { if (!n.hidden) any = true; n = n.nextElementSibling; } g.hidden = !any; });
+  const first = items.find((i) => !i.hidden); if (first && q) first.classList.add("hl");
+}
+function fcOpen(box, all) {
+  const list = box.querySelector(".fc-list"), inp = box.querySelector(".fc-in");
+  if (all) { inp.select(); inp.value = box.dataset.label; box.querySelectorAll(".fc-item,.fc-grp").forEach((i) => (i.hidden = false)); box.querySelectorAll(".fc-item").forEach((i) => i.classList.remove("hl")); }
+  list.hidden = false;
+  const r = inp.getBoundingClientRect(), rtl = document.documentElement.dir === "rtl";
+  list.style.position = "fixed"; list.style.top = r.bottom + 2 + "px"; list.style.insetInlineStart = "auto";
+  if (rtl) { list.style.right = Math.max(4, innerWidth - r.right) + "px"; list.style.left = "auto"; } else { list.style.left = Math.max(4, r.left) + "px"; list.style.right = "auto"; }
+  list.style.maxHeight = Math.max(120, Math.min(260, innerHeight - r.bottom - 12)) + "px";
+  const cur = list.querySelector(".fc-item.cur"); if (cur) cur.scrollIntoView({ block: "center" });
+}
+function fcClose(box) { box.querySelector(".fc-list").hidden = true; box.querySelector(".fc-in").value = box.dataset.label; }
+function fcPick(box, v) {
+  const k = box.dataset.k, c = cfgOf(k);
+  if (v.startsWith("style:")) { c.style = v.slice(6); c.font = ""; } else c.font = v;
+  save(); touchTool(k); renderRow(k); schedulePreview(60);
+}
+function onFcEvent(e) {
+  const box = e.target.closest && e.target.closest(".fcombo");
+  if (!box) return false;
+  const inp = box.querySelector(".fc-in");
+  if (e.type === "focusin" && e.target === inp) { fcOpen(box, true); return true; }
+  if (e.type === "focusout") { if (!(e.relatedTarget && box.contains(e.relatedTarget))) setTimeout(() => { if (box.isConnected) fcClose(box); }, 120); return true; }
+  if (e.type === "input" && e.target === inp) { box.querySelector(".fc-list").hidden = false; fcFilter(box); fcOpen(box, false); e.stopPropagation(); return true; }
+  if (e.type === "pointerdown") { const i = e.target.closest(".fc-item"); if (i) { e.preventDefault(); fcPick(box, i.dataset.v); return true; } return false; }
+  if (e.type === "keydown" && e.target === inp) {
+    const vis = [...box.querySelectorAll(".fc-item")].filter((i) => !i.hidden);
+    const cur = vis.findIndex((i) => i.classList.contains("hl"));
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (box.querySelector(".fc-list").hidden) fcOpen(box, false);
+      const n = vis.length ? (cur + (e.key === "ArrowDown" ? 1 : -1) + vis.length) % vis.length : -1;
+      vis.forEach((i) => i.classList.remove("hl")); if (n >= 0) { vis[n].classList.add("hl"); vis[n].scrollIntoView({ block: "nearest" }); }
+    } else if (e.key === "Enter") { e.preventDefault(); const pick = vis[cur] || vis[0]; if (pick) fcPick(box, pick.dataset.v); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); fcClose(box); inp.blur(); }
+    e.stopPropagation(); return true;
+  }
+  return false;
+}
+/** The watermark picture: png and jpg as they are, anything else through the browser's decoder (to png). */
+async function loadMarkImage(file) {
+  const raw = new Uint8Array(await file.arrayBuffer());
+  const jpg = raw[0] === 0xff && raw[1] === 0xd8, png = raw[0] === 0x89 && raw[1] === 0x50;
+  if (png || (jpg && exifOrientation(raw) === 1)) return { name: file.name, bytes: raw, type: png ? "png" : "jpg" };
+  const bmp = await createImageBitmap(new Blob([raw]), { imageOrientation: "from-image" });
+  const cv = document.createElement("canvas"); cv.width = bmp.width; cv.height = bmp.height;
+  cv.getContext("2d").drawImage(bmp, 0, 0); bmp.close && bmp.close();
+  const blob = await new Promise((r) => cv.toBlob(r, "image/png"));
+  return { name: file.name, bytes: new Uint8Array(await blob.arrayBuffer()), type: "png" };
+}
+function pickMarkImage() {
+  const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/png,image/jpeg,image/webp,image/bmp,image/gif";
+  inp.onchange = async () => {
+    const f = inp.files && inp.files[0]; if (!f) return;
+    try { markImg = await loadMarkImage(f); cfgOf("mark").imgName = f.name; save(); renderRow("mark"); schedulePreview(0); }
+    catch (e) { console.warn(e); C.toast(t("tlImgBad")); }
+  };
+  inp.click();
+}
+const SIZE_OPTS = () => [["fit", t("tlSizeFit")], ["a4p", "A4 " + t("tlPortrait")], ["a4l", "A4 " + t("tlLandscape")], ["a5p", "A5 " + t("tlPortrait")], ["a5l", "A5 " + t("tlLandscape")], ["lp", "Letter " + t("tlPortrait")], ["ll", "Letter " + t("tlLandscape")]];
+const sizeLabel = (k) => (SIZE_OPTS().find(([v]) => v === (k === "a4" ? "a4p" : k === "letter" ? "lp" : k)) || SIZE_OPTS()[0])[1];
 const row = (label, inner, cls = "") => `<div class="tl-fr ${cls}"><span class="tl-lbl">${esc(label)}</span><div class="tl-in">${inner}</div></div>`;
-const lab = (txt, inner) => `<label class="tl-ol"><span>${esc(txt)}</span>${inner}</label>`;
+const lab = (txt, inner) => (inner.includes("tl-seg") ? `<div class="tl-ol"><span>${esc(txt)}</span>${inner}</div>` : `<label class="tl-ol"><span>${esc(txt)}</span>${inner}</label>`);
 /** The options of tool k, in a line (they wrap to more lines when needed). */
 function optsHtml(k) {
   const c = cfgOf(k), d = `data-k="${k}"`;
-  const num = (f, min, max, step = 1, unit = "") => `<input type="number" ${d} data-f="${f}" data-t="n" min="${min}" max="${max}" step="${step}" value="${esc(c[f])}">${unit ? `<span class="tl-unit">${esc(unit)}</span>` : ""}`;
+  const num = (f, min, max, step = 1, unit = "", off = false) => `<input type="number" ${d} data-f="${f}" data-t="n" min="${min}" max="${max}" step="${step}" value="${esc(c[f])}"${off ? " disabled" : ""}>${unit ? `<span class="tl-unit">${esc(unit)}</span>` : ""}`;
   const select = (f, opts, re = false) => `<select ${d} data-f="${f}" ${re ? 'data-re="1"' : ""}>${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(c[f]) === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
   const seg = (f, opts, re = false) => `<div class="tl-seg" ${d} data-f="${f}" ${re ? 'data-re="1"' : ""}>${opts.map(([v, l]) => `<button type="button" data-v="${esc(v)}" class="${String(c[f]) === String(v) ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`;
+  const keepBox = () => `<label class="tl-chk"><input type="checkbox" ${d} data-f="keepPdf" data-t="b" ${c.keepPdf ? "checked" : ""}>${esc(t("tlKeepPdf"))}</label>`;
   const color = (f) => `<input type="color" ${d} data-f="${f}" value="${esc(c[f])}">`;
-  const font = () => lab(t("tlFontStyle"), select("style", [["sans", t("tlFsSans")], ["serif", t("tlFsSerif")], ["amiri", t("tlFsAmiri")]])) + `<label class="tl-chk"><input type="checkbox" ${d} data-f="bold" data-t="b" ${c.bold ? "checked" : ""}>${esc(t("tlBold"))}</label>`;
-  if (k === "toPdf") return lab(t("tlImgPage"), select("size", [["fit", t("tlSizeFit")], ["a4", "A4"], ["letter", "Letter"]]));
+  const font = () => lab(t("tlFontStyle"), fontBox(k, c)) + `<label class="tl-chk"><input type="checkbox" ${d} data-f="bold" data-t="b" ${c.bold ? "checked" : ""}>${esc(t("tlBold"))}</label><label class="tl-chk"><input type="checkbox" ${d} data-f="italic" data-t="b" ${c.italic ? "checked" : ""}>${esc(t("tlItalic"))}</label>`;
+  if (k === "toPdf") return lab(t("tlImgPage"), select("size", SIZE_OPTS().map(([v, l]) => [v, l])));
   if (k === "blank") return lab(t("tlSens"), select("sens", [["strict", t("tlSensStrict")], ["normal", t("tlSensNormal")], ["loose", t("tlSensLoose")]]));
   if (k === "rotate") return lab(t("tlAngle"), select("angle", [[90, t("tlRotR")], [-90, t("tlRotL")], [180, t("tlRot180")]]));
   if (k === "crop") {
@@ -455,15 +592,38 @@ function optsHtml(k) {
     const grid = ["tl", "tc", "tr", "bl", "bc", "br"].map((p) => `<button type="button" data-v="${p}" class="${c.pos === p ? "active" : ""}"></button>`).join("");
     return lab(t("tlPattern"), select("preset", [["n", t("tlPatN")], ["dash", t("tlPatDash")], ["total", t("tlPatTotal")], ["word", t("tlPatWord")], ["custom", t("tlPatCustom")]], true))
       + (c.preset === "custom" ? `<input type="text" ${d} data-f="pattern" value="${esc(c.pattern)}" dir="auto" placeholder="${esc(t("tlPatCustomHint"))}">` : "")
-      + lab(t("tlPosition"), `<div class="tl-pos tl-seg" ${d} data-f="pos" dir="ltr">${grid}</div>`)
-      + lab(t("tlSize"), num("size", 5, 72, 1)) + lab(t("tlColor"), color("color")) + lab(t("tlMargin"), num("margin", 0, 10, 0.1, t("tlCm")))
+      + lab(t("tlPosition"), `<div class="tl-pos tl-seg" ${d} data-f="pos" data-re="1" dir="ltr">${grid}</div>`)
+      + lab(t("tlSize"), num("size", 5, 72, 1)) + lab(t("tlColor"), color("color")) + lab(t("tlMarginV"), num("marginV", 0, 15, 0.1, t("tlCm"))) + lab(t("tlMarginH"), num("marginH", 0, 15, 0.1, t("tlCm"), c.pos[1] === "c"))
       + lab(t("tlStart"), num("start", 0, 99999, 1)) + lab(t("tlDigits"), select("digits", [["latin", t("tlDigLatin")], ["indic", t("tlDigIndic")]])) + font();
   }
   if (k === "mark") {
-    return lab(t("tlText"), `<input type="text" ${d} data-f="text" placeholder="${esc(t("tlTextHint"))}" value="${esc(c.text)}" dir="auto">`)
-      + font() + lab(t("tlSize"), num("size", 8, 400, 1)) + lab(t("tlColor"), color("color"))
+    const img = c.kind === "image";
+    return lab(t("tlMarkKind"), seg("kind", [["text", t("tlKText")], ["image", t("tlKImage")]], true))
+      + (img
+        ? `<button type="button" class="secondary small" data-ma="pickImg">${esc(t("tlPickImage"))}</button><span class="tl-unit" dir="auto">${esc(markImg ? markImg.name : t("tlImgMissing"))}</span>` + lab(t("tlImgWidth"), num("imgSize", 2, 100, 1, "%"))
+        : lab(t("tlText"), `<input type="text" ${d} data-f="text" placeholder="${esc(t("tlTextHint"))}" value="${esc(c.text)}" dir="auto">`) + font() + lab(t("tlSize"), num("size", 8, 400, 1)) + lab(t("tlColor"), color("color")))
       + lab(t("tlOpacity"), `<input type="range" ${d} data-f="opacity" data-t="n" min="5" max="100" step="5" value="${esc(c.opacity)}"><span class="tl-unit">${esc(c.opacity)}%</span>`)
       + lab(t("tlAngleDeg"), num("angle", -180, 180, 5)) + seg("layout", [["center", t("tlLayCenter")], ["tile", t("tlLayTile")]]);
+  }
+  if (k === "fromPdf") return lab(t("tlFmt"), select("fmt", [["png", t("tlFmtPng")], ["jpg", t("tlFmtJpg")], ["txt", t("tlFmtTxt")]], true))
+    + (c.fmt === "txt" ? "" : lab(t("tlDpi"), select("dpi", [[72, "72"], [150, "150"], [300, "300"]]))) + keepBox();
+  if (k === "extract") return lab(t("tlFmt"), select("fmt", [["png", "PNG"], ["jpg", "JPG"]])) + lab(t("tlMinPx"), num("min", 1, 5000, 1, t("tlPx"))) + keepBox();
+  if (k === "flatten") return `<span class="tl-note">${esc(t("tlFlatNote"))}</span>`;
+  if (k === "resize") return lab(t("tlSizeTo"), select("size", [["a3", "A3"], ["a4", "A4"], ["a5", "A5"], ["letter", "Letter"], ["legal", "Legal"]]))
+    + lab(t("tlOri"), select("ori", [["auto", t("tlOriAuto")], ["p", t("tlPortrait")], ["l", t("tlLandscape")]]))
+    + lab(t("tlFit"), select("fit", [["fit", t("tlFitFit")], ["stretch", t("tlFitStretch")]]));
+  if (k === "arrange") return lab(t("tlArrMode"), select("mode", [["reverse", t("tlArrRev")], ["nup2", t("tlArrN2")], ["nup4", t("tlArrN4")], ["booklet", t("tlArrBook")]], true))
+    + (c.mode === "reverse" ? "" : lab(t("tlArrDir"), select("rtl", [["true", t("tlDirRtl")], ["false", t("tlDirLtr")]])) + (c.mode === "booklet" ? "" : `<label class="tl-chk"><input type="checkbox" ${d} data-f="border" data-t="b" ${c.border ? "checked" : ""}>${esc(t("tlBorder"))}</label>`));
+  if (k === "header") {
+    const al = (f) => `<div class="tl-seg" ${d} data-f="${f}" dir="ltr">${[["l", t("tlAlL")], ["c", t("tlAlC")], ["r", t("tlAlR")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${c[f] === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`;
+    const txt = (f) => `<input type="text" ${d} data-f="${f}" value="${esc(c[f])}" dir="auto" placeholder="${esc(t("tlHeadHint"))}">`;
+    return lab(t("tlHead"), txt("head")) + al("headAlign") + lab(t("tlFoot"), txt("foot")) + al("footAlign")
+      + lab(t("tlSize"), num("size", 5, 72, 1)) + lab(t("tlColor"), color("color")) + lab(t("tlMarginV"), num("marginV", 0, 15, 0.1, t("tlCm"))) + lab(t("tlMarginH"), num("marginH", 0, 15, 0.1, t("tlCm")))
+      + lab(t("tlDigits"), select("digits", [["latin", t("tlDigLatin")], ["indic", t("tlDigIndic")]])) + font();
+  }
+  if (k === "meta") {
+    const f = (n, key) => lab(t(n), `<input type="text" ${d} data-f="${key}" value="${esc(c[key])}" dir="auto">`);
+    return f("tlMTitle", "title") + f("tlMAuthor", "author") + f("tlMSubject", "subject") + f("tlMKeywords", "keywords") + `<span class="tl-note">${esc(t("tlMetaNote"))}</span>`;
   }
   return "";
 }
@@ -494,6 +654,7 @@ function onField(e) {
   if (!el || el.classList.contains("tl-seg") || !el.dataset.k) return;
   const k = el.dataset.k, c = cfgOf(k), f = el.dataset.f;
   let v = el.type === "checkbox" ? el.checked : el.value;
+  if (f === "rtl") v = v === "true";
   if (el.dataset.t === "n") { v = parseFloat(v); if (!Number.isFinite(v)) return; }
   c[f] = v;
   if (k === "toPdf") { if (e.type === "change") { save(); pv = null; schedulePreview(60); } return; }
@@ -542,7 +703,7 @@ function renderOut() {
   if (!built) return;
   const o = state().out, nm = o.naming, tauri = platform.isTauri;
   const NM = [["none", t("tlNmNone")], ["prefix", t("tlNmPrefix")], ["suffix", t("tlNmSuffix")], ["seq", t("tlNmSeq")]];
-  $("tlOutp").innerHTML = `<div class="tl-outgrid"><div class="tl-outopts">
+  $("tlOutp").innerHTML = `<div class="tl-outwrap"><div class="tl-outopts">
     ${row(t("tlOutType"), `<div class="tl-seg" data-o="merge">${[[0, t("tlOutSep")], [1, t("tlOutMerge")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${(o.merge ? 1 : 0) === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`)}
     ${row(t("tlCompress"), `<div class="tl-seg">${[["none", t("tlCmpNone")], ["low", t("tlCmpLow")], ["mid", t("tlCmpMid")], ["high", t("tlCmpHigh")]].map(([v, l]) => `<button type="button" class="${v === "none" ? "active" : ""}" ${v === "none" ? "" : "disabled"}>${esc(l)}</button>`).join("")}</div><span class="tl-soon">${esc(t("tlSoon"))}</span>`)}
     ${row(t("tlNaming"), `<select data-o="nmode">${NM.map(([v, l]) => `<option value="${v}" ${nm.mode === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`
@@ -657,7 +818,7 @@ async function drawPreview() {
   const tok = ++pvTok;
   // the preview shows what the tools that are switched on do to the page (the watermark waits for its text)
   const act = enabled(), blankOn = act.includes("blank"), cfgs = {};
-  for (const x of act) if (x !== "blank" && !(x === "mark" && !String(cfgOf("mark").text).trim())) cfgs[x] = runCfg(x);
+  for (const x of act) if (x !== "blank" && !EXPORTS.includes(x) && !(x === "mark" && markMissing())) cfgs[x] = runCfg(x);
   const item = previewItem();
   if (pv) pv.shown = null;
   if (!item) { setInfo(t("tlPrevEmpty"), false); setNav(""); return; }
@@ -676,6 +837,7 @@ async function drawPreview() {
       }
       const { blank, kept } = blankSplit(p);
       p.kept = kept;
+      if (p.blankKey !== blank.join(",")) { p.blankKey = blank.join(","); p.blank = blank; renderOps(); }
       if (!kept.length) { setNav(navHtml(item, null)); setInfo(t("tlErrAllBlank"), false); return; }
       if (!kept.includes(p.page)) p.page = kept.find((x) => x >= p.page) ?? kept[kept.length - 1];
       const pos = kept.indexOf(p.page);
@@ -892,7 +1054,7 @@ function onFootClick(e) {
 }
 
 // ------------------------------------------------------------------ running
-const STEP = { read: "tlStepRead", scan: "tlStepScan", merge: "tlStepMerge", blank: "tlStepBlank", crop: "tlStepCrop", rotate: "tlStepRotate", number: "tlStepNumber", mark: "tlStepMark", save: "tlStepSave" };
+const STEP = { read: "tlStepRead", scan: "tlStepScan", merge: "tlStepMerge", blank: "tlStepBlank", crop: "tlStepCrop", rotate: "tlStepRotate", number: "tlStepNumber", mark: "tlStepMark", flatten: "tlStepFlatten", export: "tlStepExport", resize: "tlStepResize", arrange: "tlStepArrange", header: "tlStepHeader", meta: "tlStepMeta", save: "tlStepSave" };
 function errText(e) {
   const m = String((e && e.message) || e);
   if (m.startsWith("CONV:")) return convMsg(e, "");
@@ -908,22 +1070,24 @@ function validate(list) {
     if (pr) { sel.id = f.id; pv = null; renderFiles(); schedulePreview(0); C.toast(t("tlPgBad", { n: f.name, e: errText({ message: pr }) })); return false; }
   }
   if (!on.length && !s.out.merge && list.every((f) => f.sel.mode === "all" && f.kind === "pdf")) { C.toast(t("tlNothingToDo")); return false; }
-  if (on.includes("mark") && !String(cfgOf("mark").text).trim()) { s.group = "page"; s.sel = "mark"; save(); renderGroups(); renderTools(); C.toast(t("tlTextMissing")); return false; }
+  if (on.includes("header") && !String(cfgOf("header").head || "").trim() && !String(cfgOf("header").foot || "").trim()) { s.group = "page"; s.sel = "header"; save(); renderGroups(); renderTools(); C.toast(t("tlHeaderMissing")); return false; }
+  if (on.includes("meta") && !["title", "author", "subject", "keywords"].some((f) => String(cfgOf("meta")[f] || "").trim())) { s.group = "file"; s.sel = "meta"; save(); renderGroups(); renderTools(); C.toast(t("tlMetaMissing")); return false; }
+  if (on.includes("mark") && markMissing()) { s.group = "page"; s.sel = "mark"; save(); renderGroups(); renderTools(); C.toast(t(cfgOf("mark").kind === "image" ? "tlImgMissing" : "tlTextMissing")); return false; }
   return true;
 }
 const safeName = (s) => String(s).replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, " ").trim().slice(0, 150) || "file";
-async function freePath(dir, name) {
+async function freePath(dir, name, ext = "pdf") {
   const sep = dir.includes("\\") ? "\\" : "/", base = dir.replace(/[\\/]+$/, "");
   for (let k = 0; k < 500; k++) {
-    const p = `${base}${sep}${safeName(name)}${k ? ` (${k + 1})` : ""}.pdf`;
+    const p = `${base}${sep}${safeName(name)}${k ? ` (${k + 1})` : ""}.${ext}`;
     const fi = await platform.fileInfo(p);
     if (!fi || !fi.exists) return p;
   }
   throw new Error("name");
 }
-async function saveOut(dir, o) {
-  if (platform.isTauri) { const p = await freePath(dir, o.name); await platform.writeBytes(p, o.bytes); return baseName(p); }
-  await platform.writeBytes(safeName(o.name) + ".pdf", o.bytes); return o.name + ".pdf";
+async function saveOut(dir, o, ext = "pdf") {
+  if (platform.isTauri) { const p = await freePath(dir, o.name, ext); await platform.writeBytes(p, o.bytes); return baseName(p); }
+  await platform.writeBytes(safeName(o.name) + "." + ext, o.bytes); return o.name + "." + ext;
 }
 async function run(scope) {
   if (busy) return;
@@ -932,8 +1096,9 @@ async function run(scope) {
   let dir = dirNow();
   if (platform.isTauri && !dir) { dir = (await platform.pickFolder()) || ""; if (!dir) return; C.settings.toolsOut = dir; C.saveSettings(); renderOut(); }
   const cfg = buildCfg(), out = { merge: state().out.merge, naming: effNaming() };
+  const ex = exportsOn(), wantPdf = pdfWanted(list);
   busy = true; stopFlag = false; summary = ""; lastDir = dir;
-  for (const f of files) { f.state = f.locked || f.bad ? "fail" : "wait"; f.step = ""; f.pct = null; f.msg = f.locked ? t("tlErrEncrypted") : f.bad ? t("tlUnsupported") : ""; f.nOut = 0; f.outPages = 0; f.outSize = 0; }
+  for (const f of files) { f.state = f.locked || f.bad ? "fail" : "wait"; f.step = ""; f.pct = null; f.msg = f.locked ? t("tlErrEncrypted") : f.bad ? t("tlUnsupported") : ""; f.nOut = 0; f.outPages = 0; f.outSize = 0; f.nExtra = 0; f.warn = ""; }
   paintFiles();
   const inputs = list.map((f) => ({ name: f.outName || f.name, sel: { ...f.sel }, load: () => bytesOf(f) }));
   let outCount = 0;
@@ -945,6 +1110,8 @@ async function run(scope) {
         f.state = "done";
         if (out.merge) f.msg = i === 0 ? `${pagesWord(f.outPages)} · ${fmtSize(f.outSize)}` : t("tlDone");
         else f.msg = f.nOut > 1 ? `${filesWord(f.nOut)} · ${pagesWord(f.outPages)}` : `${pagesWord(f.outPages)} · ${fmtSize(f.outSize)}`;
+        if (f.nExtra) f.msg += " · " + t("tlExtraFiles", { n: filesWord(f.nExtra) });
+        if (f.warn) f.msg += " · " + f.warn;
       }
       renderFiles();
     },
@@ -953,8 +1120,15 @@ async function run(scope) {
     onOut: async (item, i) => {
       const f = list[i];
       f.step = t("tlStepSave"); renderFiles();
-      await saveOut(dir, item);
-      outCount++; f.nOut++; f.outPages += item.pages; f.outSize += item.bytes.length;
+      if (wantPdf) { await saveOut(dir, item); outCount++; f.nOut++; f.outPages += item.pages; f.outSize += item.bytes.length; }
+      if (ex) {
+        const r = await exportExtras(item.bytes, item.name, ex, { page: t("tlPageWord"), image: t("tlImageWord") },
+          (name, ext, bytes) => saveOut(dir, { name, bytes }, ext),
+          (a, b) => { f.step = `${t("tlStepExport")} ${a}/${b}`; f.pct = (a / b) * 100; renderFiles(); }, () => stopFlag);
+        f.nExtra = (f.nExtra || 0) + r.files;
+        if (r.noText) f.warn = t("tlNoText"); else if (r.noImages) f.warn = t("tlNoImages");
+        if (!wantPdf) { outCount++; f.nOut++; f.outPages += item.pages; f.outSize += r.size; }
+      }
     },
     onFileError: (i, e) => { const f = list[i]; console.warn(e); f.state = "fail"; f.msg = errText(e); renderFiles(); },
   });

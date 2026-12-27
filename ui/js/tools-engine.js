@@ -9,7 +9,7 @@
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { shapeLine, paraDir, FONT_DIR, FAMILIES, fontFile } from "./textwrite.js";
 
-export const ORDER = ["blank", "crop", "rotate", "number", "mark"];
+export const ORDER = ["blank", "flatten", "crop", "rotate", "resize", "arrange", "mark", "header", "number", "meta"];
 export const PT_CM = 72 / 2.54;
 /** A file locked with a password (the /Encrypt entry is in the trailer, near the end). */
 export function isEncrypted(bytes) {
@@ -116,20 +116,56 @@ function textOps(shaped, x, y) {
 
 // ------------------------------------------------------------------ fonts
 const fontCache = new Map();
+const mkFk = (hooks) => hooks.fontkit || globalThis.fontkit;
 async function loadFont(hooks, role, key, bold) {
   const fam = FAMILIES[role === "ar" ? "ar" : "lat"][key] || Object.values(FAMILIES[role === "ar" ? "ar" : "lat"])[0];
   const url = FONT_DIR + fontFile(fam, bold, false);
   const ck = url;
   if (!fontCache.has(ck)) {
     const bytes = hooks.loadBytes ? await hooks.loadBytes(url) : new Uint8Array(await (await fetch(new URL("../" + url, import.meta.url))).arrayBuffer());
-    fontCache.set(ck, (hooks.fontkit || globalThis.fontkit).create(bytes));
+    fontCache.set(ck, mkFk(hooks).create(bytes));
   }
   return fontCache.get(ck);
 }
+/** A font the user picked (installed family, font file…) through hooks.resolveFont(role, key, bold, italic) → {id, bytes, has:{bold,italic}}. */
+async function loadChosen(hooks, role, key, bold, italic) {
+  const r = await hooks.resolveFont(role, key, bold, italic);
+  const ck = "x:" + r.id;
+  if (!fontCache.has(ck)) fontCache.set(ck, mkFk(hooks).create(r.bytes));
+  return { font: fontCache.get(ck), has: r.has || {} };
+}
+/**
+ * The pair of fonts for a text tool. cfg.font (installed/own font) wins over the bundled style cfg.ar/cfg.lat;
+ * a role the chosen font cannot write at all (e.g. Arabic letters in a Latin-only font) falls back to the bundled font,
+ * and a single missing character falls to the other role's font (see shapeLine). fk.fakeBold / fk.fakeItalic say what the
+ * chosen face lacks, so the drawing imitates it.
+ */
 async function fontPair(hooks, cfg) {
-  const ar = await loadFont(hooks, "ar", cfg.ar || "naskh", !!cfg.bold);
-  const lat = await loadFont(hooks, "lat", cfg.lat || "sans", !!cfg.bold);
-  return (role) => (role === "ar" ? ar : lat);
+  const bold = !!cfg.bold, italic = !!cfg.italic;
+  let ar = null, lat = null, fakeB = false, fakeI = italic;
+  if (cfg.font && hooks.resolveFont) {
+    try {
+      const a = await loadChosen(hooks, "ar", cfg.font, bold, italic);
+      const l = await loadChosen(hooks, "lat", cfg.font, bold, italic);
+      if (a.font.hasGlyphForCodePoint(0x628)) ar = a.font;
+      if (l.font.hasGlyphForCodePoint(0x41)) lat = l.font;
+      const have = (ar ? a : l).has;
+      fakeB = bold && !have.bold; fakeI = italic && !have.italic;
+    } catch (e) { console.warn(e); ar = lat = null; fakeB = false; fakeI = italic; }
+  }
+  if (!ar) ar = await loadFont(hooks, "ar", cfg.ar || "naskh", bold);
+  if (!lat) lat = await loadFont(hooks, "lat", cfg.lat || "sans", bold);
+  const fk = (role) => (role === "ar" ? ar : lat);
+  fk.fakeBold = fakeB; fk.fakeItalic = fakeI;
+  return fk;
+}
+/** Wraps text operators: slanted when italic is imitated, with an outline when bold is imitated. */
+function styled(ops, fk, size, x, y, rgb) {
+  if (!ops) return ops;
+  let o = ops;
+  if (fk.fakeBold) o = `${rgb[0]} ${rgb[1]} ${rgb[2]} RG ${n3(size * 0.035)} w 1 j\n` + o.replace(/f\n$/, "B\n");
+  if (fk.fakeItalic) return `q 1 0 0.22 1 ${n3(x)} ${n3(y)} cm\n${o}Q\n`;
+  return o;
 }
 const indic = (s) => s.replace(/[0-9]/g, (d) => String.fromCharCode(0x660 + +d));
 
@@ -145,38 +181,186 @@ export function numberTotal(sel, cfg, total) {
   if ((cfg.pages || "all") === "range" && sel.size) return numberAt(Math.max(...sel), sel, cfg);
   return total;
 }
+/** One line of text in a corner / edge position (pos = "tl" "tc" "tr" "bl" "bc" "br") of the visible page. */
+function placeText(doc, page, text, cfg, fk, pos) {
+  const size = Math.max(4, +cfg.size || 11);
+  const shaped = shapeLine(text, paraDir(text), size, fk);
+  const v = visible(page), mv = (cfg.marginV ?? cfg.margin ?? 1.2) * PT_CM, mh = (cfg.marginH ?? cfg.margin ?? 1.2) * PT_CM;
+  const x = pos[1] === "l" ? mh : pos[1] === "r" ? v.W - mh - shaped.width : (v.W - shaped.width) / 2;
+  const y = pos[0] === "b" ? mv : v.H - mv - size * 0.72;
+  const [r, g, b] = hexRgb(cfg.color || "#000000").map(n3);
+  const sk = fk.fakeItalic;
+  const ops = styled(textOps(shaped, sk ? 0 : x, sk ? 0 : y), fk, size, x, y, [r, g, b]);
+  if (!ops) return;
+  addContent(doc, page, `q ${matrixOf(v).map(n3).join(" ")} cm\n${r} ${g} ${b} rg\n${ops}Q\n`);
+}
 /** Page numbers. `info`: {n: number to print, total}. */
 export async function numberPage(doc, page, cfg, info, hooks, fk) {
   let text = String(cfg.pattern || "{n}").replace(/\{n\}/g, String(info.n)).replace(/\{total\}/g, String(info.total));
   if (cfg.indic) text = indic(text);
-  const size = Math.max(4, +cfg.size || 11);
-  const shaped = shapeLine(text, paraDir(text), size, fk);
-  const v = visible(page), m = (cfg.margin ?? 1.2) * PT_CM;
-  const pos = cfg.pos || "bc";
-  const x = pos[1] === "l" ? m : pos[1] === "r" ? v.W - m - shaped.width : (v.W - shaped.width) / 2;
-  const y = pos[0] === "b" ? m : v.H - m - size * 0.72;
-  const ops = textOps(shaped, x, y);
-  if (!ops) return;
-  const [r, g, b] = hexRgb(cfg.color || "#000000").map(n3);
-  addContent(doc, page, `q ${matrixOf(v).map(n3).join(" ")} cm\n${r} ${g} ${b} rg\n${ops}Q\n`);
+  placeText(doc, page, text, cfg, fk, cfg.pos || "bc");
+}
+/** Header and footer: each is one line (cfg.head / cfg.foot) aligned right, centre or left; {n} {total} {file} {date} are replaced. */
+export function headerPage(doc, page, cfg, info, hooks, fk) {
+  const fill = (tx) => {
+    let o = String(tx || "").replace(/\{n\}/g, String(info.n)).replace(/\{total\}/g, String(info.total)).replace(/\{file\}/g, info.file || "").replace(/\{date\}/g, info.date || "");
+    return cfg.indic ? indic(o) : o;
+  };
+  const al = { l: "l", c: "c", r: "r" };
+  if (String(cfg.head || "").trim()) placeText(doc, page, fill(cfg.head), cfg, fk, "t" + (al[cfg.headAlign] || "c"));
+  if (String(cfg.foot || "").trim()) placeText(doc, page, fill(cfg.foot), cfg, fk, "b" + (al[cfg.footAlign] || "c"));
+}
+
+// ------------------------------------------------------------------ page size, arranging, flattening
+export const PAGE_SIZES = { a3: [841.89, 1190.55], a4: [595.28, 841.89], a5: [419.53, 595.28], letter: [612, 792], legal: [612, 1008] };
+const inv = (m) => [m[3], -m[1], -m[2], m[0], m[2] * m[5] - m[3] * m[4], m[1] * m[4] - m[0] * m[5]];
+/** An embedded copy of the visible part of a page, with the operators that draw it into the box [x, y, w, h] of another page (aspect kept unless stretch). */
+async function pagePlacer(doc, page) {
+  const v = visible(page);
+  const emb = await doc.embedPage(page, { left: v.x0, bottom: v.y0, right: v.x0 + v.w, top: v.y0 + v.h });
+  return { v, ref: emb.ref, ops(name, x, y, w, h, stretch) {
+    const sx = w / v.W, sy = h / v.H, k = Math.min(sx, sy);
+    const [a, d] = stretch ? [sx, sy] : [k, k];
+    const ox = x + (w - v.W * a) / 2, oy = y + (h - v.H * d) / 2;
+    return `q ${n3(a)} 0 0 ${n3(d)} ${n3(ox)} ${n3(oy)} cm ${inv(matrixOf(v)).map(n3).join(" ")} cm ${name} Do Q\n`;
+  } };
+}
+function putForms(newPage, list) {
+  let body = "";
+  for (const [i, pl, x, y, w, h, stretch] of list) { const nm = newPage.node.newXObject("PSp" + i, pl.ref).toString(); body += pl.ops(nm, x, y, w, h, stretch); }
+  return body;
+}
+/** Resize: every page becomes the chosen size (cfg.size, cfg.ori "auto"|"p"|"l", cfg.fit "fit"|"stretch"). */
+export async function resizeAll(doc, infos, cfg) {
+  const base = PAGE_SIZES[cfg.size] || PAGE_SIZES.a4;
+  for (let i = 0; i < infos.length; i++) {
+    const old = infos[i].page, v = visible(old);
+    const wide = cfg.ori === "l" ? true : cfg.ori === "p" ? false : v.W > v.H;
+    const [W, H] = wide ? [base[1], base[0]] : base;
+    const pl = await pagePlacer(doc, old);
+    const idx = doc.getPages().indexOf(old);
+    const np = doc.insertPage(idx, [W, H]);
+    addContent(doc, np, putForms(np, [[0, pl, 0, 0, W, H, cfg.fit === "stretch"]]));
+    doc.removePage(idx + 1);
+    infos[i] = { ...infos[i], page: np };
+  }
+}
+/** Arrange: reverse the order, 2 or 4 pages on a sheet, or a booklet (two pages on a folded sheet). cfg.mode, cfg.rtl, cfg.border. */
+export async function arrangeAll(doc, infos, cfg) {
+  const mode = cfg.mode || "reverse";
+  const old = infos.map((f) => f.page);
+  if (mode === "reverse") {
+    const order = old.slice().reverse();
+    for (let i = old.length - 1; i >= 0; i--) doc.removePage(i);
+    order.forEach((p) => doc.addPage(p));
+    const out = order.map((p) => infos.find((f) => f.page === p));
+    infos.length = 0; infos.push(...out);
+    return;
+  }
+  const rtl = !!cfg.rtl;
+  // the sequence of pages (null = a blank place) and how many go on a sheet
+  let per, seq;
+  if (mode === "booklet") {
+    per = 2;
+    const n = Math.ceil(old.length / 4) * 4, a = old.concat(Array(n - old.length).fill(null));
+    seq = [];
+    for (let s = 0; s < n / 2; s += 2) { seq.push(a[n - 1 - s], a[s], a[s + 1], a[n - 2 - s]); }
+  } else { per = mode === "nup4" ? 4 : 2; seq = old.slice(); while (seq.length % per) seq.push(null); }
+  const [pw, ph] = PAGE_SIZES.a4;
+  const [W, H] = per === 2 ? [ph, pw] : [pw, ph];
+  const cols = 2, rows = per / 2, gap = 14, cw = (W - gap * (cols + 1)) / cols, ch = (H - gap * (rows + 1)) / rows;
+  const cache = new Map(), made = [];
+  for (let s = 0; s < seq.length; s += per) {
+    const np = doc.addPage([W, H]);
+    const list = [];
+    for (let j = 0; j < per; j++) {
+      const p = seq[s + j]; if (!p) continue;
+      if (!cache.has(p)) cache.set(p, await pagePlacer(doc, p));
+      let col = j % cols; if (rtl) col = cols - 1 - col;
+      const row = Math.floor(j / cols);
+      list.push([s + j, cache.get(p), gap + col * (cw + gap), H - gap - (row + 1) * ch - row * gap, cw, ch, false]);
+    }
+    let body = putForms(np, list);
+    if (cfg.border) for (const [, , x, y, w, h] of list) body += `q 0.6 G 0.5 w ${n3(x)} ${n3(y)} ${n3(w)} ${n3(h)} re S Q\n`;
+    addContent(doc, np, body);
+    made.push({ page: np, an: null });
+  }
+  for (let i = old.length - 1; i >= 0; i--) doc.removePage(i);
+  infos.length = 0; infos.push(...made);
+}
+/** Flatten: the appearance of every annotation and form field is drawn into the page, then the annotations are removed (links stay). */
+export function flattenAll(doc, infos) {
+  const N = PL.PDFName.of;
+  for (const { page } of infos) {
+    const annots = page.node.lookupMaybe(N("Annots"), PL.PDFArray);
+    if (!annots) continue;
+    const keep = [], ctx = doc.context;
+    let body = "", n = 0;
+    for (let i = 0; i < annots.size(); i++) {
+      const ref = annots.get(i), a = annots.lookupMaybe(i, PL.PDFDict);
+      if (!a) continue;
+      const sub = a.lookupMaybe(N("Subtype"), PL.PDFName), subn = sub ? sub.decodeText() : "";
+      if (subn === "Link") { keep.push(ref); continue; }
+      const flags = a.lookupMaybe(N("F"), PL.PDFNumber)?.asNumber() || 0;
+      if (subn === "Popup" || (flags & 2) || (flags & 32)) continue;               // hidden: simply dropped
+      let sref = a.lookupMaybe(N("AP"), PL.PDFDict)?.get(N("N"));
+      let strm = sref ? ctx.lookup(sref) : null;
+      if (strm instanceof PL.PDFDict && !(strm instanceof PL.PDFStream)) {              // states (check boxes): the one named in /AS
+        const as = a.lookupMaybe(N("AS"), PL.PDFName); sref = as ? strm.get(as) : null; strm = sref ? ctx.lookup(sref) : null;
+      }
+      const rect = a.lookupMaybe(N("Rect"), PL.PDFArray)?.asRectangle();
+      if (!(strm instanceof PL.PDFRawStream || strm instanceof PL.PDFContentStream) || !rect) continue;
+      const bb = strm.dict.lookupMaybe(N("BBox"), PL.PDFArray)?.asRectangle() || { x: 0, y: 0, width: rect.width, height: rect.height };
+      const mArr = strm.dict.lookupMaybe(N("Matrix"), PL.PDFArray);
+      const m = mArr ? mArr.asArray().map((x) => x.asNumber()) : [1, 0, 0, 1, 0, 0];
+      const pts = [[bb.x, bb.y], [bb.x + bb.width, bb.y], [bb.x, bb.y + bb.height], [bb.x + bb.width, bb.y + bb.height]].map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
+      const x0 = Math.min(...pts.map((q) => q[0])), x1 = Math.max(...pts.map((q) => q[0])), y0 = Math.min(...pts.map((q) => q[1])), y1 = Math.max(...pts.map((q) => q[1]));
+      const sx = x1 - x0 ? rect.width / (x1 - x0) : 1, sy = y1 - y0 ? rect.height / (y1 - y0) : 1;
+      if (!(sref instanceof PL.PDFRef)) continue;
+      const nm = page.node.newXObject("PSa" + n++, sref).toString();
+      body += `q ${n3(sx)} 0 0 ${n3(sy)} ${n3(rect.x - x0 * sx)} ${n3(rect.y - y0 * sy)} cm ${nm} Do Q\n`;
+    }
+    if (body) addContent(doc, page, body);
+    if (keep.length) page.node.set(N("Annots"), ctx.obj(keep)); else page.node.delete(N("Annots"));
+  }
+  try { doc.catalog.delete(N("AcroForm")); } catch { /* none */ }
+}
+/** Document information: only the fields that were filled in are changed. */
+export function metaApply(doc, cfg) {
+  const f = (x) => String(x || "").trim();
+  if (f(cfg.title)) doc.setTitle(f(cfg.title));
+  if (f(cfg.author)) doc.setAuthor(f(cfg.author));
+  if (f(cfg.subject)) doc.setSubject(f(cfg.subject));
+  if (f(cfg.keywords)) doc.setKeywords(f(cfg.keywords).split(/[,،;؛]/).map((x) => x.trim()).filter(Boolean));
+  doc.setModificationDate(new Date());
 }
 
 /** Text watermark: one shared form per document, placed once (centre) or as a tiled pattern. */
 export async function markPage(doc, page, cfg, st, hooks, fk) {
   if (!st.form) {
-    const text = String(cfg.text || "").trim();
-    if (!text) throw new Error("NOTEXT");
-    const size = Math.max(6, +cfg.size || 60);
-    const shaped = shapeLine(text, paraDir(text), size, fk);
-    const ops = textOps(shaped, -shaped.width / 2, -size * 0.3);
-    if (!ops) throw new Error("NOTEXT");
     const ctx = doc.context;
-    const form = ctx.register(ctx.flateStream(L1(ops), {
-      Type: "XObject", Subtype: "Form", BBox: [-shaped.width / 2 - 4, -size, shaped.width / 2 + 4, size], Resources: {},
-    }));
     const op = Math.min(1, Math.max(0.02, (+cfg.opacity || 30) / 100));
-    const gs = ctx.register(ctx.obj({ Type: "ExtGState", ca: op, CA: op }));
-    st.form = form; st.gs = gs; st.w = shaped.width; st.size = size;
+    if (cfg.kind === "image") {
+      if (!cfg.img || !cfg.img.bytes) throw new Error("NOIMAGE");
+      const im = cfg.img.type === "jpg" ? await doc.embedJpg(cfg.img.bytes) : await doc.embedPng(cfg.img.bytes);
+      const w = Math.max(10, visible(page).W * Math.min(100, Math.max(2, +cfg.imgSize || 40)) / 100), h = w * im.height / im.width;
+      const form = ctx.register(ctx.flateStream(L1(`${n3(w)} 0 0 ${n3(h)} ${n3(-w / 2)} ${n3(-h / 2)} cm /Im Do\n`), {
+        Type: "XObject", Subtype: "Form", BBox: [-w / 2, -h / 2, w / 2, h / 2], Resources: { XObject: { Im: im.ref } },
+      }));
+      st.form = form; st.gs = ctx.register(ctx.obj({ Type: "ExtGState", ca: op, CA: op })); st.w = w; st.size = h / 2; st.image = true;
+    } else {
+      const text = String(cfg.text || "").trim();
+      if (!text) throw new Error("NOTEXT");
+      const size = Math.max(6, +cfg.size || 60);
+      const shaped = shapeLine(text, paraDir(text), size, fk);
+      const rgb0 = hexRgb(cfg.color || "#888888").map(n3);
+      const ops = styled(textOps(shaped, -shaped.width / 2, -size * 0.3), fk, size, 0, 0, rgb0);
+      if (!ops) throw new Error("NOTEXT");
+      const form = ctx.register(ctx.flateStream(L1(ops), {
+        Type: "XObject", Subtype: "Form", BBox: [-shaped.width / 2 - 4 - size, -size, shaped.width / 2 + 4 + size, size], Resources: {},
+      }));
+      st.form = form; st.gs = ctx.register(ctx.obj({ Type: "ExtGState", ca: op, CA: op })); st.w = shaped.width; st.size = size;
+    }
   }
   const v = visible(page);
   const ang = ((+cfg.angle || 0) * Math.PI) / 180, co = Math.cos(ang), si = Math.sin(ang);
@@ -223,15 +407,29 @@ export function cropPage(page, cfg, an) {
 export const BLANK_LIMIT = { strict: 0.00001, normal: 0.000036, loose: 0.0008 };
 
 async function applyPageSteps(doc, infos, cfg, hooks, onStep) {
-  const total = infos.length;
+  if (cfg.flatten) { onStep && onStep("flatten"); flattenAll(doc, infos); }
   if (cfg.crop) {
     onStep && onStep("crop");
     for (const f of infos) { try { cropPage(f.page, cfg.crop, f.an); } catch (e) { console.warn(e); } }
   }
   if (cfg.rotate) {
     onStep && onStep("rotate");
-    const sel = pickPages(total, cfg.rotate), a = +cfg.rotate.angle || 90;
+    const sel = pickPages(infos.length, cfg.rotate), a = +cfg.rotate.angle || 90;
     infos.forEach((f, i) => { if (sel.has(i)) f.page.setRotation(PL.degrees((rotOf(f.page) + a + 720) % 360)); });
+  }
+  if (cfg.resize) { onStep && onStep("resize"); await resizeAll(doc, infos, cfg.resize); }
+  if (cfg.arrange) { onStep && onStep("arrange"); await arrangeAll(doc, infos, cfg.arrange); }
+  const total = infos.length;
+  if (cfg.mark) {
+    onStep && onStep("mark");
+    const sel = pickPages(total, cfg.mark), st = {};
+    const fk = await fontPair(hooks, cfg.mark);
+    for (let i = 0; i < total; i++) if (sel.has(i)) await markPage(doc, infos[i].page, cfg.mark, st, hooks, fk);
+  }
+  if (cfg.header) {
+    onStep && onStep("header");
+    const fk = await fontPair(hooks, cfg.header), date = hooks.dateText || new Date().toISOString().slice(0, 10);
+    for (let i = 0; i < total; i++) headerPage(doc, infos[i].page, cfg.header, { n: i + 1, total, file: hooks.file || "", date }, hooks, fk);
   }
   if (cfg.number) {
     onStep && onStep("number");
@@ -240,12 +438,7 @@ async function applyPageSteps(doc, infos, cfg, hooks, onStep) {
     const tot = numberTotal(sel, cfg.number, total);
     for (const i of [...sel].sort((a, b) => a - b)) await numberPage(doc, infos[i].page, cfg.number, { n: numberAt(i, sel, cfg.number), total: tot }, hooks, fk);
   }
-  if (cfg.mark) {
-    onStep && onStep("mark");
-    const sel = pickPages(total, cfg.mark), st = {};
-    const fk = await fontPair(hooks, cfg.mark);
-    for (let i = 0; i < total; i++) if (sel.has(i)) await markPage(doc, infos[i].page, cfg.mark, st, hooks, fk);
-  }
+  if (cfg.meta) { onStep && onStep("meta"); metaApply(doc, cfg.meta); }
 }
 
 /** The name of one output: "name" / "word - name" / "name - word" / "01 - name", then " - part 02" (or the bookmark's title) when a file gives several. */
@@ -368,7 +561,7 @@ export async function runJob(inputs, cfg, out, hooks) {
     }
     stepFor(0)("merge");
     const joined = all.length === 1 ? all[0] : await joinBytes(all);
-    const r = await applyTools(joined, cfg, { ...hooks, onStep: stepFor(0), onPage: hooks.onPage && ((a, b) => hooks.onPage(0, a, b)) });
+    const r = await applyTools(joined, cfg, { ...hooks, file: String(inputs[0].name).replace(/\.pdf$/i, ""), onStep: stepFor(0), onPage: hooks.onPage && ((a, b) => hooks.onPage(0, a, b)) });
     const item = { name: outName(inputs[0].name, out.naming, 0, null, words), bytes: r.bytes, pages: r.pages, from: inputs.map((_, i) => i) };
     if (hooks.onOut) await hooks.onOut(item, 0);
     results.push(hooks.onOut ? { ...item, bytes: null } : item);
@@ -382,7 +575,7 @@ export async function runJob(inputs, cfg, out, hooks) {
       const units = await unitsOf(inputs[i], hooks);
       const mine = [];
       for (const u of units) {
-        const r = await applyTools(u.bytes, cfg, { ...hooks, onStep: stepFor(i), onPage: hooks.onPage && ((a, b) => hooks.onPage(i, a, b)) });
+        const r = await applyTools(u.bytes, cfg, { ...hooks, file: String(inputs[i].name).replace(/\.pdf$/i, ""), onStep: stepFor(i), onPage: hooks.onPage && ((a, b) => hooks.onPage(i, a, b)) });
         const item = { name: outName(inputs[i].name, out.naming, seq++, { i: u.i, n: u.n, label: u.label }, words), bytes: r.bytes, pages: r.pages, from: [i] };
         if (hooks.onOut) await hooks.onOut(item, i);
         mine.push(hooks.onOut ? { ...item, bytes: null } : item);
@@ -409,13 +602,17 @@ export async function previewPage(srcDoc, bytes, index, cfg, hooks) {
   const sel = (c) => !c || !c.pages || c.pages === "all" || pickPages(total, c).has(index);
   const an = cfg.crop && cfg.crop.mode === "auto" && hooks.analyze ? (await hooks.analyze(bytes, { bbox: true, pages: [index] }))[index] : null;
   const info = [{ page: doc.getPage(0), an }];
+  if (small.flatten) flattenAll(doc, info);
   if (small.crop) cropPage(info[0].page, small.crop, an);
   if (small.rotate && sel(small.rotate)) info[0].page.setRotation(PL.degrees((rotOf(info[0].page) + (+small.rotate.angle || 90) + 720) % 360));
+  if (small.resize) await resizeAll(doc, info, small.resize);
+  const pg = info[0].page, tot = total;
+  if (small.mark && sel(small.mark)) { const fk = await fontPair(hooks, small.mark); await markPage(doc, pg, small.mark, {}, hooks, fk); }
+  if (small.header) { const fk = await fontPair(hooks, small.header); headerPage(doc, pg, small.header, { n: index + 1, total: tot, file: hooks.file || "", date: hooks.dateText || "" }, hooks, fk); }
   if (small.number && sel(small.number)) {
     const fk = await fontPair(hooks, small.number);
     const ns = pickPages(total, small.number);
-    await numberPage(doc, info[0].page, small.number, { n: numberAt(index, ns, small.number), total: numberTotal(ns, small.number, total) }, hooks, fk);
+    await numberPage(doc, pg, small.number, { n: numberAt(index, ns, small.number), total: numberTotal(ns, small.number, total) }, hooks, fk);
   }
-  if (small.mark && sel(small.mark)) { const fk = await fontPair(hooks, small.mark); await markPage(doc, info[0].page, small.mark, {}, hooks, fk); }
   return doc.save();
 }
