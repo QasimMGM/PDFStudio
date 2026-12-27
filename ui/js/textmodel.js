@@ -14,7 +14,7 @@ import { reorder } from "./bidi.js";
 
 const RTL_RE = /[֐-׿؀-ٟ\u066D-\u06EFۺ-ࣿיִ-﷿ﹰ-﻿]/;
 const LTR_RE = /[\p{L}\p{N}]/u;
-const ET = new Set(["%", "‰", "°", "٪", "$", "€", "£", "+", "#", "±", "¥", "¢"]);
+const ET = new Set(["%", "‰", "°", "٪", "$", "€", "£", "+", "#"]);
 const CS = new Set([".", ",", ":", "/", "-", "٫", "٬"]);
 const MIRROR = { "(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "<": ">", ">": "<", "«": "»", "»": "«" };
 
@@ -126,7 +126,10 @@ function visualToLogical(chars) {
   // Nothing is drawn like the page with the direction the text's first letter gives. The paragraph itself may run the other way
   // (a line that starts with Latin letters inside an Arabic paragraph, e.g. "W1: كتلة…"): if the opposite direction draws the
   // line exactly like the page, the reading is kept and that direction is recorded on it (the editor and writer then use it).
-  const opp = textDir(a) === "rtl" ? "ltr" : "rtl";
+  // Only toward right-to-left: reading a line as left-to-right text that starts with an Arabic word would just give the page's
+  // visual order back (reversed words), which is useless for search and copy.
+  if (textDir(a) === "rtl") return a;
+  const opp = "rtl";
   for (const { r, loose } of [{ r: a, loose: true }, ...cands]) {
     if (misplaced(chars, r, loose, opp) === 0) { r.dir = opp; return r; }
   }
@@ -200,7 +203,7 @@ function searchNumberOrder(chars, mirror) {
     const run = rev.slice(a, b + 1).reverse();
     const pieces = chunkPieces(run);
     // a sign stuck to a number (95%, ±2) is written before or after it: the order of that pair is flippable too
-    plan.push({ run, pieces, flippable: pieces.filter((p) => p.k !== "n").length > 1 || ((a !== i || b !== j) && pieces.length > 1) });
+    plan.push({ run, pieces, flippable: pieces.filter((p) => p.k !== "n").length > 1 });
     i = b + 1;
   }
   const flipChars = (p) => (p.k !== "n" ? p.ch : p.ch.slice().reverse().map((x) => { const m = mirror ? MIRROR[x.c] : null; return m ? { c: m, src: x.src, _k: x._k } : x; }));
@@ -616,7 +619,10 @@ export function buildModel(items) {
         const arPair = last && first && /\p{Script=Arabic}/u.test(last.c) && /\p{Script=Arabic}/u.test(first.c);
         // next to a raised/lowered letter the gaps are unreliable, so only a clearly wide gap counts as a space;
         // between two Arabic letters even a small clear gap is a word boundary (letters that join touch each other)
-        let need = floater || prevFloater ? 0.4 : arPair ? 0.12 : 0.22;
+        // an Arabic letter next to a digit: the digit's side gap is as small as a word gap, so the same low limit applies
+        const arDigit = last && first && ((/\p{Script=Arabic}/u.test(last.c) && /\p{N}/u.test(first.c)) || (/\p{N}/u.test(last.c) && /\p{Script=Arabic}/u.test(first.c)))
+          && !/\p{N}/u.test(/\p{Script=Arabic}/u.test(last.c) ? last.c : first.c);
+        let need = floater || prevFloater ? 0.4 : arPair || arDigit ? 0.12 : 0.22;
         // the file itself has a space character here (Word writes them as glyphs): it counts however narrow the gap is
         const fileSp = !!(g.it._sp && g.it._sp.includes(prevK));
         if (fileSp) need = 0.02;
