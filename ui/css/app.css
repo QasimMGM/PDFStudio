@@ -653,9 +653,14 @@ body.link-mode .edit-layer { pointer-events: none; }
 .tl-row:last-child { border-bottom: none; }
 .tl-row.cur { background: var(--accent-soft); }
 .tl-row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
-.tl-grip { color: var(--muted); display: inline-flex; cursor: grab; flex: none; padding: 4px 2px; }
+.tl-row.drop-end { box-shadow: inset 0 -2px 0 var(--accent); }
+.tl-row.lifted { opacity: .35; }
+.tl-ghost { position: fixed; z-index: 9999; pointer-events: none; display: flex; align-items: center; gap: 8px; padding: 5px 10px; font-size: 13px; background: var(--panel); border: 1px solid var(--accent); border-radius: 8px; box-shadow: var(--shadow); opacity: .92; overflow: hidden; }
+.tl-ghost .tl-name { flex: 1 1 auto; }
+body.tl-dragging, body.tl-dragging * { cursor: grabbing !important; user-select: none; }
+.tl-grip { color: var(--muted); display: inline-flex; cursor: grab; flex: none; padding: 6px 4px; touch-action: none; }
 .tl-grip svg.ic { width: 14px; height: 14px; }
-.tl-name { flex: 1 1 120px; min-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-name { flex: 1 1 120px; min-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: inherit; unicode-bidi: isolate; text-align: start; }
 .tl-meta { color: var(--muted); font-size: 12px; flex: none; min-width: 52px; text-align: end; white-space: nowrap; }
 .tl-pg { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .tl-pg select, .tl-pg input { height: 28px; padding: 0 6px; border: 1px solid var(--border-2); border-radius: 6px; background: var(--panel-2); color: var(--text); font-size: 12px; min-width: 0; }
@@ -680,7 +685,7 @@ body.link-mode .edit-layer { pointer-events: none; }
 .tl-stage { flex: 1; min-height: 0; background: var(--canvas); border: 1px solid var(--border); border-radius: 12px; position: relative; overflow: hidden; display: flex; }
 .tl-scroll { flex: 1; min-width: 0; display: flex; overflow: auto; }
 .tl-scroll canvas { margin: auto; flex: none; background: #fff; box-shadow: var(--shadow); }
-.tl-scroll.zoomed { cursor: grab; }
+.tl-scroll { cursor: grab; touch-action: none; }
 .tl-scroll.pan { cursor: grabbing; user-select: none; }
 .tl-info { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 20px; color: var(--muted); font-size: 13px; line-height: 1.8; pointer-events: none; }
 .tl-info[hidden] { display: none; }
@@ -707,10 +712,10 @@ body.link-mode .edit-layer { pointer-events: none; }
 .tl-tb.on .tl-pw { color: #fff; background: var(--accent); }
 .tl-tb.on .tl-pw:hover { background: var(--accent); filter: brightness(1.1); }
 .tl-pw svg.ic { width: 15px; height: 15px; }
-.tl-cols { display: flex; gap: 12px; align-items: stretch; }
+.tl-cols { display: flex; gap: 12px; align-items: stretch; height: 300px; flex: none; }
 .tl-set, .tl-outp { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px 16px 12px; min-width: 0; }
-.tl-set { flex: 1; max-height: 330px; overflow: auto; }
-.tl-outp { flex: 1.1; }
+.tl-set { flex: 1; overflow-y: auto; overflow-x: hidden; }
+.tl-outp { flex: 1.1; overflow-y: auto; overflow-x: hidden; }
 .tl-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
 .tl-title.small { font-size: 13px; color: var(--muted); margin-bottom: 4px; }
 .tl-title svg.ic { width: 20px; height: 20px; color: var(--accent); }
@@ -752,4 +757,4 @@ body.link-mode .edit-layer { pointer-events: none; }
 .tl-open { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow: auto; }
 .tl-openrow { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .tl-note { color: var(--muted); font-size: 12px; }
-@media (max-width: 1000px) { .tl-upper { flex-direction: column; } .tl-prev { height: 300px; flex: none; } .tl-cols { flex-direction: column; } }
+@media (max-width: 1000px) { .tl-upper { flex-direction: column; } .tl-prev { height: 300px; flex: none; } .tl-cols { flex-direction: column; height: auto; } .tl-set, .tl-outp { height: 280px; flex: none; } }

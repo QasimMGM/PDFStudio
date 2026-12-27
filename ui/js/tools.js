@@ -63,7 +63,7 @@ function buildCfg() {
 // ------------------------------------------------------------------ files
 let files = [];                      // {id, name, ref, bytes, size, pages, locked, bad, hasOutline, sel:{mode,n,level,range}, state, step, pct, msg, bad2}
 let seq = 0, busy = false, stopFlag = false, summary = "", lastDir = "";
-let pv = null, pvTok = 0, drag = null, zoom = 1;
+let pv = null, pvTok = 0, zoom = 1;
 const sel = { id: null };
 
 const baseName = (p) => String(p).split(/[\\/]/).pop();
@@ -224,9 +224,13 @@ export function bind() {
   $("tlFoot").addEventListener("click", onFootClick);
   $("tlNav").addEventListener("click", onNav);
   const sc = $("tlScroll");
-  sc.addEventListener("wheel", (e) => { if (!e.ctrlKey) return; e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.15 : 1 / 1.15)); }, { passive: false });
+  sc.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    const r = sc.getBoundingClientRect();
+    setZoom(zoom * (e.deltaY < 0 ? 1.12 : 1 / 1.12), { x: e.clientX - r.left, y: e.clientY - r.top });
+  }, { passive: false });
   let pan = null;
-  sc.addEventListener("pointerdown", (e) => { if (e.button !== 0 || (sc.scrollWidth <= sc.clientWidth && sc.scrollHeight <= sc.clientHeight)) return; pan = { x: e.clientX, y: e.clientY, l: sc.scrollLeft, t: sc.scrollTop }; sc.setPointerCapture(e.pointerId); sc.classList.add("pan"); });
+  sc.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; pan = { x: e.clientX, y: e.clientY, l: sc.scrollLeft, t: sc.scrollTop }; sc.setPointerCapture(e.pointerId); sc.classList.add("pan"); e.preventDefault(); });
   sc.addEventListener("pointermove", (e) => { if (!pan) return; sc.scrollLeft = pan.l - (e.clientX - pan.x); sc.scrollTop = pan.t - (e.clientY - pan.y); });
   const endPan = () => { pan = null; sc.classList.remove("pan"); };
   sc.addEventListener("pointerup", endPan); sc.addEventListener("pointercancel", endPan);
@@ -234,23 +238,48 @@ export function bind() {
   fb.addEventListener("click", onFilesClick);
   fb.addEventListener("change", onFilesField);
   fb.addEventListener("input", onFilesField);
-  fb.addEventListener("pointerdown", (e) => { const g = e.target.closest(".tl-grip"); if (!g || busy) return; const r = g.closest(".tl-row"); if (r) r.draggable = true; });
-  fb.addEventListener("dragstart", (e) => { const r = e.target.closest && e.target.closest(".tl-row[data-id]"); if (!r || busy || !r.draggable) { return; } drag = +r.dataset.id; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", "x"); });
-  fb.addEventListener("dragover", (e) => { if (drag == null) return; e.preventDefault(); const r = e.target.closest(".tl-row[data-id]"); fb.querySelectorAll(".drop-before").forEach((x) => x.classList.remove("drop-before")); if (r) r.classList.add("drop-before"); });
-  const endDrag = () => { drag = null; fb.querySelectorAll(".drop-before").forEach((x) => x.classList.remove("drop-before")); fb.querySelectorAll(".tl-row[draggable=true]").forEach((x) => { x.draggable = false; }); };
-  fb.addEventListener("dragend", endDrag);
-  fb.addEventListener("drop", (e) => {
-    if (drag == null) return; e.preventDefault();
-    const r = e.target.closest(".tl-row[data-id]");
-    const from = files.findIndex((f) => f.id === drag);
-    if (from >= 0) {
-      const [it] = files.splice(from, 1);
-      let to = r ? files.findIndex((f) => f.id === +r.dataset.id) : files.length;
-      if (to < 0) to = files.length;
-      files.splice(to, 0, it);
-    }
-    endDrag(); renderFiles(); renderFoot();
+  // reordering the rows is done with the pointer itself (not the browser's drag-and-drop, which the Windows webview takes over)
+  let rd = null;
+  const rows = () => [...fb.querySelectorAll(".tl-row[data-id]")];
+  const clearMarks = () => fb.querySelectorAll(".drop-before,.drop-end").forEach((x) => x.classList.remove("drop-before", "drop-end"));
+  const endRd = () => { if (rd && rd.ghost) rd.ghost.remove(); rd = null; clearMarks(); document.body.classList.remove("tl-dragging"); };
+  fb.addEventListener("pointerdown", (e) => {
+    const g = e.target.closest(".tl-grip"); if (!g || busy || e.button !== 0) return;
+    const r = g.closest(".tl-row"); if (!r) return;
+    rd = { id: +r.dataset.id, y: e.clientY, moved: false, ghost: null, to: -1, pid: e.pointerId, row: r };
+    try { fb.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    e.preventDefault();
   });
+  fb.addEventListener("pointermove", (e) => {
+    if (!rd || e.pointerId !== rd.pid) return;
+    if (!rd.moved) { if (Math.abs(e.clientY - rd.y) < 4) return; rd.moved = true; document.body.classList.add("tl-dragging"); }
+    if (!rd.ghost) {
+      const rect = rd.row.getBoundingClientRect(), gh = rd.row.cloneNode(true);
+      gh.classList.add("tl-ghost"); gh.style.width = rect.width + "px"; gh.style.left = rect.left + "px"; gh.style.height = rect.height + "px";
+      document.body.append(gh); rd.ghost = gh; rd.h = rect.height; rd.row.classList.add("lifted");
+    }
+    rd.ghost.style.top = (e.clientY - rd.h / 2) + "px";
+    const list = fb.querySelector(".tl-list"), lr = list.getBoundingClientRect();
+    if (e.clientY < lr.top + 24) list.scrollTop -= 14; else if (e.clientY > lr.bottom - 24) list.scrollTop += 14;
+    const rs = rows().filter((x) => +x.dataset.id !== rd.id);
+    let to = rs.length;
+    for (let i = 0; i < rs.length; i++) { const q = rs[i].getBoundingClientRect(); if (e.clientY < q.top + q.height / 2) { to = i; break; } }
+    rd.to = to; clearMarks();
+    if (to < rs.length) rs[to].classList.add("drop-before"); else if (rs.length) rs[rs.length - 1].classList.add("drop-end");
+  });
+  const finish = (e, cancel) => {
+    if (!rd || (e && e.pointerId !== rd.pid)) return;
+    const { id, moved, to } = rd;
+    endRd();
+    if (cancel || !moved) return;
+    const from = files.findIndex((f) => f.id === id);
+    if (from < 0 || to < 0) return;
+    const [it] = files.splice(from, 1);
+    files.splice(Math.min(to, files.length), 0, it);
+    renderFiles();
+  };
+  fb.addEventListener("pointerup", (e) => finish(e, false));
+  fb.addEventListener("pointercancel", (e) => finish(e, true));
 }
 export function enter() { if (!built) bind(); render(); schedulePreview(); }
 export const isBusy = () => busy;
@@ -396,9 +425,23 @@ function setInfo(text, showCanvas) {
   info.textContent = text || "";
   info.hidden = !text;
 }
-function setZoom(z) { zoom = Math.max(0.5, Math.min(5, Math.round(z * 100) / 100)); if (pv && pv.shown) repaint(); else schedulePreview(0); updateNavZoom(); }
+let zoomAnchor = null, zoomTimer = 0;
+/** Zoom to z; with an anchor ({x, y} inside the preview) the point under it stays under it. */
+function setZoom(z, anchor) {
+  const sc = $("tlScroll"), old = zoom;
+  zoom = Math.max(0.5, Math.min(6, Math.round(z * 100) / 100));
+  if (zoom === old) return;
+  if (sc) zoomAnchor = anchor ? { x: anchor.x, y: anchor.y, fx: (sc.scrollLeft + anchor.x) / Math.max(1, sc.scrollWidth), fy: (sc.scrollTop + anchor.y) / Math.max(1, sc.scrollHeight) } : null;
+  updateNavZoom();
+  clearTimeout(zoomTimer);
+  zoomTimer = setTimeout(() => { if (pv && pv.shown) repaint(); else schedulePreview(0); }, 60);
+}
 function updateNavZoom() { const z = $("tlZoomV"); if (z) z.textContent = Math.round(zoom * 100) + "%"; }
 async function repaint() { const tok = ++pvTok; try { await paintBytes(pv.shown, tok); } catch (e) { console.warn(e); } }
+function applyAnchor() {
+  const sc = $("tlScroll"), a = zoomAnchor; zoomAnchor = null;
+  if (sc && a) { sc.scrollLeft = a.fx * sc.scrollWidth - a.x; sc.scrollTop = a.fy * sc.scrollHeight - a.y; }
+}
 async function paintBytes(bytes, tok) {
   const cv = $("tlCanvas"), sc = cv.parentElement;
   const task = loadDocument(bytes.slice());
@@ -420,13 +463,21 @@ async function paintBytes(bytes, tok) {
     cv.width = off.width; cv.height = off.height;
     cv.style.width = Math.round(v0.width * css) + "px"; cv.style.height = Math.round(v0.height * css) + "px";
     cv.getContext("2d").drawImage(off, 0, 0);
-    sc.classList.toggle("zoomed", zoom > 1.001);
+    applyAnchor();
   } finally { try { await pdf.destroy(); } catch { /* ignore */ } }
 }
-function navHtml(item, p) {
+/** The line under the preview: arrows, "page x of y", zoom. info = {label, prev, next} (the arrows are on while the preview can move). */
+function navHtml(item, info) {
   const zoomBtns = `<span class="tl-zoom"><button data-z="-1" title="${esc(t("tlZoomOut"))}" aria-label="${esc(t("tlZoomOut"))}">${icon("minus")}</button><span id="tlZoomV">${Math.round(zoom * 100)}%</span><button data-z="1" title="${esc(t("tlZoomIn"))}" aria-label="${esc(t("tlZoomIn"))}">${icon("plus")}</button><button data-z="0" class="txt" title="${esc(t("tlZoomFit"))}">${esc(t("tlZoomFit"))}</button></span>`;
-  if (!p) return `<span class="tl-pn">${esc(item.name)}</span>`;
-  return `<button data-n="-1" title="${esc(t("tlPrevPrev"))}" ${p.page <= 0 ? "disabled" : ""}>${icon("next")}</button><span class="tl-pn">${esc(t("tlPrevPage", { p: p.page + 1, n: p.n }))} · ${esc(item.name)}</span><button data-n="1" title="${esc(t("tlPrevNext"))}" ${p.page >= p.n - 1 ? "disabled" : ""}>${icon("prev")}</button>${zoomBtns}`;
+  if (!info) return `<span class="tl-pn">${esc(item.name)}</span>`;
+  return `<button data-n="-1" title="${esc(t("tlPrevPrev"))}" ${info.prev ? "" : "disabled"}>${icon("next")}</button><span class="tl-pn">${esc(info.label)} · ${esc(item.name)}</span><button data-n="1" title="${esc(t("tlPrevNext"))}" ${info.next ? "" : "disabled"}>${icon("prev")}</button>${zoomBtns}`;
+}
+/** Blank pages of the shown file (0-based) under the chosen sensitivity, and the pages that stay. */
+function blankSplit(p) {
+  const lim = E.BLANK_LIMIT[cfgOf("blank").sens] ?? E.BLANK_LIMIT.normal;
+  const blank = [], kept = [];
+  p.an.forEach((a, i) => (a && a.ink < lim ? blank : kept).push(i));
+  return { blank, kept };
 }
 async function drawPreview() {
   if (!built || !$("toolsView") || $("toolsView").hidden) return;
@@ -437,24 +488,37 @@ async function drawPreview() {
   try {
     const p = await ensurePv(item);
     if (tok !== pvTok) return;
+    let src = null, info = null;
     if (k === "blank") {
-      nav.innerHTML = navHtml(item, null);
-      setInfo(t("tlBlankScan"), false);
-      p.an ||= await analyze(p.bytes, {});
-      if (tok !== pvTok) return;
-      const lim = E.BLANK_LIMIT[cfgOf("blank").sens] ?? E.BLANK_LIMIT.normal;
-      const list = p.an.map((a, i) => (a && a.ink < lim ? i + 1 : 0)).filter(Boolean);
-      setInfo(list.length ? t("tlBlankFound", { p: list.join(t("tlSep")), n: p.n }) : t("tlBlankNone"), false);
-      return;
+      if (!p.an) {
+        nav.innerHTML = navHtml(item, null);
+        setInfo(t("tlBlankScan"), false);
+        p.anP ||= analyze(p.bytes, { stop: () => pv !== p, onPage: (i, n) => { if (pv === p && pvTok === p.scanTok && i % 8 === 0) setInfo(`${t("tlBlankScan")} ${i}/${n}`, false); } });
+        p.scanTok = tok;
+        try { p.an = await p.anP; } catch (e) { p.anP = null; if (String(e && e.message) === "STOPPED") return; throw e; }
+        if (tok !== pvTok) return;
+      }
+      const { blank, kept } = blankSplit(p);
+      p.kept = kept;
+      if (!kept.length) { nav.innerHTML = navHtml(item, null); setInfo(t("tlErrAllBlank"), false); return; }
+      if (!kept.includes(p.page)) p.page = kept.find((x) => x >= p.page) ?? kept[kept.length - 1];
+      const pos = kept.indexOf(p.page);
+      const note = blank.length ? t("tlBlankNav", { k: blank.length, p: blank.map((x) => x + 1).join(t("tlSep")) }) : t("tlBlankNone");
+      src = p.page;
+      info = { label: `${t("tlPrevPage", { p: pos + 1, n: kept.length })} · ${note}`, prev: pos > 0, next: pos < kept.length - 1 };
+    } else {
+      p.kept = null;
+      p.page = Math.max(0, Math.min(p.page, p.n - 1));
+      src = p.page;
+      info = { label: t("tlPrevPage", { p: p.page + 1, n: p.n }), prev: p.page > 0, next: p.page < p.n - 1 };
     }
-    p.page = Math.max(0, Math.min(p.page, p.n - 1));
-    const out = await E.previewPage(p.doc, p.bytes, p.page, { [k]: runCfg(k) }, hooks());
+    const out = await E.previewPage(p.doc, p.bytes, src, k === "blank" ? {} : { [k]: runCfg(k) }, hooks());
     if (tok !== pvTok) return;
     await paintBytes(out, tok);
     if (tok !== pvTok) return;
     p.shown = out;
     setInfo("", true);
-    nav.innerHTML = navHtml(item, p);
+    nav.innerHTML = navHtml(item, info);
   } catch (e) {
     if (tok !== pvTok) return;
     const m = String(e && e.message || e);
@@ -467,7 +531,10 @@ function onNav(e) {
   if (z) { const d = +z.dataset.z; setZoom(d === 0 ? 1 : d > 0 ? zoom * 1.25 : zoom / 1.25); return; }
   const b = e.target.closest("button[data-n]");
   if (!b || !pv) return;
-  pv.page += +b.dataset.n; schedulePreview(0);
+  const d = +b.dataset.n;
+  if (pv.kept && state().sel === "blank") { const pos = pv.kept.indexOf(pv.page); pv.page = pv.kept[Math.max(0, Math.min(pv.kept.length - 1, pos + d))]; }
+  else pv.page += d;
+  schedulePreview(0);
 }
 
 // ---- the files
@@ -501,9 +568,9 @@ function pgHtml(f) {
 function rowHtml(f) {
   const cur = f.id === (previewItem() || {}).id;
   const i = files.indexOf(f);
-  return `<div class="tl-row${cur ? " cur" : ""}${f.state === "run" ? " run" : ""}" data-id="${f.id}" draggable="false">
+  return `<div class="tl-row${cur ? " cur" : ""}${f.state === "run" ? " run" : ""}" data-id="${f.id}" >
     <span class="tl-grip" title="${esc(t("tlDrag"))}">${icon("grip")}</span>
-    <span class="tl-name" dir="auto" title="${esc(f.name)}">${esc(f.name)}</span>
+    <span class="tl-name" title="${esc(f.name)}">${esc(f.name)}</span>
     <span class="tl-meta">${f.pages != null ? esc(pagesWord(f.pages)) : f.locked || f.bad ? "" : esc(t("tlCounting"))}</span>
     <span class="tl-meta">${f.size ? esc(fmtSize(f.size)) : ""}</span>
     ${pgHtml(f)}
