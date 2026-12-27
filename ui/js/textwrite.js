@@ -12,6 +12,10 @@
 import { charClass } from "./textmodel.js";
 import { reorder, mirrorChar } from "./bidi.js";
 
+// Word draws only these as mirrored glyphs in right-to-left text; signs such as ≥ ≤ ∈ stay as they are on the page
+const GLYPH_MIRROR = new Set(["(", ")", "[", "]", "{", "}", "<", ">", "«", "»"]);
+const glyphMirror = (ch) => (GLYPH_MIRROR.has(ch) ? mirrorChar(ch) : ch);
+
 /** Bundled fonts (ui/fonts). Latin ones come in 4 styles, Arabic in 2. */
 export const FONT_DIR = "fonts/";
 export const FAMILIES = {
@@ -73,7 +77,7 @@ function visualRuns(text, base, map) {
   }
   return runs.map((r) => {
     const idx = r.idx.sort((a, b) => a - b);
-    const plain = idx.map((i) => (mirrored[i] ? mirrorChar(chars[i]) : chars[i]));
+    const plain = idx.map((i) => (mirrored[i] ? glyphMirror(chars[i]) : chars[i]));
     // `shown`: what is drawn (digits may take another shape); `text`: what the line says (copied / searched)
     return { dir: r.dir, text: plain.join(""), shown: map ? idx.map((i, k) => map[i] || plain[k]).join("") : null };
   });

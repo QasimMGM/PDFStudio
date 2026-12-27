@@ -255,12 +255,13 @@ export class TextEdits {
           if (ex >= 0.12) wsp = Math.min(1, +ex.toFixed(3));
         }
         const m = buildModel(g);
+        const pageDir = (m.lines.find((l) => l.dir) || {}).dir || null;   // paragraph direction proven by the page (only when the first letter gives the wrong one)
         const text = m.text.replace(/\n+$/g, "").replace(/\n/g, " ");
         if (!text.trim()) continue;
         const key = `${num}:${Math.round(x0)}:${Math.round(base)}`;
         const c1 = vp.convertToViewportPoint(x0, base - size * 0.25), c2 = vp.convertToViewportPoint(x1, base + size * 0.85);
         o.segs.push({
-          key, num, x0, x1, base, size, text, digits: shapesForText(text, m.src, g), fontName: lead.fontName, arFont: bAr.n, latFont: bLat.n, wsp,
+          key, num, x0, x1, base, size, text, dir: pageDir, digits: shapesForText(text, m.src, g), fontName: lead.fontName, arFont: bAr.n, latFont: bLat.n, wsp,
           items: g.map((it) => ({ x: it.transform[4], w: it.width, y: it.transform[5] })),
           D: { x0: Math.min(c1[0], c2[0]), y0: Math.min(c1[1], c2[1]), x1: Math.max(c1[0], c2[0]), y1: Math.max(c1[1], c2[1]) },
           fx: [Math.min(c1[0], c2[0]) / vp.width, Math.min(c1[1], c2[1]) / vp.height, Math.max(c1[0], c2[0]) / vp.width, Math.max(c1[1], c2[1]) / vp.height],
@@ -272,7 +273,7 @@ export class TextEdits {
     // lines that also share their start edge (a real block), and this line starts inside that block. A first line
     // with an indent still counts; the short last line of a paragraph and ragged lines never do.
     for (const q of o.segs) {
-      const rtl = paraDir(q.text) === "rtl";
+      const rtl = (q.dir || paraDir(q.text)) === "rtl";
       const end = rtl ? "x0" : "x1", start = rtl ? "x1" : "x0";
       q.flush = false;
       if (!(q.x1 - q.x0 > 40)) continue;
@@ -401,7 +402,7 @@ export class TextEdits {
         count++;
       }
       rec.text = text;
-      if (!rec.dirLocked) rec.dir = paraDir(text || rec.orig);
+      if (!rec.dirLocked) rec.dir = rec.pageDir || paraDir(text || rec.orig);
       if (rec.isNew) { if (text.trim()) this.edits.set(key, rec); else { this.edits.delete(key); if (this.cur === rec) this.cur = null; } }
       else if (text === rec.orig && !this.#propsChanged(rec)) this.edits.delete(key);
       else this.edits.set(key, rec);
@@ -784,7 +785,7 @@ export class TextEdits {
     if (near) base = await this.#newRecord(near);
     else base = { size: 12, color: "#000000", bold: false, italic: false, ar: "naskh", lat: "sans", detected: "", detectedSize: 12, dir: document.documentElement.dir === "rtl" ? "rtl" : "ltr" };
     const [px, py] = o.vp.convertToPdfPoint(dx, dy);
-    const dir = near ? paraDir(near.text) : base.dir;
+    const dir = near ? (near.dir || paraDir(near.text)) : base.dir;
     const rec = {
       ...base, key: `new:${num}:${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, page: num, isNew: true,
       orig: "", text: "", dir, dirLocked: true, align: null, x0: px, x1: px, baseline: py - base.size * 0.3,
@@ -887,7 +888,7 @@ export class TextEdits {
     if (s.latFont && s.latFont !== s.fontName) { const r = await roleFont(s.latFont, false); lat = r.m.lat || r.m.sys || r.d.lat; }
     return {
       key: s.key, page: s.num, orig: s.text, text: s.text, digits: s.digits || "",
-      dir: paraDir(s.text), align: null,
+      dir: s.dir || paraDir(s.text), pageDir: s.dir || null, align: null,
       x0: s.x0, x1: s.x1, baseline: s.base, size: snapSize(s.size),
       color: col.color, bg: col.bg, bold: d.bold, italic: d.italic, ar, lat,
       detected: d.name || (fobj ? "?" : ""), detectedSize: snapSize(s.size),
@@ -1193,7 +1194,7 @@ export class TextEdits {
       if (changed) {
         this.#push();
         rec.text = text;
-        if (!ed.existed || true) rec.dir = rec.dirLocked ? rec.dir : paraDir(text || rec.orig);
+        if (!ed.existed || true) rec.dir = rec.dirLocked ? rec.dir : (rec.pageDir || paraDir(text || rec.orig));
         if (rec.isNew) { if (text.trim()) { rec.w = Math.max(widthPt, rec.size * 0.6); this.edits.set(rec.key, rec); } else { this.edits.delete(rec.key); if (this.cur === rec) this.cur = null; } }
         else if (text === rec.orig && !this.#propsChanged(rec)) this.edits.delete(rec.key); else this.edits.set(rec.key, rec);
         this.dirty = true; this.host.onChange();

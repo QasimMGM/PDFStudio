@@ -14,7 +14,7 @@ import { reorder } from "./bidi.js";
 
 const RTL_RE = /[֐-׿؀-ٟ\u066D-\u06EFۺ-ࣿיִ-﷿ﹰ-﻿]/;
 const LTR_RE = /[\p{L}\p{N}]/u;
-const ET = new Set(["%", "‰", "°", "٪", "$", "€", "£", "+", "#"]);
+const ET = new Set(["%", "‰", "°", "٪", "$", "€", "£", "+", "#", "±", "¥", "¢"]);
 const CS = new Set([".", ",", ":", "/", "-", "٫", "٬"]);
 const MIRROR = { "(": ")", ")": "(", "[": "]", "]": "[", "{": "}", "}": "{", "<": ">", ">": "<", "«": "»", "»": "«" };
 
@@ -86,9 +86,9 @@ const SAME_BRACKET = { ")": "(", "]": "[", "}": "{", ">": "<", "»": "«" };
  * How many characters of `logical`, once the standard bidi rules draw them, are NOT where the page has them (-1 = cannot tell).
  * Combining marks are left out (their place on the page is only approximate); equal characters are interchangeable.
  */
-function misplaced(chars, logical, loose = true) {
+function misplaced(chars, logical, loose = true, base = null) {
   if (logical.length !== chars.length) return -1;
-  const { order, mirrored } = reorder(logical.map((x) => x.c).join(""), textDir(logical));
+  const { order, mirrored } = reorder(logical.map((x) => x.c).join(""), base || textDir(logical));
   if (order.length !== logical.length) return -1;
   const norm = (c) => (loose ? SAME_BRACKET[c] || c : c);
   const drawn = [];
@@ -117,9 +117,18 @@ function visualToLogical(chars) {
     () => ({ r: flipNumberSpans(chars, visualToLogicalOld(chars, true)), loose: true }),
     () => ({ r: flipNumberSpans(chars, visualToLogicalOld(chars, false)), loose: true }),
   ];
+  const cands = [];
   for (const t of tries) {
     const { r, loose } = t();
     if (r && misplaced(chars, r, loose) === 0) return r;
+    if (r) cands.push({ r, loose });
+  }
+  // Nothing is drawn like the page with the direction the text's first letter gives. The paragraph itself may run the other way
+  // (a line that starts with Latin letters inside an Arabic paragraph, e.g. "W1: كتلة…"): if the opposite direction draws the
+  // line exactly like the page, the reading is kept and that direction is recorded on it (the editor and writer then use it).
+  const opp = textDir(a) === "rtl" ? "ltr" : "rtl";
+  for (const { r, loose } of [{ r: a, loose: true }, ...cands]) {
+    if (misplaced(chars, r, loose, opp) === 0) { r.dir = opp; return r; }
   }
   return a;
 }
@@ -190,7 +199,8 @@ function searchNumberOrder(chars, mirror) {
     if (b + 1 < rev.length && ET.has(rev[b + 1].c)) b++;
     const run = rev.slice(a, b + 1).reverse();
     const pieces = chunkPieces(run);
-    plan.push({ run, pieces, flippable: pieces.filter((p) => p.k !== "n").length > 1 });
+    // a sign stuck to a number (95%, ±2) is written before or after it: the order of that pair is flippable too
+    plan.push({ run, pieces, flippable: pieces.filter((p) => p.k !== "n").length > 1 || ((a !== i || b !== j) && pieces.length > 1) });
     i = b + 1;
   }
   const flipChars = (p) => (p.k !== "n" ? p.ch : p.ch.slice().reverse().map((x) => { const m = mirror ? MIRROR[x.c] : null; return m ? { c: m, src: x.src, _k: x._k } : x; }));
@@ -678,7 +688,7 @@ export function buildModel(items) {
       if (ch.marks) ch.marks.forEach(emit);
     }
     // collapse double spaces created by gap detection
-    outLines.push({ start, end: text.length, idxs: L.glyphs.map((g) => g.idx), angle: L.angle, y: L.y, h: L.h });
+    outLines.push({ start, end: text.length, idxs: L.glyphs.map((g) => g.idx), angle: L.angle, y: L.y, h: L.h, dir: logical.dir || null });
     text += "\n"; src.push(null);
   }
   return { text, src, lines: outLines };
