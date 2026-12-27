@@ -31,9 +31,32 @@ export function reverseLigatureEntries(text) {
   const fix = (hex) => { const r = revDst(hex); if (r) { changed = true; return r; } return hex; };
   let out = text.replace(/beginbfchar([\s\S]*?)endbfchar/g, (w, body) =>
     "beginbfchar" + body.replace(/(<[0-9A-Fa-f]{4}>\s*)<([0-9A-Fa-f]{8,})>/g, (m, src, dst) => src + "<" + fix(dst) + ">") + "endbfchar");
-  out = out.replace(/beginbfrange([\s\S]*?)endbfrange/g, (w, body) =>
-    "beginbfrange" + body.replace(/\[([^\]]*)\]/g, (m, inner) => "[" + inner.replace(/<([0-9A-Fa-f]{8,})>/g, (mm, d) => "<" + fix(d) + ">") + "]")
-      .replace(/(<[0-9A-Fa-f]{4}>\s*<[0-9A-Fa-f]{4}>\s*)<([0-9A-Fa-f]{8,})>/g, (m, src, dst) => src + "<" + fix(dst) + ">") + "endbfrange");
+  // bfrange: read it entry by entry (<lo> <hi> <dst>  or  <lo> <hi> [<dst> <dst> …]) so that every destination is reversed exactly once.
+  out = out.replace(/beginbfrange([\s\S]*?)endbfrange/g, (w, body) => {
+    const tok = body.match(/<[0-9A-Fa-f]+>|\[|\]/g) || [];
+    const parts = [];
+    for (let i = 0; i < tok.length;) {
+      if (tok[i] === "[" || tok[i] === "]" || i + 2 >= tok.length) { i++; continue; }          // not an entry start: skip
+      const lo = tok[i].slice(1, -1), hi = tok[i + 1].slice(1, -1);
+      if (tok[i + 2] === "[") {
+        let j = i + 3; const list = [];
+        while (j < tok.length && tok[j] !== "]") { list.push("<" + fix(tok[j].slice(1, -1)) + ">"); j++; }
+        parts.push(`<${lo}> <${hi}> [${list.join(" ")}]`);
+        i = j + 1;
+      } else {
+        const dst = tok[i + 2].slice(1, -1);
+        const n = parseInt(hi, 16) - parseInt(lo, 16);
+        if (n > 0 && dst.length >= 8 && dst.length % 4 === 0) {
+          // a range raises the LAST unit of the destination for each next code (لآ, لأ, …): give every code its own entry, then reverse
+          const base = BigInt("0x" + dst), list = [];
+          for (let k = 0; k <= n; k++) list.push("<" + fix((base + BigInt(k)).toString(16).toUpperCase().padStart(dst.length, "0")) + ">");
+          parts.push(`<${lo}> <${hi}> [${list.join(" ")}]`);
+        } else parts.push(`<${lo}> <${hi}> <${fix(dst)}>`);
+        i += 3;
+      }
+    }
+    return "beginbfrange\n" + parts.join("\n") + "\nendbfrange";
+  });
   return changed ? out : null;
 }
 
