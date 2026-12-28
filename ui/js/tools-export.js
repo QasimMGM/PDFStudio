@@ -7,13 +7,15 @@ import { loadDocument, pdfjsLib } from "./viewer.js";
 import { repairForReading } from "./repair.js";
 import { enrichItems } from "./pageinfo.js";
 import { buildModel, textForItems } from "./textmodel.js";
+import { translatePages } from "./tools-translate.js";
+import { textDocument } from "./tools-engine.js";
 
 const pad = (n, w) => String(n).padStart(w, "0");
 const toBlob = (cv, type, q) => new Promise((r) => cv.toBlob(r, type, q));
 const blobBytes = async (b) => new Uint8Array(await b.arrayBuffer());
 
 /** The text of every page (reading order, Arabic in logical order), pages separated by an empty line. */
-async function textOf(pdf, stop) {
+export async function textOf(pdf, stop) {
   const out = [];
   for (let n = 1; n <= pdf.numPages; n++) {
     if (stop()) throw new Error("STOPPED");
@@ -111,7 +113,7 @@ async function embedded(pdf, o, save, stem, word, step, stop) {
  * on = {fromPdf?: {fmt: "png"|"jpg"|"txt", dpi}, extract?: {fmt, min}}; save(name, ext, bytes); step(a, b); stop() → boolean.
  * words = {page, image}. Returns {files, size, noText?, noImages?}.
  */
-export async function exportExtras(bytes, stem, on, words, save, step, stop) {
+export async function exportExtras(bytes, stem, on, words, save, step, stop, env = {}) {
   let view = bytes;
   try { view = (await repairForReading(bytes)) || bytes; } catch { /* the plain file */ }
   const pdf = await loadDocument(view.slice()).promise;
@@ -128,6 +130,24 @@ export async function exportExtras(bytes, stem, on, words, save, step, stop) {
           await save(stem, "txt", b); res.files++; res.size += b.length;
         }
       } else { const r = await pageImages(pdf, on.fromPdf, save, stem, words.page, step, stop); res.files += r.files; res.size += r.size; }
+    }
+    if (on.translate) {
+      const pages = await textOf(pdf, stop);
+      if (!pages.some((p) => p.trim())) res.noText = true;
+      else {
+        const r = await translatePages(pages, { from: on.translate.from, to: on.translate.to }, { stop, fetch: env.fetch, onProgress: (a, b) => step(Math.min(b, Math.floor(a) + 1), b) });
+        const name = `${stem} - ${on.translate.to}`;
+        if (on.translate.fmt === "pdf") {
+          const paras = [];
+          r.pages.forEach((txt, i) => { if (i) paras.push({ text: "" }); String(txt).split(/\n+/).forEach((l) => paras.push({ text: l, gap: 6 })); });
+          const d = await textDocument(paras, { fontSize: 12 }, env.fontHooks || {});
+          await save(name, "pdf", d.bytes); res.files++; res.size += d.bytes.length;
+        } else {
+          const text = r.pages.map((x) => String(x).trim()).filter(Boolean).join("\n\n");
+          const enc = new TextEncoder().encode(text.replace(/\n/g, "\r\n")), b = new Uint8Array(enc.length + 3); b.set([0xef, 0xbb, 0xbf]); b.set(enc, 3);
+          await save(name, "txt", b); res.files++; res.size += b.length;
+        }
+      }
     }
     if (on.extract) {
       const r = await embedded(pdf, on.extract, save, stem, words.image, step, stop);

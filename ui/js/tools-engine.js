@@ -532,9 +532,10 @@ export async function interleaveBytes(list, revSecond) {
 export async function applyTools(bytes, cfg, hooks) {
   if (isEncrypted(bytes)) throw new Error("ENCRYPTED");
   const stop = () => { if (hooks.stop && hooks.stop()) throw new Error("STOPPED"); };
-  const any = ORDER.some((k) => cfg[k]) || !!cfg.protect;
+  const any = ORDER.some((k) => cfg[k]) || !!cfg.protect || !!cfg.ocr;
   if (!any) { const d = await PL.PDFDocument.load(bytes, { updateMetadata: false }); return { bytes, pages: d.getPageCount() }; }
   if (cfg.enhance && hooks.enhance) { hooks.onStep && hooks.onStep("enhance"); bytes = await hooks.enhance(bytes, cfg.enhance); stop(); }
+  if (cfg.ocr && hooks.ocr) { hooks.onStep && hooks.onStep("ocr"); bytes = await hooks.ocr(bytes, cfg.ocr); stop(); }
   const autoCrop = cfg.crop && cfg.crop.mode === "auto";
   let an = null;
   if (cfg.blank || autoCrop) { hooks.onStep && hooks.onStep("scan"); an = await hooks.analyze(bytes, { bbox: !!autoCrop, stop: hooks.stop, onPage: hooks.onPage }); stop(); }
@@ -639,4 +640,43 @@ export async function previewPage(srcDoc, bytes, index, cfg, hooks) {
     await numberPage(doc, pg, small.number, { n: numberAt(index, ns, small.number), total: numberTotal(ns, small.number, total) }, hooks, fk);
   }
   return doc.save();
+}
+
+/**
+ * A new PDF made of paragraphs: paras = [{text, size?, bold?, gap?, color?}] ("" = a blank line), o = {size: [w, h], margin (cm), fontSize}.
+ * Arabic and English are shaped and ordered like every other text this program writes (the letters are drawn as outlines).
+ * Returns {bytes, pages}.
+ */
+export async function textDocument(paras, o, hooks) {
+  const doc = await PL.PDFDocument.create();
+  const [W, H] = (o && o.size) || PAGE_SIZES.a4, M = ((o && o.margin) ?? 2) * PT_CM, base = (o && o.fontSize) || 12;
+  const fk = await fontPair(hooks, { ar: "naskh", lat: "sans" }), fkB = await fontPair(hooks, { ar: "naskh", lat: "sans", bold: true });
+  const ctx = doc.context;
+  let page = null, y = 0, buf = "", count = 0;
+  const flush = () => { if (page && buf) page.node.set(PL.PDFName.of("Contents"), ctx.register(ctx.flateStream(L1(buf)))); buf = ""; };
+  const fresh = () => { flush(); page = doc.addPage([W, H]); count++; y = H - M - base; };
+  for (const p of paras) {
+    const text = String(p.text || "").replace(/\s+/g, " ").trim();
+    const sz = p.size || base, f = p.bold ? fkB : fk;
+    if (!text) { y -= sz * 0.9; continue; }
+    const dir = paraDir(text), words = text.split(" "), lines = [];
+    let cur = "";
+    for (const w of words) {
+      const cand = cur ? cur + " " + w : w;
+      if (cur && shapeLine(cand, dir, sz, f).width > W - 2 * M) { lines.push(cur); cur = w; } else cur = cand;
+    }
+    if (cur) lines.push(cur);
+    for (const line of lines) {
+      if (!page || y < M) fresh();
+      const shaped = shapeLine(line, dir, sz, f), x = dir === "rtl" ? W - M - shaped.width : M;
+      const rgb = hexRgb(p.color || "#000000").map(n3);
+      const ops = textOps(shaped, x, y);
+      if (ops) buf += `q ${rgb.join(" ")} rg\n${ops}Q\n`;
+      y -= sz * 1.55;
+    }
+    y -= p.gap ?? sz * 0.5;
+  }
+  if (!page) fresh();
+  flush();
+  return { bytes: await doc.save(), pages: count };
 }

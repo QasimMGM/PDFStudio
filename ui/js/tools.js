@@ -10,7 +10,11 @@ import { loadDocument } from "./viewer.js";
 import * as platform from "./platform.js";
 import * as E from "./tools-engine.js";
 import * as FS from "./fontsrc.js";
-import { exportExtras } from "./tools-export.js";
+import { exportExtras, textOf } from "./tools-export.js";
+import { repairForReading } from "./repair.js";
+import { ocrDoc } from "./tools-ocr.js";
+import { compareText, textReportHtml, compareVisual } from "./tools-compare.js";
+import { LANGS } from "./tools-translate.js";
 import { enhanceDoc, scanImagePages } from "./tools-enhance.js";
 import { encryptDoc, decryptPdf } from "./tools-crypt.js";
 import { compressDoc } from "./tools-compress.js";
@@ -22,7 +26,9 @@ let C = null;
 export function init(ctx) { C = ctx; }
 
 // ------------------------------------------------------------------ the tools
-const KEYS = ["blank", "crop", "rotate", "number", "mark", "flatten", "resize", "arrange", "header", "meta", "fromPdf", "extract", "etext", "ebg", "eweight", "edeskew", "einvert", "protect", "unprotect"];
+const KEYS = ["blank", "crop", "rotate", "number", "mark", "flatten", "resize", "arrange", "header", "meta", "fromPdf", "extract", "etext", "ebg", "eweight", "edeskew", "einvert", "protect", "unprotect", "ocr", "translate", "compText", "compVis"];
+/** The two comparison tools: they work on two files together and run on their own. */
+const CMP = ["compText", "compVis"];
 /** The two protection tools: not page steps, the engine gets them as hooks. */
 const PROT = ["protect", "unprotect"];
 /** Passwords live in memory only (never saved with the settings). */
@@ -30,7 +36,7 @@ const secrets = { user: "", owner: "", pass: "" };
 /** The picture-improving tools (one engine step, "enhance"). They only touch pages that are pictures. */
 const ENH = ["etext", "ebg", "eweight", "edeskew", "einvert"];
 /** Tools that make other files (pictures, text) from the finished PDF instead of changing it. */
-const EXPORTS = ["fromPdf", "extract"];
+const EXPORTS = ["fromPdf", "extract", "translate"];
 const DEF_TOPDF = { size: "fit" };
 const DEF = {
   blank: { sens: "normal" },
@@ -43,6 +49,10 @@ const DEF = {
   arrange: { mode: "reverse", rtl: true, border: false },
   header: { head: "", headAlign: "c", foot: "", footAlign: "c", size: 10, color: "#555555", marginV: 1, marginH: 1.5, digits: "latin", style: "sans", font: "", bold: false, italic: false },
   meta: { title: "", author: "", subject: "", keywords: "" },
+  ocr: { lang: "ara+eng" },
+  translate: { from: "auto", to: "en", fmt: "txt", keepPdf: false },
+  compText: { marks: true, nocase: true },
+  compVis: { sens: "normal" },
   protect: { print: true, copy: true, edit: true, annot: true },
   unprotect: {},
   etext: { level: 3 }, ebg: { level: 3 }, eweight: { level: 1 }, edeskew: {}, einvert: {},
@@ -69,7 +79,7 @@ const cfgOf = (k) => {
   return c;
 };
 function save() { C.settings.tools = { on: st.on, cfg: st.cfg, sel: st.sel, group: st.group, out: st.out }; C.saveSettings(); renderOps(); }
-const enabled = () => [...ENH, ...PROT, ...E.ORDER, ...EXPORTS].filter((k) => state().on[k]);
+const enabled = () => [...ENH, ...PROT, ...CMP, "ocr", ...E.ORDER, ...EXPORTS].filter((k) => state().on[k]);
 
 /** The settings of tool k in the form the engine wants (every tool works on all the pages of what comes out). */
 function runCfg(k) {
@@ -86,7 +96,8 @@ function runCfg(k) {
 }
 function buildCfg() {
   const cfg = {};
-  for (const k of enabled()) if (!EXPORTS.includes(k) && !ENH.includes(k) && !PROT.includes(k)) cfg[k] = runCfg(k);
+  for (const k of enabled()) if (!EXPORTS.includes(k) && !ENH.includes(k) && !PROT.includes(k) && !CMP.includes(k) && k !== "ocr") cfg[k] = runCfg(k);
+  if (state().on.ocr) cfg.ocr = { lang: cfgOf("ocr").lang };
   if (state().on.protect) { const c = cfgOf("protect"); cfg.protect = { user: secrets.user, owner: secrets.owner, print: !!c.print, copy: !!c.copy, edit: !!c.edit, annot: !!c.annot }; }
   const en = enhCfg(); if (en) cfg.enhance = en;
   const o = state().out; if (o.cmp && o.cmp !== "none") cfg.compress = { quality: +o.cq, dpi: +o.cdpi, mode: o.cmode };
@@ -108,7 +119,7 @@ function exportsOn() {
 function pdfWanted(list) {
   const ex = exportsOn();
   if (!ex) return true;
-  return E.ORDER.some((k) => state().on[k]) || ENH.some((k) => state().on[k]) || state().out.merge || Object.values(ex).some((c) => c.keepPdf) || list.some((f) => f.sel && f.sel.mode && f.sel.mode !== "all");
+  return E.ORDER.some((k) => state().on[k]) || state().on.ocr || ENH.some((k) => state().on[k]) || state().out.merge || Object.values(ex).some((c) => c.keepPdf) || list.some((f) => f.sel && f.sel.mode && f.sel.mode !== "all");
 }
 
 // ------------------------------------------------------------------ files
@@ -355,7 +366,7 @@ async function outlineOf(bytes, level) {
   return out;
 }
 const words = () => ({ split: t("tlSufSplit") });
-const hooks = (extra = {}) => ({ protect(doc, o) { return encryptDoc(doc, o); }, unprotect: state().on.unprotect ? (b) => decryptPdf(b, secrets.pass) : undefined, compress(doc, o) { return compressDoc(doc, o, { stop: this.stop }); }, enhance(b, o) { return enhanceDoc(b, o, { stop: this.stop, onPage: this.onPage }); }, dateText: new Date().toLocaleDateString(getLang() === "ar" ? "ar-IQ" : "en-GB"), resolveFont: FS.resolveFont, analyze, outline: outlineOf, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
+const hooks = (extra = {}) => ({ ocr(b, o) { return ocrDoc(b, o, { stop: this.stop, onPage: this.onPage, status: (w) => { if (w !== "recognizing text" && this.onStep) this.onStep("ocrload"); }, fontkit: globalThis.fontkit }).then((r) => { if (this.ocrDone) this.ocrDone(r); return r.bytes; }); }, protect(doc, o) { return encryptDoc(doc, o); }, unprotect: state().on.unprotect ? (b) => decryptPdf(b, secrets.pass) : undefined, compress(doc, o) { return compressDoc(doc, o, { stop: this.stop }); }, enhance(b, o) { return enhanceDoc(b, o, { stop: this.stop, onPage: this.onPage }); }, dateText: new Date().toLocaleDateString(getLang() === "ar" ? "ar-IQ" : "en-GB"), resolveFont: FS.resolveFont, analyze, outline: outlineOf, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
 
 // ------------------------------------------------------------------ the screen
 let built = false;
@@ -489,6 +500,10 @@ function optsSummary(k) {
   if (k === "fromPdf") return c.fmt === "txt" ? t("tlFmtTxt") : `${t(c.fmt === "jpg" ? "tlFmtJpg" : "tlFmtPng")} · ${c.dpi} DPI`;
   if (k === "extract") return `${c.fmt.toUpperCase()} · ${t("tlMinPx")} ${c.min}`;
   if (k === "flatten") return t("tlFlatNote");
+  if (k === "ocr") return t({ "ara+eng": "tlOcrAE", ara: "tlOcrAr", eng: "tlOcrEn" }[c.lang] || "tlOcrAE");
+  if (k === "translate") return `${c.from === "auto" ? t("tlTrAuto") : LANGS[c.from]} → ${LANGS[c.to]} · ${c.fmt === "pdf" ? "PDF" : "TXT"}`;
+  if (k === "compText") return t("tlCmpDescT");
+  if (k === "compVis") return t("tlCmpSens") + ": " + t({ low: "tlCmpSLow", normal: "tlCmpSNorm", high: "tlCmpSHigh" }[c.sens] || "tlCmpSNorm");
   if (k === "protect") return [secrets.user ? t("tlPwOpen") : t("tlPwNoOpen"), [c.print || "", c.copy || "", c.edit || "", c.annot || ""].every(Boolean) ? "" : t("tlPermLimited")].filter(Boolean).join(" · ");
   if (k === "unprotect") return secrets.pass ? t("tlPwGiven") : t("tlPwEmpty");
   if (k === "resize") return `${{ a3: "A3", a4: "A4", a5: "A5", letter: "Letter", legal: "Legal" }[c.size]} · ${t({ auto: "tlOriAuto", p: "tlPortrait", l: "tlLandscape" }[c.ori])} · ${t(c.fit === "stretch" ? "tlFitStretch" : "tlFitFit")}`;
@@ -524,12 +539,12 @@ const GROUPS = [
   { id: "page", name: "tlGPage", tools: ["mark", "header", "number"] },
   { id: "content", name: "tlGContent", tools: ["fromPdf", "extract", "ocr", "translate"] },
   { id: "improve", name: "tlGImprove", tools: ENH },
-  { id: "compare", name: "tlGCompare", tools: [] },
+  { id: "compare", name: "tlGCompare", tools: CMP },
   { id: "out", name: "tlGOut", tools: [] },
 ];
 const TNM = { rotate: "tlNmRotate", blank: "tlNmBlank", crop: "tlNmCrop", number: "tlNmNumber", mark: "tlNmMark",
   toPdf: "tlToPdf", flatten: "tlFlatten", protect: "tlProtect", unprotect: "tlUnprotect", meta: "tlMeta", resize: "tlResize", arrange: "tlArrange",
-  etext: "tlEText", ebg: "tlEBg", eweight: "tlEWeight", edeskew: "tlEDeskew", einvert: "tlEInvert", header: "tlHeader", fromPdf: "tlFromPdf", extract: "tlExtract", ocr: "tlOcr", translate: "tlTranslate" };
+  etext: "tlEText", ebg: "tlEBg", eweight: "tlEWeight", edeskew: "tlEDeskew", einvert: "tlEInvert", header: "tlHeader", fromPdf: "tlFromPdf", extract: "tlExtract", ocr: "tlOcr", translate: "tlTranslate", compText: "tlCmpText", compVis: "tlCmpVis" };
 /** Tools that cannot be ticked together (ticking one unticks the other). */
 const EXCL = [["protect", "unprotect"]];
 const groupOf = (k) => GROUPS.find((g) => g.tools.includes(k));
@@ -668,6 +683,10 @@ function optsHtml(k) {
   if (k === "fromPdf") return lab(t("tlFmt"), select("fmt", [["png", t("tlFmtPng")], ["jpg", t("tlFmtJpg")], ["txt", t("tlFmtTxt")]], true))
     + (c.fmt === "txt" ? "" : lab(t("tlDpi"), select("dpi", [[72, "72"], [150, "150"], [300, "300"]]))) + keepBox();
   if (k === "extract") return lab(t("tlFmt"), select("fmt", [["png", "PNG"], ["jpg", "JPG"]])) + lab(t("tlMinPx"), num("min", 1, 5000, 1, t("tlPx"))) + keepBox();
+  if (k === "ocr") return lab(t("tlOcrLang"), select("lang", [["ara+eng", t("tlOcrAE")], ["ara", t("tlOcrAr")], ["eng", t("tlOcrEn")]])) + `<span class="tl-note">${esc(t("tlOcrNote"))}</span>`;
+  if (k === "translate") return lab(t("tlTrFrom"), select("from", [["auto", t("tlTrAuto")], ...Object.entries(LANGS)])) + lab(t("tlTrTo"), select("to", Object.entries(LANGS))) + lab(t("tlTrFmt"), select("fmt", [["txt", t("tlTrTxt")], ["pdf", t("tlTrPdf")]])) + keepBox() + `<span class="tl-note">${esc(t("tlTrNote"))}</span>`;
+  if (k === "compText") return `<label class="tl-chk"><input type="checkbox" ${d} data-f="marks" data-t="b" ${c.marks ? "checked" : ""}>${esc(t("tlCmpMarks"))}</label><label class="tl-chk"><input type="checkbox" ${d} data-f="nocase" data-t="b" ${c.nocase ? "checked" : ""}>${esc(t("tlCmpCase"))}</label><span class="tl-note">${esc(t("tlCmpNote"))}</span>`;
+  if (k === "compVis") return lab(t("tlCmpSens"), select("sens", [["low", t("tlCmpSLow")], ["normal", t("tlCmpSNorm")], ["high", t("tlCmpSHigh")]])) + `<span class="tl-note">${esc(t("tlCmpNoteV"))}</span>`;
   if (k === "flatten") return `<span class="tl-note">${esc(t("tlFlatNote"))}</span>`;
   if (k === "resize") return lab(t("tlSizeTo"), select("size", [["a3", "A3"], ["a4", "A4"], ["a5", "A5"], ["letter", "Letter"], ["legal", "Legal"]]))
     + lab(t("tlOri"), select("ori", [["auto", t("tlOriAuto")], ["p", t("tlPortrait")], ["l", t("tlLandscape")]]))
@@ -1133,7 +1152,7 @@ function onFootClick(e) {
 }
 
 // ------------------------------------------------------------------ running
-const STEP = { read: "tlStepRead", scan: "tlStepScan", merge: "tlStepMerge", blank: "tlStepBlank", crop: "tlStepCrop", rotate: "tlStepRotate", number: "tlStepNumber", mark: "tlStepMark", flatten: "tlStepFlatten", compress: "tlStepCompress", protect: "tlStepProtect", enhance: "tlStepEnhance", export: "tlStepExport", resize: "tlStepResize", arrange: "tlStepArrange", header: "tlStepHeader", meta: "tlStepMeta", save: "tlStepSave" };
+const STEP = { read: "tlStepRead", scan: "tlStepScan", merge: "tlStepMerge", blank: "tlStepBlank", crop: "tlStepCrop", rotate: "tlStepRotate", number: "tlStepNumber", mark: "tlStepMark", flatten: "tlStepFlatten", compress: "tlStepCompress", protect: "tlStepProtect", ocr: "tlStepOcr", ocrload: "tlStepOcrLoad", enhance: "tlStepEnhance", export: "tlStepExport", resize: "tlStepResize", arrange: "tlStepArrange", header: "tlStepHeader", meta: "tlStepMeta", save: "tlStepSave" };
 /** The text key of a failed opening (wrong password, unsupported kind of protection…). */
 function cryptMsg(e) {
   const m = String(e && e.message);
@@ -1142,7 +1161,7 @@ function cryptMsg(e) {
 function errText(e) {
   const m = String((e && e.message) || e);
   if (m.startsWith("CONV:")) return convMsg(e, "");
-  const map = { PASSWORD: "tlErrPassword", ENCUNSUP: "tlErrEncUnsup", ENCBAD: "tlErrBad", ENCRYPTED: "tlErrEncrypted", BADFILE: "tlErrBad", ALLBLANK: "tlErrAllBlank", RANGE: "tlErrRange", NOTEXT: "tlErrNoText", MISMATCH: "tlErrMismatch", NOBOOKMARKS: "tlErrNoBookmarks" };
+  const map = { NETWORK: "tlErrNet", TRANSLATE: "tlErrTranslate", OCRLOAD: "tlErrOcrLoad", PASSWORD: "tlErrPassword", ENCUNSUP: "tlErrEncUnsup", ENCBAD: "tlErrBad", ENCRYPTED: "tlErrEncrypted", BADFILE: "tlErrBad", ALLBLANK: "tlErrAllBlank", RANGE: "tlErrRange", NOTEXT: "tlErrNoText", MISMATCH: "tlErrMismatch", NOBOOKMARKS: "tlErrNoBookmarks" };
   if (map[m]) return t(map[m]);
   return t("tlErrOther", { e: m.slice(0, 120) });
 }
@@ -1159,6 +1178,11 @@ function validate(list) {
   if (on.includes("meta") && !["title", "author", "subject", "keywords"].some((f) => String(cfgOf("meta")[f] || "").trim())) { s.group = "file"; s.sel = "meta"; save(); renderGroups(); renderTools(); C.toast(t("tlMetaMissing")); return false; }
   if (on.includes("protect") && !secrets.user && !secrets.owner) { s.group = "file"; s.sel = "protect"; save(); renderGroups(); renderTools(); C.toast(t("tlProtMissing")); return false; }
   if (on.includes("protect") && on.some((k) => EXPORTS.includes(k))) { C.toast(t("tlProtExport")); return false; }
+  const cmpOn = on.filter((k) => CMP.includes(k));
+  if (cmpOn.length) {
+    if (on.length > cmpOn.length) { C.toast(t("tlCmpAlone")); return false; }
+    if (list.length !== 2) { C.toast(t("tlCmpNeed2")); return false; }
+  }
   if (on.includes("mark") && markMissing()) { s.group = "page"; s.sel = "mark"; save(); renderGroups(); renderTools(); C.toast(t(cfgOf("mark").kind === "image" ? "tlImgMissing" : "tlTextMissing")); return false; }
   return true;
 }
@@ -1176,12 +1200,85 @@ async function saveOut(dir, o, ext = "pdf") {
   if (platform.isTauri) { const p = await freePath(dir, o.name, ext); await platform.writeBytes(p, o.bytes); return baseName(p); }
   await platform.writeBytes(safeName(o.name) + "." + ext, o.bytes); return o.name + "." + ext;
 }
+/** Translation sends text over the internet: ask once per session. */
+let netOk = false;
+function askNet() {
+  if (netOk) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let done = false;
+    const end = (v) => { if (done) return; done = true; if (v) netOk = true; C.closeModal(); resolve(v); };
+    C.openModal(t("tlTrTitle"), `<p dir="auto">${esc(t("tlTrAsk"))}</p>`, [{ label: t("cancel"), run: () => end(false) }, { label: t("tlTrSend"), cls: "primary", run: () => end(true) }], () => end(false));
+  });
+}
+/** The words of the comparison reports, in the language of the screen. */
+const reportWords = () => ({ title: t("tlRpTitle"), first: t("tlRpFirst"), second: t("tlRpSecond"), changed: t("tlRpChanged"), pages: t("tlRpPages"), identical: t("tlRpIdentical"), removedKey: t("tlRpRemoved"), addedKey: t("tlRpAdded"), onlyA: t("tlRpOnlyA"), onlyB: t("tlRpOnlyB"), same: t("tlRpSame"), empty: t("tlRpEmpty"), page: t("tlRpPage") });
+/** The PDF report of the visual comparison: a cover page, then every page that differs with the differences coloured. */
+async function visualReport(res, names) {
+  const w = reportWords(), changed = res.pages.filter((p) => !p.same);
+  const paras = [{ text: t("tlRpVisTitle"), size: 18, bold: true, gap: 10 }, { text: `${w.first}: ${names[0]} (${res.pagesA})` }, { text: `${w.second}: ${names[1]} (${res.pagesB})` }, { text: "" },
+    { text: changed.length ? t("tlRpVisChanged", { n: changed.length }) : t("tlRpVisNone"), bold: true }];
+  if (changed.length) {
+    paras.push({ text: `${w.pages}: ${changed.map((p) => p.n).join("، ")}` }, { text: t("tlRpVisKey") });
+    const sz = changed.filter((p) => p.sizeDiffers).map((p) => p.n);
+    if (sz.length) paras.push({ text: t("tlRpSizeDiff", { p: sz.join("، ") }) });
+    const miss = changed.filter((p) => p.missing).map((p) => p.n);
+    if (miss.length) paras.push({ text: t("tlRpVisMissing", { p: miss.join("، ") }) });
+    paras.push({ text: t("tlRpVisOrder") });
+  }
+  const cover = await E.textDocument(paras, { fontSize: 12 }, hooks());
+  const doc = await PL.PDFDocument.load(cover.bytes, { updateMetadata: false });
+  for (const p of changed) {
+    if (!p.png) continue;
+    const img = await doc.embedPng(p.png), pg = doc.addPage([p.size[0], p.size[1]]);
+    pg.drawImage(img, { x: 0, y: 0, width: p.size[0], height: p.size[1] });
+  }
+  return doc.save();
+}
+/** The two comparison tools: the first file of the list against the second. */
+async function runCompare(list, dir) {
+  const on = state().on, [fa, fb] = list;
+  busy = true; stopFlag = false; summary = ""; lastDir = dir;
+  for (const f of files) { f.state = f.locked || f.bad ? "fail" : "wait"; f.step = ""; f.pct = null; f.msg = f.locked ? t("tlErrEncrypted") : f.bad ? t("tlUnsupported") : ""; f.nOut = 0; f.nExtra = 0; f.warn = ""; }
+  for (const f of list) { f.state = "run"; f.step = t("tlStepRead"); }
+  paintFiles();
+  const stop = () => stopFlag, parts = [];
+  let pdfA = null, pdfB = null, made = 0;
+  try {
+    const open = async (b) => { let v = b; try { v = (await repairForReading(b)) || b; } catch { /* the plain file */ } return loadDocument(v.slice()).promise; };
+    pdfA = await open(await readable(fa)); pdfB = await open(await readable(fb));
+    const names = [stemOf(fa.outName || fa.name), stemOf(fb.outName || fb.name)];
+    const base = `${names[0]} - ${names[1]}`, step = (txt, pct) => { for (const f of list) { f.step = txt; f.pct = pct; } renderFiles(); };
+    if (on.compText) {
+      step(t("tlStepCmpText"), null);
+      const A = await textOf(pdfA, stop), B = await textOf(pdfB, stop);
+      if (!A.some((x) => x.trim()) && !B.some((x) => x.trim())) fa.warn = t("tlNoText");
+      const res = compareText(A, B, cfgOf("compText"));
+      const html = textReportHtml(res, names, reportWords(), getLang() === "ar");
+      await saveOut(dir, { name: `${base} - ${t("tlCmpRepText")}`, bytes: new TextEncoder().encode(html) }, "html"); made++;
+      parts.push(res.changedPages.length ? t("tlCmpDoneText", { n: res.changedPages.length }) : t("tlCmpSameText"));
+    }
+    if (on.compVis) {
+      step(t("tlStepCmpVis"), 0);
+      const res = await compareVisual(pdfA, pdfB, { sens: cfgOf("compVis").sens }, { stop, onPage: (a, b) => { for (const f of list) { f.step = `${t("tlStepCmpVis")} ${a}/${b}`; f.pct = (a / b) * 100; } renderFiles(); } });
+      await saveOut(dir, { name: `${base} - ${t("tlCmpRepVis")}`, bytes: await visualReport(res, names) }, "pdf"); made++;
+      parts.push(res.changed.length ? t("tlCmpDoneVis", { n: res.changed.length }) : t("tlCmpSameVis"));
+    }
+    for (const f of list) { f.state = "done"; f.msg = parts.join(" · "); }
+    summary = t("tlCmpDone", { t: parts.join(" · ") }) + " · " + t("tlOutCount", { n: filesWord(made) });
+  } catch (e) {
+    if (String(e && e.message) === "STOPPED") { for (const f of list) f.state = "skip"; summary = t("tlStopped"); }
+    else { console.warn(e); for (const f of list) { f.state = "fail"; f.msg = errText(e); } summary = t("tlFinished", { ok: 0, bad: list.length }); }
+  } finally { for (const p of [pdfA, pdfB]) { try { p && await p.destroy(); } catch { /* ignore */ } } }
+  busy = false; stopFlag = false; paintFiles(); C.toast(summary);
+}
 async function run(scope) {
   if (busy) return;
   const list = (scope === "one" ? [previewItem()].filter(Boolean) : files).filter((f) => !f.locked && !f.bad);
   if (!validate(list)) return;
   let dir = dirNow();
   if (platform.isTauri && !dir) { dir = (await platform.pickFolder()) || ""; if (!dir) return; C.settings.toolsOut = dir; C.saveSettings(); renderOut(); }
+  if (state().on.translate && !(await askNet())) return;
+  if (CMP.some((k) => state().on[k])) return runCompare(list, dir);
   const cfg = buildCfg(), out = { merge: state().out.merge, alt: state().out.alt, rev: state().out.rev, naming: effNaming() };
   const ex = exportsOn(), wantPdf = pdfWanted(list);
   busy = true; stopFlag = false; summary = ""; lastDir = dir;
@@ -1202,8 +1299,8 @@ async function run(scope) {
       }
       renderFiles();
     },
-    onStep: (key, i) => { const f = list[i]; if (!f) return; f.step = t(STEP[key] || "tlRunning"); if (key !== "scan") f.pct = null; renderFiles(); },
-    onPage: (i, a, b) => { const f = list[i]; if (!f) return; f.step = `${t("tlStepScan")} ${a}/${b}`; f.pct = (a / b) * 100; renderFiles(); },
+    onStep: (key, i) => { const f = list[i]; if (!f) return; f.stepKey = key; f.step = t(STEP[key] || "tlRunning"); if (key !== "scan") f.pct = null; renderFiles(); },
+    onPage: (i, a, b) => { const f = list[i]; if (!f) return; f.step = `${t(f.stepKey === "ocr" || f.stepKey === "ocrload" ? "tlStepOcr" : "tlStepScan")} ${a}/${b}`; f.pct = (a / b) * 100; renderFiles(); },
     onOut: async (item, i) => {
       const f = list[i];
       f.step = t("tlStepSave"); renderFiles();
@@ -1211,7 +1308,7 @@ async function run(scope) {
       if (ex) {
         const r = await exportExtras(item.bytes, item.name, ex, { page: t("tlPageWord"), image: t("tlImageWord") },
           (name, ext, bytes) => saveOut(dir, { name, bytes }, ext),
-          (a, b) => { f.step = `${t("tlStepExport")} ${a}/${b}`; f.pct = (a / b) * 100; renderFiles(); }, () => stopFlag);
+          (a, b) => { f.step = `${t("tlStepExport")} ${a}/${b}`; f.pct = (a / b) * 100; renderFiles(); }, () => stopFlag, { fontHooks: hooks() });
         f.nExtra = (f.nExtra || 0) + r.files;
         if (r.noText) f.warn = t("tlNoText"); else if (r.noImages) f.warn = t("tlNoImages");
         if (!wantPdf) { outCount++; f.nOut++; f.outPages += item.pages; f.outSize += r.size; }
