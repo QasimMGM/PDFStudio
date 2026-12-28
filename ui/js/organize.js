@@ -144,9 +144,11 @@ async function materialize(sec) {
     const a = need.get(p.src);
     if (!a.includes(p.idx)) a.push(p.idx);
   }
+  let first = true;
   for (const [src, idxs] of need) {
     const d = await PL.PDFDocument.load(await srcBytes(src), { ignoreEncryption: true, updateMetadata: false });
     docs.set(src, d);
+    if (first) { first = false; try { out.setProducer(d.getProducer() || ""); out.setCreator(d.getCreator() || ""); } catch { /* none */ } }
     const pgs = await out.copyPages(d, idxs);
     idxs.forEach((ix, i) => copies.set(src.id + ":" + ix, pgs[i]));
   }

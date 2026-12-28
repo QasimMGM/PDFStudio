@@ -475,9 +475,17 @@ export function partsOf(total, sel, marks) {
   throw new Error("RANGE");
 }
 
+/** A new document made of pages copied from others keeps the maker's name of the first of them (the reader repairs the text of a file by who made it; a new document would say "pdf-lib" and lose that). */
+export function inheritMaker(out, src) {
+  try {
+    out.setProducer(src.getProducer() || "");
+    out.setCreator(src.getCreator() || "");
+  } catch { /* no information */ }
+}
 /** The pages of a source document, in the order given, as a new document (bytes). */
 async function unitBytes(src, pages) {
   const out = await PL.PDFDocument.create();
+  inheritMaker(out, src);
   const copied = await out.copyPages(src, pages);
   copied.forEach((p) => out.addPage(p));
   return out.save();
@@ -508,8 +516,10 @@ export async function unitsOf(input, hooks) {
 /** Join several documents (bytes) into one. */
 export async function joinBytes(list) {
   const out = await PL.PDFDocument.create();
+  let first = true;
   for (const b of list) {
     const src = await PL.PDFDocument.load(b, { updateMetadata: false });
+    if (first) { inheritMaker(out, src); first = false; }
     (await out.copyPages(src, src.getPageIndices())).forEach((p) => out.addPage(p));
   }
   return out.save();
@@ -519,6 +529,7 @@ export async function joinBytes(list) {
 export async function interleaveBytes(list, revSecond) {
   const out = await PL.PDFDocument.create(), docs = [];
   for (const b of list) docs.push(await PL.PDFDocument.load(b, { updateMetadata: false }));
+  if (docs.length) inheritMaker(out, docs[0]);
   const idx = docs.map((d, k) => { const a = d.getPageIndices(); return revSecond && k === 1 ? a.reverse() : a; });
   const most = Math.max(...idx.map((a) => a.length));
   for (let r = 0; r < most; r++) for (let k = 0; k < docs.length; k++) if (r < idx[k].length) { const [p] = await out.copyPages(docs[k], [idx[k][r]]); out.addPage(p); }
@@ -617,6 +628,7 @@ export async function previewPage(srcDoc, bytes, index, cfg, hooks) {
   const src = srcDoc || (await PL.PDFDocument.load(bytes, { updateMetadata: false }));
   const total = src.getPageCount();
   let doc = await PL.PDFDocument.create();
+  inheritMaker(doc, src);
   const [p] = await doc.copyPages(src, [Math.min(index, total - 1)]);
   doc.addPage(p);
   if (cfg.enhance && hooks.enhance) {                       // the page as a one-page file through the picture improvements
