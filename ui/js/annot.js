@@ -672,7 +672,10 @@ export class Annots {
         const R = [c, sn, -sn, c, pivPage[0] - c * pivPage[0] + sn * pivPage[1], pivPage[1] - sn * pivPage[0] - c * pivPage[1]];
         it.tf = tfMul(R, T0); finishTf();
       } else if (hname === "pivot") {
-        const [lx, ly] = tfApply(Ti, px, py);
+        let [lx, ly] = tfApply(Ti, px, py);
+        if (ev.shiftKey) {                                              // Shift: straight along the item's own horizontal or vertical from where the drag began
+          if (Math.abs(lx - cx - pv0[0]) >= Math.abs(ly - cy - pv0[1])) ly = cy + pv0[1]; else lx = cx + pv0[0];
+        }
         it.pv = [lx - cx, ly - cy];
         if (Math.hypot(it.pv[0], it.pv[1]) < 0.5) delete it.pv;
       } else if (alt && side) {                                         // Alt + side handle: skew
