@@ -239,11 +239,12 @@ async function buildItem(it, map, embed, ctx, doc) {
     case "note": {
       subtype = "Text";
       const x = it.x, y = it.y;
-      const P = [[0, 0], [22, 0], [22, 16], [10, 16], [4, 21], [4, 16], [0, 16]].map(([dx, dy]) => M(x + dx, y + dy));
-      c = "q\n" + withGs() + rgbOp(it.color) + "\n" + rgbOp("#555555", true) + "\n1 w 1 j\n";
+      const K = NOTE_SIZE / 22;
+      const P = [[0, 0], [22, 0], [22, 16], [10, 16], [4, 21], [4, 16], [0, 16]].map(([dx, dy]) => M(x + dx * K, y + dy * K));
+      c = "q\n" + withGs() + rgbOp(it.color) + "\n" + rgbOp("#555555", true) + "\n0.6 w 1 j\n";
       c += P.map((p, i) => `${num(p[0])} ${num(p[1])} ${i ? "l" : "m"}`).join(" ") + " h B\n";
-      const l1 = [M(x + 5, y + 5), M(x + 17, y + 5)], l2 = [M(x + 5, y + 10), M(x + 13, y + 10)];
-      c += "0.35 g\n0.35 G\n1.4 w 1 J\n" + [l1, l2].map(([a, b]) => `${num(a[0])} ${num(a[1])} m ${num(b[0])} ${num(b[1])} l S`).join("\n") + "\nQ\n";
+      const l1 = [M(x + 5 * K, y + 5 * K), M(x + 17 * K, y + 5 * K)], l2 = [M(x + 5 * K, y + 10 * K), M(x + 13 * K, y + 10 * K)];
+      c += "0.35 g\n0.35 G\n0.8 w 1 J\n" + [l1, l2].map(([a, b]) => `${num(a[0])} ${num(a[1])} m ${num(b[0])} ${num(b[1])} l S`).join("\n") + "\nQ\n";
       rect = boxOf(P, 1);
       extra = { C: hex(it.color), CA: op, Name: "Comment", Open: false };
       break;

@@ -30,12 +30,12 @@ export const DEF = {
   strike: { color: "#E53935", opacity: 1, strokeW: 1.5 },
   note: { color: "#FFC107", opacity: 1 },
   textbox: { font: "Segoe UI", size: 14, color: "#111111", bold: false, italic: false, align: "auto",
-    fillOn: false, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
+    fillOn: true, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
   ink: { stroke: "#E53935", strokeW: 2.5, opacity: 1 },
-  rect: { fillOn: false, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
-  ellipse: { fillOn: false, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
-  polygon: { sides: 5, fillOn: false, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
-  star: { sides: 5, inner: 0.4, fillOn: false, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
+  rect: { fillOn: true, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
+  ellipse: { fillOn: true, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
+  polygon: { sides: 5, fillOn: true, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
+  star: { sides: 5, inner: 0.4, fillOn: true, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
   line: { stroke: "#000000", strokeW: 1, opacity: 1 },
   arrow: { stroke: "#000000", strokeW: 1, opacity: 1 },
   stamp: { opacity: 1 },
@@ -72,7 +72,7 @@ export const PIC = new Set(["stamp", "signature", "image"]);
 export const rgba = (hex, a) => { const n = parseInt((hex || "#000000").slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
 const DRAG_TOOLS = new Set(["note", "textbox", "ink", "rect", "ellipse", "polygon", "star", "line", "arrow", "stamp", "signature", "image"]);
 const REVERT_AFTER = new Set(["note", "textbox", "stamp", "signature", "image"]);
-export const NOTE_SIZE = 22;
+export const NOTE_SIZE = 11;
 
 const SPLIT = new Set(["rect", "ellipse", "polygon", "star", "textbox"]);
 const fo_ = (it) => it.fillOpacity ?? it.opacity ?? 1, so_ = (it) => it.strokeOpacity ?? it.opacity ?? 1;
@@ -354,8 +354,12 @@ export class Annots {
         }
         break;
       case "note": {
-        g.append(mk("path", { d: `M${it.x} ${it.y}h22v16h-12l-6 5v-5h-4z`, fill: it.color, stroke: "rgba(0,0,0,.55)", "stroke-width": 1, "stroke-linejoin": "round" }));
-        g.append(mk("path", { d: `M${it.x + 5} ${it.y + 5}h12M${it.x + 5} ${it.y + 10}h8`, stroke: "rgba(0,0,0,.6)", "stroke-width": 1.4, "stroke-linecap": "round", fill: "none" }));
+        const K = NOTE_SIZE / 22;                                  // the icon is drawn on a 22-unit grid and scaled
+        g.append(mk("rect", { x: it.x - 3, y: it.y - 3, width: NOTE_SIZE + 6, height: NOTE_SIZE + 6, fill: "transparent" }));   // easier to hit
+        const s = mk("g", { transform: `translate(${it.x} ${it.y}) scale(${K})` });
+        s.append(mk("path", { d: "M0 0h22v16h-12l-6 5v-5h-4z", fill: it.color, stroke: "rgba(0,0,0,.55)", "stroke-width": 1 / K * 0.7, "stroke-linejoin": "round" }));
+        s.append(mk("path", { d: "M5 5h12M5 10h8", stroke: "rgba(0,0,0,.6)", "stroke-width": 1.4 / K * 0.8, "stroke-linecap": "round", fill: "none" }));
+        g.append(s);
         break;
       }
       case "textbox": {
@@ -938,7 +942,23 @@ export class Annots {
     for (const { page, quads } of per) {
       const same = this.items.filter((it) => it.type === type && it.page === page && it.quads);
       const recolor = (it) => type === "highlight" && extra.color && it.color !== extra.color;
-      const open = quads.filter((q) => !covered(q, same.filter((it) => !recolor(it))));
+      const keep = same.filter((it) => !recolor(it));
+      // what is not marked yet: a quad that is only partly marked keeps just its free part, so two marks never lie on top of each other
+      const open = [];
+      for (const q of quads) {
+        if (covered(q, keep)) continue;
+        const cuts = [];
+        for (const it of keep) for (const e of it.quads) {
+          const vy = Math.min(q.y + q.h, e.y + e.h) - Math.max(q.y, e.y);
+          if (vy >= 0.5 * Math.min(q.h, e.h) && e.x < q.x + q.w && e.x + e.w > q.x) cuts.push([Math.max(q.x, e.x), Math.min(q.x + q.w, e.x + e.w)]);
+        }
+        cuts.sort((a, b) => a[0] - b[0]);
+        let at = q.x;
+        const end = q.x + q.w, free = [];
+        for (const [a, b] of cuts) { if (a > at + 0.5) free.push([at, a]); at = Math.max(at, b); }
+        if (end > at + 0.5) free.push([at, end]);
+        for (const [a, b] of free) open.push({ ...q, x: a, w: b - a });
+      }
       if (!open.length) {                                      // everything is marked already → take the marks off
         for (const it of same) {
           const mine = it.quads.filter((e) => quads.some((q) => touch(q, e))), all = it.quads.reduce((n, e) => n + area(e), 0);
@@ -948,7 +968,7 @@ export class Annots {
         continue;
       }
       for (const it of same) if (recolor(it) && it.quads.some((e) => quads.some((q) => touch(q, e)))) removeIds.add(it.id);
-      fresh.push({ page, quads: open.length === quads.length ? quads : open });
+      fresh.push({ page, quads: open });
     }
     if (!removeIds.size && !fresh.length) return null;
     this.pushUndo();

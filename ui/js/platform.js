@@ -167,6 +167,31 @@ export async function savePdfDialog(defaultName) {
   return defaultName;
 }
 
+/** Ask where to save a backup file (.json). Returns a path (Tauri), a name (browser) or null. */
+export async function saveBackupDialog(defaultName) {
+  if (isTauri) {
+    const r = await T.dialog.save({ defaultPath: defaultName, filters: [{ name: "PDFStudio backup", extensions: ["json"] }] });
+    return r || null;
+  }
+  return defaultName;
+}
+/** Ask for a backup file; returns its text, or null when nothing was chosen. */
+export async function pickBackupText() {
+  if (isTauri) {
+    const r = await T.dialog.open({ multiple: false, directory: false, filters: [{ name: "PDFStudio backup", extensions: ["json"] }] });
+    if (!r) return null;
+    const buf = await T.core.invoke("read_file", { path: Array.isArray(r) ? r[0] : r });
+    return new TextDecoder().decode(new Uint8Array(buf));
+  }
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file"; input.accept = ".json,application/json";
+    input.onchange = async () => resolve(input.files[0] ? await input.files[0].text() : null);
+    input.addEventListener("cancel", () => resolve(null));
+    input.click();
+  });
+}
+
 /** Write bytes to a path (Tauri) or offer them as a download (browser). Returns the final path/name. */
 export async function writeBytes(path, bytes) {
   if (isTauri) {
@@ -174,7 +199,7 @@ export async function writeBytes(path, bytes) {
     return path;
   }
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+  a.href = URL.createObjectURL(new Blob([bytes], { type: /\.json$/i.test(path) ? "application/json" : "application/pdf" }));
   a.download = path.split(/[\\/]/).pop();
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);

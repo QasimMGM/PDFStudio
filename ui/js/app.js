@@ -21,6 +21,7 @@ import { RedactEdits } from "./redact.js";
 import * as ORG from "./organize.js";
 import * as TL from "./tools.js";
 import { initTooltips } from "./tooltip.js";
+import { loadLib, replaceLib } from "./stamps.js";
 import "./strings-org.js";
 import "./strings-office.js";
 import "./strings-tools.js";
@@ -1135,6 +1136,41 @@ function closeModal(fromUser) {
 $("modalClose").addEventListener("click", () => closeModal(true));
 $("modal").addEventListener("mousedown", (e) => { if (e.target === $("modal")) closeModal(true); });
 
+// ---- backup: the settings and the stamp / signature library in one file (passwords are never part of it)
+async function saveBackup() {
+  try {
+    const st = { ...settings }; delete st.recent; delete st.annot;
+    const data = { app: "PDFStudio", kind: "backup", v: 1, made: new Date().toISOString(), settings: st, fontDirs: FS.fontDirs(), library: loadLib() };
+    const path = await platform.saveBackupDialog("PDFStudio-backup.json"); if (!path) return;
+    await platform.writeBytes(path, new TextEncoder().encode(JSON.stringify(data)));
+    toast(t("bkSaved"));
+  } catch (e) { console.warn(e); toast(t("bkSaveFail")); }
+}
+async function restoreBackup() {
+  let text = null;
+  try { text = await platform.pickBackupText(); } catch (e) { console.warn(e); }
+  if (text == null) return;
+  let d = null; try { d = JSON.parse(text); } catch { /* not JSON */ }
+  const s = d && d.settings;
+  if (!d || d.app !== "PDFStudio" || d.kind !== "backup" || !s || typeof s !== "object" || !d.library || (s.shortcuts && typeof s.shortcuts !== "object")) { toast(t("bkBad")); return; }
+  const yes = await new Promise((res) => openModal(t("bkRestore"), `<p>${esc(t("bkConfirm"))}</p>`, [
+    { label: t("cancel"), run: () => { closeModal(); res(false); } },
+    { label: t("ok"), cls: "primary", run: () => { closeModal(); res(true); } },
+  ]));
+  if (!yes) { openSettings("general"); return; }
+  if (!replaceLib(d.library)) { toast(t("bkLibFail")); openSettings("general"); return; }
+  const keep = settings.recent;
+  Object.assign(settings, s);
+  delete settings.annot; settings.recent = keep;
+  if (!settings.shortcuts || typeof settings.shortcuts !== "object") settings.shortcuts = {};
+  if (!Array.isArray(settings.trustedSites)) settings.trustedSites = [];
+  saveSettings(); applyTheme(); applyLanguage();
+  tabs.forEach((x) => x.view.setSpreadRtl(settings.spreadRtl));
+  if (Array.isArray(d.fontDirs) && platform.isTauri) { try { await FS.setFontDirs(d.fontDirs.filter((x) => typeof x === "string")); } catch (e) { console.warn(e); } }
+  toast(t("bkDone"));
+  openSettings("general");
+}
+
 function openSettings(tabName = "general") {
   const opt = (v, cur, label) => `<option value="${v}"${String(v) === String(cur) ? " selected" : ""}>${esc(label)}</option>`;
   const general = `
@@ -1157,7 +1193,10 @@ function openSettings(tabName = "general") {
     ${FS.fontDirs().length ? `<p style="margin:6px 0 0;color:var(--muted);font-size:12px">${esc(t("fontFoldersCount", { n: FS.folderFaceCount() }))}</p>` : ""}
     <p style="margin:6px 0 0;color:var(--muted);font-size:12px">${esc(t("fontFoldersHint"))}</p>
     <div class="form-row" style="margin-top:12px"><label>${esc(t("trustedSites"))}</label></div>
-    <div id="tsList">${(settings.trustedSites || []).length ? settings.trustedSites.map((d, i) => `<div class="sc-row"><span dir="ltr" style="font-size:12px">${esc(d)}</span><button class="secondary" data-ts="${i}">${esc(t("removeFolder"))}</button></div>`).join("") : `<div style="color:var(--muted);font-size:12px">${esc(t("trustedNone"))}</div>`}</div>`;
+    <div id="tsList">${(settings.trustedSites || []).length ? settings.trustedSites.map((d, i) => `<div class="sc-row"><span dir="ltr" style="font-size:12px">${esc(d)}</span><button class="secondary" data-ts="${i}">${esc(t("removeFolder"))}</button></div>`).join("") : `<div style="color:var(--muted);font-size:12px">${esc(t("trustedNone"))}</div>`}</div>
+    <div class="form-row" style="margin-top:14px"><label>${esc(t("bkTitle"))}</label>
+      <span style="display:flex;gap:8px;flex-wrap:wrap"><button class="secondary" id="bkSave">${esc(t("bkSave"))}</button><button class="secondary" id="bkRestore">${esc(t("bkRestore"))}</button></span></div>
+    <p style="margin:6px 0 0;color:var(--muted);font-size:12px">${esc(t("bkHint"))}</p>`;
   const shortcuts = `
     <p style="margin:0 0 10px;color:var(--muted);font-size:13px;line-height:1.6">${esc(t("shortcutHint"))}</p>
     <div id="scList">${Object.keys(DEFAULT_SHORTCUTS).map((id) => `
@@ -1192,6 +1231,8 @@ function openSettings(tabName = "general") {
       const b = e.target.closest("[data-ts]"); if (!b) return;
       settings.trustedSites.splice(+b.dataset.ts, 1); saveSettings(); openSettings("general");
     });
+    $("bkSave").addEventListener("click", saveBackup);
+    $("bkRestore").addEventListener("click", restoreBackup);
     $("setLig").addEventListener("change", (e) => { settings.fixLigatures = e.target.value === "1"; saveSettings(); });
     $("setSpread").addEventListener("change", (e) => {
       settings.spreadRtl = e.target.value === "rtl"; saveSettings();

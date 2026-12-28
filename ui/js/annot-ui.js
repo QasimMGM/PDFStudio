@@ -6,7 +6,7 @@ import { icon } from "./icons.js";
 import { DEF, FIELDS, MARKUP, PIC, bboxOf } from "./annot.js";
 import * as Eye from "./eyedrop.js";
 import { PX } from "./viewer.js";
-import { loadLib, saveLib, uid, FONTS, finish, removeBackground, guessBackground, renderText, fileToCanvas } from "./stamps.js";
+import { loadLib, saveLib, uid, FONTS, finish, removeBackground, guessBackground, renderText, fileToCanvas, fitDensity } from "./stamps.js";
 
 let C = null; // context from app.js
 const TOOLS = [
@@ -337,12 +337,17 @@ async function onStampClick(e) {
   const it = e.target.closest(".lib-item");
   if (it && tab) {
     const item = curGroup().items.find((i) => i.id === it.dataset.item); if (!item) return;
-    if (C.mode() !== "annotate") C.run("modeAnnotate");
-    const imgId = tab.ann.addImage(item.png);
-    tab.ann.setTool(libKind, { id: item.id, name: item.name, imgId, w: item.w, h: item.h, defW: item.defW, defH: item.defH });
-    C.toast(t("useItem"));
-    renderStamps();
+    activateItem(item);
   }
+}
+/** Make a library item the active tool: the next click on a page places it. */
+function activateItem(item) {
+  const tab = C.active(); if (!tab) return;
+  if (C.mode() !== "annotate") C.run("modeAnnotate");
+  const imgId = tab.ann.addImage(item.png);
+  tab.ann.setTool(libKind, { id: item.id, name: item.name, imgId, w: item.w, h: item.h, defW: item.defW, defH: item.defH });
+  C.toast(t("useItem"));
+  renderStamps();
 }
 function onStampChange(e) {
   if (e.target.id === "libGroup") { const L = loadLib()[libKind]; L.cur = e.target.value; saveLib(); renderStamps(); }
@@ -470,18 +475,21 @@ function openCreate() {
   q("crH").addEventListener("input", () => sizeSync("H"));
   q("crLock").addEventListener("change", () => { if (q("crLock").checked) sizeSync(q("crW").value ? "W" : "H"); });
 
-  function save() {
-    const r = peek();
+  async function save() {
+    let r = peek();
     if (!r) { C.toast(t("nothingToSave")); return; }
     const MM = 72 / 25.4, wv = parseFloat(q("crW").value), hv = parseFloat(q("crH").value), lock = q("crLock").checked, ratio = r.w / r.h;
     let defW, defH;
     if (wv > 0 && hv > 0 && !lock) { defW = wv * MM; defH = hv * MM; }
     else if (wv > 0) defW = wv * MM;
     else if (hv > 0) defW = hv * MM * ratio;
+    try { r = await fitDensity(r, defW || 170); } catch { /* keep the picture as it is */ }
     const name = q("crName").value.trim() || (source === "text" ? q("crTxt").value.trim().split("\n")[0].slice(0, 24) : "") || t(kind === "stamp" ? "typeStamp" : "typeSignature");
-    curGroup().items.push({ id: uid(), name, png: r.png, w: r.w, h: r.h, ...(defW ? { defW } : {}), ...(defH ? { defH } : {}) });
+    const item = { id: uid(), name, png: r.png, w: r.w, h: r.h, ...(defW ? { defW } : {}), ...(defH ? { defH } : {}) };
+    curGroup().items.push(item);
     if (!saveLib()) { curGroup().items.pop(); C.toast(t("libSaveFail")); return; }
-    C.closeModal(); renderStamps(); C.toast(t("itemAdded"));
+    C.closeModal(); renderStamps();
+    if (C.active()) activateItem(item); else C.toast(t("itemAdded"));      // a new item is ready to place at once
   }
 }
 

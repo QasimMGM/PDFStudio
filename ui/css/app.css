@@ -83,7 +83,7 @@ kbd { font-family: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid
 .tab-close { border: none; background: none; padding: 3px; border-radius: 4px; color: var(--muted); display: flex; }
 .tab-close:hover { background: rgba(127,127,127,.18); color: var(--text); }
 #dragfill { flex: 1 1 0; align-self: stretch; min-width: 24px; }
-#winctl { display: flex; align-self: stretch; flex: none; margin-inline-end: -10px; margin-inline-start: 6px; direction: ltr; }
+#winctl { display: flex; align-self: stretch; flex: none; margin-inline-end: -10px; margin-inline-start: 6px; }
 #winctl[hidden] { display: none; }
 .win-btn { width: 46px; border: 0; background: transparent; color: var(--text); display: grid; place-items: center; cursor: default; padding: 0; border-radius: 0; }
 .win-btn:hover { background: var(--hover, rgba(128,128,128,.18)); }

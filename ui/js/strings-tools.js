@@ -95,6 +95,10 @@ tlBlankDel: "ستُحذف {k} صفحة بيضاء من الملف المعروض
   tlCompareSoon: "مقارنة ملفين (نصية وبصرية) — قريبًا", tlExclusive: "«{a}» و«{b}» لا تعملان معًا، فأُلغي تفعيل «{b}».",
   tlGOut: "الإخراج", tlOpsTitle: "العمليات", tlAllOff: "أُلغي تفعيل كل الأدوات",
   tlConverting: "جارٍ التحويل…", tlWillConvert: "سيُحوَّل إلى PDF", tlWillConvertTip: "يُحوَّل هذا الملف إلى PDF أولًا، ثم تعمل عليه بقية الأدوات", tlIgnored: "تم تجاهل {n} من الملفات غير المدعومة (المدعوم: PDF وملفات Office والصور)", tlErrImage: "تعذّر تحويل الصورة {f}", tlAutoNote: "تلقائي لكل ملف ليس PDF", tlImgPage: "حجم صفحة الصور", tlSizeFit: "حسب الصورة", tlSizeA4: "A4", tlSizeLetter: "Letter",
+  bkTitle: "النسخ الاحتياطي", bkSave: "حفظ نسخة", bkRestore: "استرجاع نسخة",
+  bkHint: "تُحفظ إعدادات البرنامج (اللغة والمظهر والاختصارات والمواقع الموثوقة ومجلدات الخطوط) ومكتبة الأختام والتواقيع في ملف واحد. لا تُحفظ كلمات المرور.",
+  bkSaved: "حُفظت النسخة الاحتياطية", bkSaveFail: "تعذّر حفظ النسخة الاحتياطية", bkBad: "هذا الملف ليس نسخة احتياطية من PDFStudio ولم يتغير شيء.",
+  bkConfirm: "سيُستبدل كل ما في الإعدادات ومكتبة الأختام والتواقيع الحالية بما في الملف المختار. هل تريد المتابعة؟", bkDone: "اُسترجعت النسخة الاحتياطية", bkLibFail: "تعذّر حفظ المكتبة (المساحة ممتلئة؟) ولم يتغير شيء.",
 }, {
   modeTools: "Tools", tlGPages: "Pages", tlGAdd: "Add-ons",
   tlMerge: "Merge files", tlBlank: "Remove blank pages", tlCrop: "Margins and crop", tlRotate: "Rotate pages",
@@ -189,4 +193,8 @@ tlBlankDel: "{k} page(s) of the file shown will be deleted: {p}", tlMarkKind: "T
   tlCompareSoon: "Comparing two files (text and visual) — coming soon", tlExclusive: "“{a}” and “{b}” cannot work together, so “{b}” was turned off.",
   tlGOut: "Output", tlOpsTitle: "Operations", tlAllOff: "All tools were turned off",
   tlConverting: "Converting…", tlWillConvert: "Will be converted to PDF", tlWillConvertTip: "This file is turned into a PDF first, then the other tools work on it", tlIgnored: "{n} unsupported file(s) ignored (supported: PDF, Office files and pictures)", tlErrImage: "Could not convert the picture {f}", tlAutoNote: "Automatic for every file that is not a PDF", tlImgPage: "Picture page size", tlSizeFit: "Same as the picture", tlSizeA4: "A4", tlSizeLetter: "Letter",
+  bkTitle: "Backup", bkSave: "Save a backup", bkRestore: "Restore a backup",
+  bkHint: "The program settings (language, theme, shortcuts, trusted sites and font folders) and the stamp and signature library are saved in one file. Passwords are never saved.",
+  bkSaved: "Backup saved", bkSaveFail: "Could not save the backup", bkBad: "This file is not a PDFStudio backup; nothing was changed.",
+  bkConfirm: "The current settings and the stamp and signature library will be replaced by what is in the chosen file. Continue?", bkDone: "Backup restored", bkLibFail: "Could not store the library (storage full?); nothing was changed.",
 });

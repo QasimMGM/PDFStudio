@@ -17,6 +17,16 @@ export function loadLib() {
 export function saveLib() {
   try { localStorage.setItem(KEY, JSON.stringify(lib)); return true; } catch { return false; }
 }
+/** Replace the whole library by one read from a backup. Returns false (and changes nothing) when it is not a library or cannot be stored. */
+export function replaceLib(next) {
+  const okKind = (k) => k && Array.isArray(k.groups) && k.groups.length && k.groups.every((g) => g && Array.isArray(g.items) && g.items.every((i) => i && typeof i.png === "string" && i.w > 0 && i.h > 0));
+  if (!next || !okKind(next.stamp) || !okKind(next.signature)) return false;
+  const keep = lib;
+  lib = { stamp: { ...next.stamp, cur: next.stamp.groups.some((g) => g.id === next.stamp.cur) ? next.stamp.cur : next.stamp.groups[0].id },
+          signature: { ...next.signature, cur: next.signature.groups.some((g) => g.id === next.signature.cur) ? next.signature.cur : next.signature.groups[0].id } };
+  if (!saveLib()) { lib = keep; return false; }
+  return true;
+}
 export const uid = () => "L" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 export const FONTS = ["Segoe UI", "Tahoma", "Arial", "Times New Roman", "Traditional Arabic", "Sakkal Majalla", "Simplified Arabic",
@@ -41,6 +51,23 @@ export function finish(canvas, maxDim = 700) {
   out.width = Math.max(1, Math.round(cw * k)); out.height = Math.max(1, Math.round(ch * k));
   out.getContext("2d").drawImage(canvas, x0, y0, cw, ch, 0, 0, out.width, out.height);
   return { png: out.toDataURL("image/png"), w: out.width, h: out.height };
+}
+
+/**
+ * Keeps a stored picture no denser than `dpi` at the size it will have on the page (widthPt points wide). Only a picture denser than that is
+ * made smaller (PNG stays lossless); anything at or below it is returned untouched.
+ */
+export async function fitDensity(res, widthPt, dpi = 600) {
+  const want = Math.round(widthPt / 72 * dpi);
+  if (!res || !(want >= 16) || res.w <= want * 1.02) return res;
+  const img = new Image();
+  await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = res.png; });
+  const k = want / res.w, c = document.createElement("canvas");
+  c.width = want; c.height = Math.max(1, Math.round(res.h * k));
+  const x = c.getContext("2d"); x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high";
+  x.drawImage(img, 0, 0, c.width, c.height);
+  const png = c.toDataURL("image/png");
+  return png.length < res.png.length ? { png, w: c.width, h: c.height } : res;
 }
 
 /** Make the background colour transparent. bg = [r,g,b]; strength 0-100.

@@ -31,23 +31,24 @@ export class DocSearch {
   async run(query, loose, onProgress) {
     const id = ++this.runId;
     this.query = query; this.loose = loose;
-    this.results = []; this.index = -1;
+    const results = this.results = []; this.index = -1;     // this run fills its own list; a run that was replaced never touches the new one
     const needle = normalize(query, loose);
-    if (!needle) { onProgress?.(1, this.results); return this.results; }
+    if (!needle) { onProgress?.(1, results); return results; }
     const n = this.pdf.numPages;
     for (let num = 1; num <= n; num++) {
       if (id !== this.runId) return null;
       let pn;
       try { pn = await this.#pageNorm(num, loose); } catch { continue; }
+      if (id !== this.runId) return null;                    // replaced while this page was being prepared
       // newlines act like spaces inside a phrase
       const hay = pn.text.replace(/\n/g, " ");
       for (const at of findAll(hay, needle)) {
         const start = pn.map[at], end = pn.map[at + needle.length - 1] + 1;
-        this.results.push({ page: num, start, end });
+        results.push({ page: num, start, end });
       }
-      if (num % 10 === 0 || num === n) onProgress?.(num / n, this.results);
+      if (num % 10 === 0 || num === n) onProgress?.(num / n, results);
     }
-    return this.results;
+    return results;
   }
 
   cancel() { this.runId++; }
