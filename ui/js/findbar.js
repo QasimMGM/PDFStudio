@@ -61,9 +61,11 @@ export function initFindBar({ host, getTab, isEdit, toast, goToPage }) {
     $("fbOne").disabled = !cur; $("fbAll").disabled = !st.hits.length;
     if (go && cur) {
       // first bring the page up, wait for its layout, then centre the line that holds the result
-      goToPage(cur.page);
-      const id = st.run; await new Promise((r) => setTimeout(r, 160));
-      if (id !== st.run || st.hits[st.i] !== cur) return;
+      if (!tab.edits.hitVisible(cur)) {
+        goToPage(cur.page);
+        const id = st.run; await new Promise((r) => setTimeout(r, 160));
+        if (id !== st.run || st.hits[st.i] !== cur) return;
+      }
     }
     tab.edits.setHits(st.hits, cur);
   }

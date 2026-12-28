@@ -82,6 +82,13 @@ kbd { font-family: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid
 .tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: start; }
 .tab-close { border: none; background: none; padding: 3px; border-radius: 4px; color: var(--muted); display: flex; }
 .tab-close:hover { background: rgba(127,127,127,.18); color: var(--text); }
+#dragfill { flex: 1 1 0; align-self: stretch; min-width: 24px; }
+#winctl { display: flex; align-self: stretch; flex: none; margin-inline-end: -10px; margin-inline-start: 6px; direction: ltr; }
+#winctl[hidden] { display: none; }
+.win-btn { width: 46px; border: 0; background: transparent; color: var(--text); display: grid; place-items: center; cursor: default; padding: 0; border-radius: 0; }
+.win-btn:hover { background: var(--hover, rgba(128,128,128,.18)); }
+.win-btn.close:hover { background: #e81123; color: #fff; }
+body.max #winctl { margin-inline-end: -10px; }
 #tabbar #btnNewTab { margin-bottom: 4px; flex: none; width: 28px; }
 
 /* ---------- Mode bar ---------- */
@@ -242,8 +249,9 @@ body.props-sizing, body.props-sizing * { cursor: col-resize !important; user-sel
 .textLayer br::selection { background: transparent; }
 .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
 .textLayer.selecting .endOfContent { top: 0; }
-.textLayer span.hlw { position: static; background: var(--hl); border-radius: 2px; transform: none; }
-.textLayer span.hlw.current { background: var(--hl-current); }
+.hlBox { position: absolute; inset: 0; pointer-events: none; overflow: clip; }
+.hlBox .hlw { position: absolute; background: var(--hl); border-radius: 2px; mix-blend-mode: multiply; }
+.hlBox .hlw.current { background: var(--hl-current); }
 [dir="rtl"] [data-icon="prev"] svg.ic, [dir="rtl"] [data-icon="next"] svg.ic,
 [dir="rtl"] [data-icon="collapse"] svg.ic, [dir="rtl"] [data-icon="expand"] svg.ic { transform: scaleX(-1); }
 
@@ -780,3 +788,9 @@ body.tl-dragging, body.tl-dragging * { cursor: grabbing !important; user-select:
 .tl-oplist .d, .tl-opout .d { display: block; font-size: 12px; color: var(--muted); line-height: 1.6; }
 .tl-opnone { color: var(--muted); font-size: 12.5px; }
 .tl-opout { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+
+.notetip { position: fixed; z-index: 95; max-width: 280px; padding: 7px 10px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--pop-shadow); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; }
+.notepop { position: fixed; z-index: 96; width: 280px; padding: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--pop-shadow); }
+.notepop textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 80px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg, transparent); color: var(--text); font: inherit; font-size: 13px; padding: 6px 8px; }
+.org-sec.sec-before { box-shadow: 0 -3px 0 var(--accent); }
+.org-sec.sec-end { box-shadow: 0 3px 0 var(--accent); }

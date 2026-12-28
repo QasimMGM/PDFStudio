@@ -53,11 +53,13 @@ const ALIASES = {
   fitWidth: ["Numpad0", "Ctrl+Digit0"], fitPage: ["Numpad9", "Ctrl+Digit9"], actualSize: ["Numpad1", "Ctrl+Digit1"],
   nextPage: ["PageDown"], prevPage: ["PageUp"],
 };
+const PAGE_MODES = new Set(["read", "annotate", "edit"]);   // modes in which the document page is shown (hidden areas must show in all of them)
 const SKEY = "pdfstudio.settings";
 const settings = Object.assign({
   lang: "ar", theme: "light", zoom: "fit-width", view: "continuous", spreadRtl: true, fixLigatures: true,
   shortcuts: {}, sidePanel: "thumbs", sideCollapsed: true, propsCollapsed: true, recent: [], trustedSites: [],
 }, (() => { try { return JSON.parse(localStorage.getItem(SKEY)) || {}; } catch { return {}; } })());
+delete settings.annot;                 // the comment tools start from their defaults at every start (within a session they keep the last values)
 function saveSettings() { try { localStorage.setItem(SKEY, JSON.stringify(settings)); } catch { /* ignore */ } }
 const shortcutOf = (id) => (id in settings.shortcuts ? settings.shortcuts[id] : DEFAULT_SHORTCUTS[id]) || "";
 
@@ -139,10 +141,17 @@ async function openDialog() {
   } catch (e) { console.error(e); }
 }
 
-async function openRefs(refs) {
+async function openRefs(refs, again = false) {
   for (const ref of refs) {
     if (ref.path) {
       const dup = tabs.find((x) => x.ref.path && x.ref.path.toLowerCase() === ref.path.toLowerCase());
+      if (dup && again && /\.pdf$/i.test(ref.name)) {      // Organize: the same file may be added again — as a new, unsaved copy with its own name
+        let bytes; try { bytes = await platform.readBytes(ref); } catch (e) { console.error(e); toast(t("openFailed", { f: ref.name })); continue; }
+        const stem = ref.name.replace(/\.pdf$/i, ""), names = new Set(tabs.map((x) => x.ref.name.toLowerCase()));
+        let n = 2; while (names.has(`${stem} (${n}).pdf`.toLowerCase())) n++;
+        await openOne({ name: `${stem} (${n}).pdf` }, { bytes, orgDirty: true });
+        continue;
+      }
       if (dup) { activateTab(dup); continue; }
     }
     if (platform.isOfficeName(ref.name)) { await openOffice(ref); continue; }
@@ -229,6 +238,7 @@ async function openOne(ref, o = {}) {
   });
   tab.ann = new Annots(tab.view, AUI.hostFor(tab));
   tab.edits = new TextEdits(tab.view, EUI.hostFor(tab));
+  tab.view.linkProvider = (n) => tab.links.readLinks(n);
   tab.links = new LinkEdits(tab.view, {
     onChange: () => { renderTabs(); EUI.refreshToolstrip(); },
     onToggle: () => EUI.refreshToolstrip(),
@@ -364,7 +374,7 @@ function activateTab(tab) {
   for (const x of tabs) x.view.el.hidden = x !== tab;
   tab.view.show(true);
   if (mode === "organize" || mode === "tools") applyOrgView();
-  for (const x of tabs) x.redact?.setShown(mode === "edit" && x === tab);
+  for (const x of tabs) x.redact?.setShown(PAGE_MODES.has(mode) && x === tab);
   syncDoc(tab);
   tab.ann.setActive(mode === "annotate");
   tab.edits.setActive(mode === "edit");
@@ -754,7 +764,8 @@ function setModeNow(m) {
   // both side panels were opened for the previous mode's tools: a new mode starts with them closed (its own tools reopen the properties)
   if (m !== prev) { setSideCollapsed(true); setPropsCollapsed(m !== "tools"); }   // the tools mode needs the panel (preview and operations)
   applyPropsW();
-  for (const x of tabs) x.redact?.setShown(m === "edit" && x === active);
+  for (const x of tabs) x.redact?.setShown(PAGE_MODES.has(m) && x === active);
+  if (m !== "edit" && active?.links?.dirty) active.view.refreshLinks();
   syncDoc(active);
   for (const x of tabs) { x.ann.setActive(m === "annotate" && x === active); if (m !== "annotate") x.ann.setTool("select"); x.edits.setActive(m === "edit" && x === active); }
   document.querySelectorAll(".modes button").forEach((b) => b.classList.toggle("active", b.dataset.mode === m));
@@ -1272,6 +1283,7 @@ platform.onFileDrop((refs) => { if (!refs.length) return; if (mode === "tools" &
 (async function start() {
   platform.watchWindow();
   platform.restoreWindow();
+  platform.initWindowControls(() => t("winMax"), () => t("winRestore"));
   const ctx = {
     settings, saveSettings, toast, active: () => active, mode: () => mode, openModal, closeModal, run,
     shortcutLabel: (id) => comboLabel(shortcutOf(id)),
@@ -1290,7 +1302,7 @@ platform.onFileDrop((refs) => { if (!refs.length) return; if (mode === "tools" &
     replaceTab: (old, bytes, name) => openOne(old ? { ...old.ref, name } : { name }, { bytes, replace: old || undefined, quiet: !old, orgDirty: true }),
     dropTab: (x) => { disposeTab(x); x.closed = true; const i = tabs.indexOf(x); if (i >= 0) tabs.splice(i, 1); if (active === x) active = null; },
     setTabOrder: (list) => { const idx = (x) => { const i = list.indexOf(x); return i < 0 ? 1e6 : i; }; tabs.sort((a, b) => idx(a) - idx(b)); if (!active && tabs.length) activateTab(tabs[0]); else renderTabs(); },
-    addFiles: async () => { const refs = await platform.pickPdfFiles(); if (refs && refs.length) await openRefs(refs); },
+    addFiles: async () => { const refs = await platform.pickPdfFiles(); if (refs && refs.length) await openRefs(refs, true); },
     saveTab: (x) => saveTab(x, {}), closeTab: (x, force) => closeTab(x, force),
   });
   ORG.bind();

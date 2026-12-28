@@ -253,3 +253,22 @@ export async function quitApp() {
   if (isTauri) { try { await T.core.invoke("quit_app"); } catch (e) { console.warn(e); } }
   else { lastDirty = false; window.onbeforeunload = null; window.close(); }
 }
+
+/** Window buttons of our own title bar (the Windows one is switched off). Close goes through the normal close request, so unsaved work is still asked about. */
+export async function initWindowControls(maxTitle, restoreTitle) {
+  if (!isTauri) return;
+  const w = T.window.getCurrentWindow(), box = document.getElementById("winctl");
+  if (!box) return;
+  box.hidden = false;
+  const maxBtn = document.getElementById("wcMax");
+  const ICON_MAX = maxBtn.innerHTML;
+  const ICON_RES = '<svg viewBox="0 0 12 12" width="12" height="12"><path d="M3.6 3.6V2.2h6.2v6.2H8.4M2.2 3.6h6.2v6.2H2.2z" stroke="currentColor" stroke-width="1.2" fill="none"/></svg>';
+  const sync = async () => {
+    try { const m = await w.isMaximized(); maxBtn.innerHTML = m ? ICON_RES : ICON_MAX; maxBtn.title = m ? restoreTitle() : maxTitle(); document.body.classList.toggle("max", m); } catch { /* ignore */ }
+  };
+  document.getElementById("wcMin").onclick = () => w.minimize().catch(console.warn);
+  maxBtn.onclick = () => w.toggleMaximize().then(sync).catch(console.warn);
+  document.getElementById("wcClose").onclick = () => w.close().catch(console.warn);
+  try { await w.onResized(() => { clearTimeout(initWindowControls._t); initWindowControls._t = setTimeout(sync, 120); }); } catch { /* ignore */ }
+  sync();
+}

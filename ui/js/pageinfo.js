@@ -54,23 +54,24 @@ function markSpaces(items, ol, OPS, page) {
     let need = items[i].str.replace(stripRe, "").length;
     if (!need) continue;
     let started = false, seq = "";
-    const used = [];
+    const used = [], every = [];
     while (need > 0) {
       if (gp >= gs.length) return;           // the two lists do not line up: trust nothing on this page
       const g = gs[gp++];
-      if (g.sp) { spFlag = true; skipped++; continue; }
+      if (g.sp) { spFlag = true; skipped++; if (started) every.push(g); continue; }
       if (!started) { if (last >= 0 && spFlag) pairs.push([last, i]); spFlag = false; started = true; }
       need -= g.u.length;
       seq += g.u;
       used.push({ ...g, sb: skipped }); skipped = 0;
+      every.push(g);
     }
     if (need < 0) return;
-    drawn.push([i, seq, used]);
+    drawn.push([i, seq, used, every]);
     spFlag = false;
     last = i;
   }
   // the characters of every item in the order the file DRAWS them (left to right) — used to read mixed Arabic/number items exactly
-  for (const [i, seq, used] of drawn) { items[i]._drawn = seq; items[i]._gl = used; dropFalseSpaces(items[i], used); }
+  for (const [i, seq, used, every] of drawn) { items[i]._drawn = seq; items[i]._gl = used; items[i]._gx = every; dropFalseSpaces(items[i], used); }
   for (const [a, b] of pairs) {
     (items[a]._sp ||= []).push(items[b]._k);
     (items[b]._sp ||= []).push(items[a]._k);

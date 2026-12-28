@@ -416,12 +416,6 @@ export function bind() {
   fb.addEventListener("pointermove", (e) => {
     if (!rd || e.pointerId !== rd.pid) return;
     if (!rd.moved) { if (Math.abs(e.clientY - rd.y) < 4) return; rd.moved = true; document.body.classList.add("tl-dragging"); }
-    if (!rd.ghost) {
-      const rect = rd.row.getBoundingClientRect(), gh = rd.row.cloneNode(true);
-      gh.classList.add("tl-ghost"); gh.style.width = rect.width + "px"; gh.style.left = rect.left + "px"; gh.style.height = rect.height + "px";
-      document.body.append(gh); rd.ghost = gh; rd.h = rect.height; rd.row.classList.add("lifted");
-    }
-    rd.ghost.style.top = (e.clientY - rd.h / 2) + "px";
     const list = fb.querySelector(".tl-list"), lr = list.getBoundingClientRect();
     if (e.clientY < lr.top + 24) list.scrollTop -= 14; else if (e.clientY > lr.bottom - 24) list.scrollTop += 14;
     const rs = rows().filter((x) => +x.dataset.id !== rd.id);
@@ -857,8 +851,11 @@ function setZoom(z, anchor) {
   if (zoom === old) return;
   if (sc) zoomAnchor = anchor ? { x: anchor.x, y: anchor.y, fx: (sc.scrollLeft + anchor.x) / Math.max(1, sc.scrollWidth), fy: (sc.scrollTop + anchor.y) / Math.max(1, sc.scrollHeight) } : null;
   updateNavZoom();
+  // at once: the picture on screen is stretched to the new size (and the point under the mouse stays), the sharp picture follows when the wheel rests
+  const cv = $("tlCanvas");
+  if (cv && cv._z0) { cv.style.width = Math.round(cv._w0 * zoom / cv._z0) + "px"; cv.style.height = Math.round(cv._h0 * zoom / cv._z0) + "px"; applyAnchor(); }
   clearTimeout(zoomTimer);
-  zoomTimer = setTimeout(() => { if (pv && pv.shown) repaint(); else schedulePreview(0); }, 60);
+  zoomTimer = setTimeout(() => { if (pv && pv.shown) repaint(); else schedulePreview(0); }, 140);
 }
 function updateNavZoom() { const z = $("tlZoomV"); if (z) z.textContent = Math.round(zoom * 100) + "%"; }
 async function repaint() { const tok = ++pvTok; try { await paintBytes(pv.shown, tok); } catch (e) { console.warn(e); } }
@@ -870,10 +867,16 @@ async function paintBytes(bytes, tok) {
   const cv = $("tlCanvas");
   if (!cv) return;
   const sc = cv.parentElement;
-  const task = loadDocument(bytes.slice());
-  const pdf = await task.promise;
-  try {
-    const page = await pdf.getPage(1);
+  // the opened page is kept while the same picture is repainted (zoom, panel resize): only the drawing is repeated
+  if (!pvDoc || pvDoc.bytes !== bytes) {
+    const old = pvDoc; pvDoc = null;
+    if (old) { try { old.pdf.destroy(); } catch { /* ignore */ } }
+    const pdf0 = await loadDocument(bytes.slice()).promise;
+    if (tok !== pvTok) { try { pdf0.destroy(); } catch { /* ignore */ } return; }
+    pvDoc = { bytes, pdf: pdf0, page: await pdf0.getPage(1) };
+  }
+  {
+    const page = pvDoc.page;
     const v0 = page.getViewport({ scale: 1 });
     const bw = Math.max(80, sc.clientWidth - 24), bh = Math.max(80, sc.clientHeight - 24);
     const css = Math.min(bw / v0.width, bh / v0.height) * zoom, dpr = window.devicePixelRatio || 1;
@@ -890,9 +893,11 @@ async function paintBytes(bytes, tok) {
     cv.width = off.width; cv.height = off.height;
     cv.style.width = Math.round(v0.width * css) + "px"; cv.style.height = Math.round(v0.height * css) + "px";
     cv.getContext("2d").drawImage(off, 0, 0);
+    cv._z0 = zoom; cv._w0 = Math.round(v0.width * css); cv._h0 = Math.round(v0.height * css);
     applyAnchor();
-  } finally { try { await pdf.destroy(); } catch { /* ignore */ } }
+  }
 }
+let pvDoc = null;
 /** The line under the preview: arrows, "page x of y", zoom. info = {label, prev, next} (the arrows are on while the preview can move). */
 function navHtml(item, info) {
   const zoomBtns = `<span class="tl-zoom"><button data-z="-1" title="${esc(t("tlZoomOut"))}" aria-label="${esc(t("tlZoomOut"))}">${icon("minus")}</button><span id="tlZoomV">${Math.round(zoom * 100)}%</span><button data-z="1" title="${esc(t("tlZoomIn"))}" aria-label="${esc(t("tlZoomIn"))}">${icon("plus")}</button><button data-z="0" class="txt" title="${esc(t("tlZoomFit"))}">${esc(t("tlZoomFit"))}</button></span>`;

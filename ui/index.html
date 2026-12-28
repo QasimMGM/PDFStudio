@@ -11,10 +11,16 @@
 <div id="app">
 
   <!-- Tabs bar -->
-  <header id="tabbar">
+  <header id="tabbar" data-tauri-drag-region>
     <div class="brand" id="brand" role="button" tabindex="0" data-i18n-title="homeTab"><img src="img/logo.png" alt=""><span>PDFStudio</span></div>
     <div id="tabs" role="tablist"></div>
     <button id="btnNewTab" class="icon-btn small" data-icon="plus" data-i18n-title="open"></button>
+    <div id="dragfill" data-tauri-drag-region></div>
+    <div id="winctl" hidden>
+      <button id="wcMin" class="win-btn" data-i18n-title="winMin" aria-label="Minimize"><svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2" fill="none"/></svg></button>
+      <button id="wcMax" class="win-btn" data-i18n-title="winMax" aria-label="Maximize"><svg viewBox="0 0 12 12" width="12" height="12"><rect x="2.2" y="2.2" width="7.6" height="7.6" stroke="currentColor" stroke-width="1.2" fill="none"/></svg></button>
+      <button id="wcClose" class="win-btn close" data-i18n-title="winClose" aria-label="Close"><svg viewBox="0 0 12 12" width="12" height="12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.2" fill="none"/></svg></button>
+    </div>
   </header>
 
   <!-- Modes bar -->

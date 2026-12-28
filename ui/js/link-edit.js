@@ -83,6 +83,16 @@ export class LinkEdits {
     }
   }
 
+  /** The links of a page as Read mode should offer them (edited, new and deleted ones counted), or null while nothing was changed. */
+  async readLinks(num) {
+    if (!this.dirty) return null;
+    try {
+      await this.#load(num);
+      return [...this.links.values()].filter((l) => l.page === num && l.state !== "deleted" && l.rect && (l.url || l.destPage))
+        .map((l) => ({ rect: l.rect, url: l.url || null, destPage: l.url ? null : l.destPage }));
+    } catch { return null; }
+  }
+
   /** Viewport rectangle (CSS px) of a link. */
   #box(o, l) {
     const [x0, y0] = o.vp.convertToViewportPoint(l.rect[0], l.rect[1]), [x1, y1] = o.vp.convertToViewportPoint(l.rect[2], l.rect[3]);

@@ -356,8 +356,18 @@ export class TextEdits {
     if (cur) {
       const o = this.layers.get(cur.page);
       const el = o && o.box.querySelector(`.eseg[data-key="${CSS.escape(cur.key)}"]`);
-      if (el) el.scrollIntoView({ block: "center", inline: "nearest" });
+      if (el && !this.#shown(el)) el.scrollIntoView({ block: "center", inline: "nearest" });   // a result that is already on screen does not move the page
     }
+  }
+  /** Is this element fully inside the visible part of the page area (with a little margin)? */
+  #shown(el) {
+    const host = this.view.el, a = host.getBoundingClientRect(), b = el.getBoundingClientRect(), m = 24;
+    return b.top >= a.top + m && b.bottom <= a.bottom - m && b.left >= a.left && b.right <= a.right;
+  }
+  /** Is the line holding this result already visible (so the viewer need not be moved)? */
+  hitVisible(cur) {
+    const o = this.layers.get(cur.page), el = o && o.box.querySelector(`.eseg[data-key="${CSS.escape(cur.key)}"]`);
+    return !!el && this.#shown(el);
   }
   clearHits() { if (this.hitKeys.size || this.hitCur) { this.hitKeys = new Set(); this.hitCur = null; this.layers.forEach((o, n) => this.renderPage(n)); } }
 

@@ -147,10 +147,6 @@ export function renderProps() {
   const v = it || defaults(kind);
   let h = `<div class="prop-group"><h3>${esc(t(it ? "elementSettings" : "toolSettings"))} — ${esc(t(TYPE_LABEL[kind]))}</h3>${fieldRows(kind, v)}</div>`;
   if (it && !MARKUP.has(kind) && kind !== "note") h += placementHtml(tab, it);
-  if (it && kind === "note") {
-    h += `<div class="prop-group"><h3>${esc(t("comment"))}</h3>
-      <textarea id="pComment" dir="auto" rows="3" placeholder="${esc(t("commentPh"))}">${esc(it.comment || "")}</textarea></div>`;
-  }
   if (it) h += arrangeHtml(1);
   body.innerHTML = h;
 }
@@ -239,7 +235,7 @@ function onPropClick(e) {
       C.toast(t("repeatDone", { n: k })); renderProps(); break;
     }
     case "lock": {
-      if (it.libId) { const li = findLib(it.type, it.libId); if (li) { li.defW = it.w; saveLib(); } }
+      if (it.libId) { const li = findLib(it.type, it.libId); if (li) { li.defW = it.w; li.defH = it.h; saveLib(); } }
       else if (it.type === "line" || it.type === "arrow") setDefault(it.type, { defLen: Math.hypot(it.x2 - it.x1, it.y2 - it.y1) });
       else if (it.type === "image") setDefault("image", { defW: it.w });
       else setDefault(it.type, { defW: it.w, defH: it.h });
@@ -343,7 +339,7 @@ async function onStampClick(e) {
     const item = curGroup().items.find((i) => i.id === it.dataset.item); if (!item) return;
     if (C.mode() !== "annotate") C.run("modeAnnotate");
     const imgId = tab.ann.addImage(item.png);
-    tab.ann.setTool(libKind, { id: item.id, name: item.name, imgId, w: item.w, h: item.h, defW: item.defW });
+    tab.ann.setTool(libKind, { id: item.id, name: item.name, imgId, w: item.w, h: item.h, defW: item.defW, defH: item.defH });
     C.toast(t("useItem"));
     renderStamps();
   }
@@ -360,6 +356,11 @@ function openCreate() {
   const body = `
     <div class="tabs-mini" id="crTabs"><button data-s="image" class="active">${esc(t("srcImage"))}</button><button data-s="text">${esc(t("srcText"))}</button><button data-s="draw">${esc(t("srcDraw"))}</button></div>
     <div class="form-row"><label>${esc(t("itemName"))}</label><input type="text" id="crName" dir="auto"></div>
+    <div class="form-row cr-size"><label>${esc(t("itemSize"))}</label>
+      <span class="cr-line"><span>${esc(t("sizeW"))}</span><input type="number" id="crW" min="1" max="500" step="0.5" class="narrow" placeholder="${esc(t("sizeAuto"))}">
+      <span>${esc(t("sizeH"))}</span><input type="number" id="crH" min="1" max="500" step="0.5" class="narrow" placeholder="${esc(t("sizeAuto"))}">
+      <span class="unit">${esc(t("sizeMm"))}</span>
+      <label class="check"><input type="checkbox" id="crLock" checked> ${esc(t("sizeLock"))}</label></span></div>
     <div id="crImage" class="cr-pane">
       <div class="cr-line"><button class="secondary" id="crPick">${icon("image")}<span>${esc(t("chooseImage"))}</span></button><input type="file" id="crFile" accept="image/*,.pdf,application/pdf" hidden>
         <label id="crPageL" hidden>${esc(t("pdfPage"))} <input type="number" id="crPage" min="1" value="1" class="narrow"></label></div>
@@ -452,14 +453,33 @@ function openCreate() {
   pad.addEventListener("pointerup", end); pad.addEventListener("pointercancel", end);
   q("crClear").addEventListener("click", () => px.clearRect(0, 0, pad.width, pad.height));
 
+  // ---- size (mm): the size the item has when it is added to a page
+  const peek = () => {
+    if (source === "image") return srcCanvas ? finish(cv) : null;
+    if (source === "text") { const txt = q("crTxt").value; return txt.trim() ? renderText(txt, q("crFont").value, q("crColor").value) : null; }
+    return finish(pad);
+  };
+  const sizeSync = (from) => {
+    if (!q("crLock").checked) return;
+    const r = peek(); if (!r) return;
+    const ratio = r.w / r.h, v = parseFloat(q(from === "W" ? "crW" : "crH").value);
+    const other = q(from === "W" ? "crH" : "crW");
+    other.value = v > 0 ? (from === "W" ? v / ratio : v * ratio).toFixed(1) : "";
+  };
+  q("crW").addEventListener("input", () => sizeSync("W"));
+  q("crH").addEventListener("input", () => sizeSync("H"));
+  q("crLock").addEventListener("change", () => { if (q("crLock").checked) sizeSync(q("crW").value ? "W" : "H"); });
+
   function save() {
-    let r = null;
-    if (source === "image") { if (srcCanvas) r = finish(cv); }
-    else if (source === "text") { const txt = q("crTxt").value; if (txt.trim()) r = renderText(txt, q("crFont").value, q("crColor").value); }
-    else r = finish(pad);
+    const r = peek();
     if (!r) { C.toast(t("nothingToSave")); return; }
+    const MM = 72 / 25.4, wv = parseFloat(q("crW").value), hv = parseFloat(q("crH").value), lock = q("crLock").checked, ratio = r.w / r.h;
+    let defW, defH;
+    if (wv > 0 && hv > 0 && !lock) { defW = wv * MM; defH = hv * MM; }
+    else if (wv > 0) defW = wv * MM;
+    else if (hv > 0) defW = hv * MM * ratio;
     const name = q("crName").value.trim() || (source === "text" ? q("crTxt").value.trim().split("\n")[0].slice(0, 24) : "") || t(kind === "stamp" ? "typeStamp" : "typeSignature");
-    curGroup().items.push({ id: uid(), name, png: r.png, w: r.w, h: r.h });
+    curGroup().items.push({ id: uid(), name, png: r.png, w: r.w, h: r.h, ...(defW ? { defW } : {}), ...(defH ? { defH } : {}) });
     if (!saveLib()) { curGroup().items.pop(); C.toast(t("libSaveFail")); return; }
     C.closeModal(); renderStamps(); C.toast(t("itemAdded"));
   }

@@ -458,7 +458,7 @@ export function renderToolstrip(el) {
       ${b("undo", "undo", "undo", "undo")}${b("redo", "redo", "redo", "redo")}
       <span class="sep"></span>
       <span class="org-seg"><button data-oact="viewStrip" title="${esc(t("orgViewStrip"))}">${esc(t("orgViewStrip"))}</button><button data-oact="viewGrid" title="${esc(t("orgViewGrid"))}">${esc(t("orgViewGrid"))}</button></span>
-      <input id="orgSize" type="range" min="80" max="240" step="5" title="${esc(t("orgSize"))}" aria-label="${esc(t("orgSize"))}">
+      <input id="orgSize" type="range" min="40" max="240" step="5" title="${esc(t("orgSize"))}" aria-label="${esc(t("orgSize"))}">
     </div>
     <span class="grow"></span><span id="dirtyMark" class="dirty" hidden>${esc(t("unsaved"))}</span>
     <button class="secondary" data-oact="saveAll" title="${esc(tip("save", "save"))}">${icon("save")}<span>${esc(t("save"))}</span></button>`;
@@ -847,17 +847,29 @@ function startSecDrag(e, sid) {
   activeSid = sid;
   const host = $("orgView");
   host.querySelectorAll(".org-sec").forEach((x) => x.classList.toggle("active", +x.dataset.sid === sid));
-  let started = false, snapped = false;
+  // nothing moves while dragging: only a guide line shows where the file will land; the order changes once, when the button is released
+  let to = -1, started = false;
+  const els = () => [...host.querySelectorAll(".org-sec")];
+  const clear = () => host.querySelectorAll(".sec-before,.sec-end").forEach((x) => x.classList.remove("sec-before", "sec-end"));
   const move = (ev) => {
-    const els = [...host.querySelectorAll(".org-sec")];
-    const cur = secs.findIndex((s) => s.id === sid);
-    let to = cur;
-    els.forEach((el, i) => { const r = el.getBoundingClientRect(); if (i !== cur && ev.clientY > r.top && ev.clientY < r.bottom) to = i; });
-    if (to === cur) return;
-    if (!snapped) { snap(); snapped = true; }
-    const [s] = secs.splice(cur, 1); secs.splice(to, 0, s);
-    started = true; syncOrder(); render();
+    started = true; document.body.classList.add("tl-dragging");
+    const hr = host.getBoundingClientRect();
+    if (ev.clientY < hr.top + 28) host.scrollTop -= 14; else if (ev.clientY > hr.bottom - 28) host.scrollTop += 14;
+    const rest = els().filter((el) => +el.dataset.sid !== sid);
+    to = rest.length;
+    for (let i = 0; i < rest.length; i++) { const r = rest[i].getBoundingClientRect(); if (ev.clientY < r.top + r.height / 2) { to = i; break; } }
+    clear();
+    if (to < rest.length) rest[to].classList.add("sec-before"); else if (rest.length) rest[rest.length - 1].classList.add("sec-end");
   };
-  const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); if (started) C.afterChange(); };
+  const up = () => {
+    window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up);
+    document.body.classList.remove("tl-dragging"); clear();
+    if (!started || to < 0) return;
+    const cur = secs.findIndex((s) => s.id === sid);
+    if (cur < 0 || to === cur) return;
+    snap();
+    const [s] = secs.splice(cur, 1); secs.splice(to, 0, s);
+    syncOrder(); render(); C.afterChange();
+  };
   window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
 }

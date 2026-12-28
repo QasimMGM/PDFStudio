@@ -30,14 +30,14 @@ export const DEF = {
   strike: { color: "#E53935", opacity: 1, strokeW: 1.5 },
   note: { color: "#FFC107", opacity: 1 },
   textbox: { font: "Segoe UI", size: 14, color: "#111111", bold: false, italic: false, align: "auto",
-    fillOn: false, fill: "#FFFFFF", stroke: "#0F6E6E", strokeW: 0, fillOpacity: 1, strokeOpacity: 1 },
+    fillOn: false, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
   ink: { stroke: "#E53935", strokeW: 2.5, opacity: 1 },
-  rect: { fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, fillOpacity: 1, strokeOpacity: 1 },
-  ellipse: { fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, fillOpacity: 1, strokeOpacity: 1 },
-  polygon: { sides: 5, fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, fillOpacity: 1, strokeOpacity: 1 },
-  star: { sides: 5, inner: 0.4, fillOn: false, fill: "#FFEB3B", stroke: "#E53935", strokeW: 2, fillOpacity: 1, strokeOpacity: 1 },
-  line: { stroke: "#E53935", strokeW: 2, opacity: 1 },
-  arrow: { stroke: "#E53935", strokeW: 2, opacity: 1 },
+  rect: { fillOn: false, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
+  ellipse: { fillOn: false, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
+  polygon: { sides: 5, fillOn: false, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
+  star: { sides: 5, inner: 0.4, fillOn: false, fill: "#FFFFFF", stroke: "#000000", strokeW: 1, fillOpacity: 1, strokeOpacity: 1 },
+  line: { stroke: "#000000", strokeW: 1, opacity: 1 },
+  arrow: { stroke: "#000000", strokeW: 1, opacity: 1 },
   stamp: { opacity: 1 },
   signature: { opacity: 1 },
   image: { opacity: 1 },
@@ -400,7 +400,63 @@ export class Annots {
       if (st && st !== "none" && st !== "transparent") el.setAttribute("stroke-dasharray", dp.join(" "));
     });
     if (it.tf && BOXED.has(it.type)) g.setAttribute("transform", `matrix(${it.tf.join(" ")})`);
+    if (it.type === "note" || it.comment) this.#noteEvents(g, it);
     return g;
+  }
+
+  // ---------------------------------------------------------------- notes: the text sits in the note itself
+  /** Hovering a note shows its text; a click (without dragging) opens it for editing. */
+  #noteEvents(g, it) {
+    g.addEventListener("pointerenter", () => this.#showTip(g, it.id));
+    g.addEventListener("pointerleave", () => this.#hideTip());
+    let sx = 0, sy = 0, moved = false;
+    g.addEventListener("pointerdown", (e) => { sx = e.clientX; sy = e.clientY; moved = false; this.#hideTip(); });
+    g.addEventListener("pointermove", (e) => { if (Math.hypot(e.clientX - sx, e.clientY - sy) > 4) moved = true; });
+    g.addEventListener("pointerup", (e) => {
+      if (moved || e.button !== 0 || it.type !== "note" || this.tool !== "select") return;
+      setTimeout(() => { if (this.find(it.id)) this.openNote(it.id); }, 0);
+    });
+  }
+  #showTip(g, id) {
+    const it = this.find(id); if (!it || !it.comment || this.notePop) return;
+    this.#hideTip();
+    const tip = document.createElement("div");
+    tip.className = "notetip"; tip.dir = "auto"; tip.textContent = it.comment;
+    document.body.append(tip);
+    const r = g.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + "px";
+    tip.style.top = (r.bottom + 8 + h > innerHeight ? Math.max(8, r.top - h - 8) : r.bottom + 8) + "px";
+    this.tipEl = tip;
+  }
+  #hideTip() { if (this.tipEl) { this.tipEl.remove(); this.tipEl = null; } }
+  /** Small editor next to a note (or any marked item): the text is written straight into the item. */
+  openNote(id) {
+    this.closeNote();
+    const it = this.find(id); if (!it) return;
+    const o = this.ov.get(it.page), el = o && o.itemsG.querySelector(`[data-id="${id}"]`); if (!el) return;
+    this.#hideTip();
+    const r = el.getBoundingClientRect(), pop = document.createElement("div");
+    pop.className = "notepop";
+    const ta = document.createElement("textarea");
+    ta.dir = "auto"; ta.rows = 4; ta.placeholder = this.host.label("commentPh"); ta.value = it.comment || "";
+    pop.append(ta); document.body.append(pop);
+    const w = pop.offsetWidth, h = pop.offsetHeight;
+    pop.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left)) + "px";
+    pop.style.top = (r.bottom + 8 + h > innerHeight ? Math.max(8, r.top - h - 8) : r.bottom + 8) + "px";
+    ta.addEventListener("input", () => this.update(id, { comment: ta.value }, "cm" + id));
+    ta.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); this.closeNote(); } });
+    const away = (e) => { if (!pop.contains(e.target)) this.closeNote(); };
+    setTimeout(() => document.addEventListener("pointerdown", away, true), 0);
+    this.notePop = { pop, id, away };
+    ta.focus();
+  }
+  closeNote() {
+    const n = this.notePop; if (!n) return;
+    this.notePop = null;
+    document.removeEventListener("pointerdown", n.away, true);
+    n.pop.remove();
+    const it = this.find(n.id);
+    if (it && it.type === "note" && !(it.comment || "").trim()) this.remove(n.id);     // an empty note is not kept
   }
 
   // ---------------------------------------------------------------- selection UI
@@ -742,7 +798,7 @@ export class Annots {
         if (!lib) return null;
         const iw = lib.defW || d.defW || Math.min(160, W * 0.28);
         const ratio = lib.w / lib.h;
-        let w = iw, h = iw / ratio, x = g.x0 - w / 2, y = g.y0 - h / 2;
+        let w = iw, h = lib.defH && lib.defW ? lib.defH : iw / ratio, x = g.x0 - w / 2, y = g.y0 - h / 2;
         if (g.dragged && bw > 10) { w = bw; h = bw / ratio; x = bx; y = by; }
         it = { type: tool, x, y, w, h, imgId: lib.imgId, libId: lib.id, name: lib.name, ...d };
         break;
@@ -765,7 +821,7 @@ export class Annots {
     if (REVERT_AFTER.has(tool)) this.setTool("select");
     this.select(it.id);
     if (tool === "textbox") this.editText(it.id);
-    if (tool === "note") this.host.focusComment?.();
+    if (tool === "note") this.openNote(it.id);
   }
 
   // ---------------------------------------------------------------- text box editing
@@ -867,15 +923,49 @@ export class Annots {
     return out;
   }
 
+  /**
+   * Marks the selected text. The same mark on the same text again takes it off (toggle): the new quads are compared with the marks of this
+   * type already on the page. A different colour of a highlight replaces the old colour instead.
+   */
   addMarkup(type, per, extra = {}) {
     const d = clone(this.host.defaults(type));
-    this.pushUndo();
-    let last = null;
+    const area = (q) => Math.max(0, q.w) * Math.max(0, q.h);
+    const inter = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+    const covered = (q, items) => items.some((it) => it.quads.some((e) => inter(q, e) >= 0.8 * area(q)));
+    const touch = (q, e) => inter(q, e) >= 0.3 * Math.min(area(q), area(e));
+    const removeIds = new Set(), fresh = [];
+    let skipped = false;
     for (const { page, quads } of per) {
+      const same = this.items.filter((it) => it.type === type && it.page === page && it.quads);
+      const recolor = (it) => type === "highlight" && extra.color && it.color !== extra.color;
+      const open = quads.filter((q) => !covered(q, same.filter((it) => !recolor(it))));
+      if (!open.length) {                                      // everything is marked already → take the marks off
+        for (const it of same) {
+          const mine = it.quads.filter((e) => quads.some((q) => touch(q, e))), all = it.quads.reduce((n, e) => n + area(e), 0);
+          if (mine.length && mine.reduce((n, e) => n + area(e), 0) >= 0.5 * all) removeIds.add(it.id);
+          else skipped = true;                                // a small part of a large mark: leave it
+        }
+        continue;
+      }
+      for (const it of same) if (recolor(it) && it.quads.some((e) => quads.some((q) => touch(q, e)))) removeIds.add(it.id);
+      fresh.push({ page, quads: open.length === quads.length ? quads : open });
+    }
+    if (!removeIds.size && !fresh.length) return null;
+    this.pushUndo();
+    const pages = new Set();
+    if (removeIds.size) {
+      for (const it of this.items) if (removeIds.has(it.id)) pages.add(it.page);
+      this.items = this.items.filter((x) => !removeIds.has(x.id));
+      if (this.sel && removeIds.has(this.sel)) { this.sel = null; this.more.clear(); } else for (const id of removeIds) this.more.delete(id);
+    }
+    let last = null;
+    for (const { page, quads } of fresh) {
       const it = { id: this.newId(), page, type, quads, ...d, ...extra, date: new Date().toISOString() };
       this.items.push(it); this.refresh(it); last = it;
     }
-    this.changed();
+    void skipped;
+    pages.forEach((n) => this.renderPage(n));
+    this.changed(); this.host.onSelect();
     if (last && this.tool === "select") this.select(last.id);
     return last;
   }
@@ -905,7 +995,7 @@ export class Annots {
       else it = this.addMarkup("highlight", per);
       getSelection().removeAllRanges();
       this.hideBar();
-      if (it) { this.select(it.id); if (b.dataset.k === "comment") this.host.focusComment?.(); }
+      if (it) { this.select(it.id); if (b.dataset.k === "comment") this.openNote(it.id); }
     });
     this.bar = bar;
   }

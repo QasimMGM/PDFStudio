@@ -35,7 +35,7 @@ addStrings({
   // library
   libStamps: "الأختام", libSignatures: "التواقيع", group: "المجموعة", newGroup: "مجموعة جديدة", renameGroup: "إعادة تسمية", deleteGroup: "حذف المجموعة",
   groupName: "اسم المجموعة", defaultGroup: "عام", addItem: "إضافة", deleteItem: "حذف العنصر", libEmpty: "لا توجد عناصر بعد. اضغط «إضافة» لإنشاء واحد.",
-  createItem: "إنشاء ختم / توقيع", itemName: "الاسم",
+  createItem: "إنشاء ختم / توقيع", itemName: "الاسم", itemSize: "الأبعاد", sizeW: "العرض", sizeH: "الارتفاع", sizeMm: "ملم", sizeAuto: "تلقائي", sizeLock: "قفل النسبة",
   srcImage: "من صورة", srcText: "كتابة", srcDraw: "رسم بالقلم",
   chooseImage: "اختيار ملف…", removeBg: "حذف الخلفية", bgTolerance: "درجة الحذف", bgPick: "الخلفية تُكتشف تلقائياً من الزوايا؛ اضغط على الصورة لاختيار لون آخر.",
   bgAuto: "لون الزوايا", typeHere: "اكتب هنا…", fontFamily: "الخط", textColorLbl: "اللون", clearPad: "مسح", penThickness: "سمك القلم",
@@ -92,7 +92,7 @@ addStrings({
   mergeHint: "A merged item becomes part of the page and cannot be edited after saving.",
   libStamps: "Stamps", libSignatures: "Signatures", group: "Group", newGroup: "New group", renameGroup: "Rename", deleteGroup: "Delete group",
   groupName: "Group name", defaultGroup: "General", addItem: "Add", deleteItem: "Delete item", libEmpty: "Nothing here yet. Press “Add” to create one.",
-  createItem: "Create stamp / signature", itemName: "Name",
+  createItem: "Create stamp / signature", itemName: "Name", itemSize: "Size", sizeW: "Width", sizeH: "Height", sizeMm: "mm", sizeAuto: "auto", sizeLock: "Lock ratio",
   srcImage: "From image", srcText: "Type", srcDraw: "Draw with pen",
   chooseImage: "Choose file…", removeBg: "Remove background", bgTolerance: "Removal strength", bgPick: "The background is detected automatically from the corners; click the picture to pick another colour.",
   bgAuto: "Corner colour", typeHere: "Type here…", fontFamily: "Font", textColorLbl: "Colour", clearPad: "Clear", penThickness: "Pen thickness",

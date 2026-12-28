@@ -418,10 +418,12 @@ export class DocView {
       catch { p.links = []; }
     }
     if (p.linkDiv) p.linkDiv.remove();
-    if (!p.links.length) return;
+    let links = p.links;
+    if (this.linkProvider) { try { const mine = await this.linkProvider(p.num); if (mine) links = mine; } catch { /* the file's own links */ } }   // links changed in Edit mode count here too
+    if (!links.length) return;
     const layer = document.createElement("div");
     layer.className = "link-layer";
-    for (const a of p.links) {
+    for (const a of links) {
       const p1 = viewport.convertToViewportPoint(a.rect[0], a.rect[1]);
       const p2 = viewport.convertToViewportPoint(a.rect[2], a.rect[3]);
       const r = [p1[0], p1[1], p2[0], p2[1]];
@@ -430,11 +432,23 @@ export class DocView {
       el.style.left = x + "px"; el.style.top = y + "px";
       el.style.width = Math.abs(r[2] - r[0]) + "px"; el.style.height = Math.abs(r[3] - r[1]) + "px";
       if (a.url) { el.title = a.url; el.href = "#"; el.addEventListener("click", (e) => { e.preventDefault(); this.opts.onOpenLink?.(a.url); }); }
+      else if (a.destPage) { el.href = "#"; el.addEventListener("click", (e) => { e.preventDefault(); this.goTo(a.destPage); }); }
       else { el.href = "#"; el.addEventListener("click", (e) => { e.preventDefault(); this.goToDest(a.dest); }); }
       layer.append(el);
     }
     p.div.append(layer);
     p.linkDiv = layer;
+  }
+
+  /** Draw the link layers again (after links were changed in Edit mode). */
+  async refreshLinks() {
+    for (const p of this.pages) {
+      if (!p.canvas || !p.textKey) continue;
+      try {
+        const page = await this.pdf.getPage(p.num);
+        await this.#renderLinks(p, page, page.getViewport({ scale: this.scale * PX, rotation: (page.rotate + this.rotation) % 360 }));
+      } catch (e) { console.warn(e); }
+    }
   }
 
   /** Free canvases of pages far from the current one. */
