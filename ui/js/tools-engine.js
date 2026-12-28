@@ -654,6 +654,53 @@ export async function previewPage(srcDoc, bytes, index, cfg, hooks) {
   return doc.save();
 }
 
+/** Greedy line breaking of `text` (words separated by spaces) into lines no wider than `width` points. */
+export function wrapText(text, dir, size, f, width) {
+  const words = String(text).split(" "), lines = [];
+  let cur = "";
+  for (const w of words) {
+    const cand = cur ? cur + " " + w : w;
+    if (cur && shapeLine(cand, dir, size, f).width > width) { lines.push(cur); cur = w; } else cur = cand;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+/**
+ * Writes translated blocks onto a page of a pdf-lib document, each in the box of the text it replaces.
+ * blocks: [{text, x0, x1, top, height, size, pitch, light?, fill?: "#rrggbb"}] in page space (y up): top = top edge of the first line,
+ * height = the old block's height, size = old font size, pitch = old line distance. The text shrinks (to 55 %) until it fits the box;
+ * Arabic is right-aligned at x1, other text left-aligned at x0. Returns how many blocks were written.
+ */
+export async function drawTranslated(doc, page, blocks, hooks) {
+  const fk = await fontPair(hooks, { ar: "naskh", lat: "sans" });
+  let buf = "", n = 0;
+  for (const b of blocks) {
+    const text = String(b.text || "").replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    const dir = paraDir(text), W = Math.max(8, b.x1 - b.x0);
+    let s = b.size, lines, lh;
+    for (let k = 0; k < 14; k++) {
+      lines = wrapText(text, dir, s, fk, W);
+      lh = Math.min(1.6 * s, Math.max(1.2 * s, (b.pitch || b.size * 1.3) * s / b.size));
+      if (s <= b.size * 0.55 || (lines.length - 1) * lh + s <= b.height * 1.1 + 1) break;
+      s *= 0.93;
+    }
+    if (b.fill) {
+      const [r, g, bl] = hexRgb(b.fill).map(n3);
+      buf += `q ${r} ${g} ${bl} rg ${n3(b.x0 - 1)} ${n3(b.top - b.height - 1)} ${n3(W + 2)} ${n3(b.height + 2)} re f Q\n`;
+    }
+    const col = b.light ? "1 1 1" : "0 0 0";
+    lines.forEach((line, i) => {
+      const shaped = shapeLine(line, dir, s, fk), x = dir === "rtl" ? b.x1 - shaped.width : b.x0, y = b.top - s * 0.82 - i * lh;
+      const ops = textOps(shaped, x, y);
+      if (ops) buf += `q ${col} rg\n${ops}Q\n`;
+    });
+    n++;
+  }
+  if (buf) addContent(doc, page, buf);
+  return n;
+}
+
 /**
  * A new PDF made of paragraphs: paras = [{text, size?, bold?, gap?, color?}] ("" = a blank line), o = {size: [w, h], margin (cm), fontSize}.
  * Arabic and English are shaped and ordered like every other text this program writes (the letters are drawn as outlines).
@@ -671,13 +718,7 @@ export async function textDocument(paras, o, hooks) {
     const text = String(p.text || "").replace(/\s+/g, " ").trim();
     const sz = p.size || base, f = p.bold ? fkB : fk;
     if (!text) { y -= sz * 0.9; continue; }
-    const dir = paraDir(text), words = text.split(" "), lines = [];
-    let cur = "";
-    for (const w of words) {
-      const cand = cur ? cur + " " + w : w;
-      if (cur && shapeLine(cand, dir, sz, f).width > W - 2 * M) { lines.push(cur); cur = w; } else cur = cand;
-    }
-    if (cur) lines.push(cur);
+    const dir = paraDir(text), lines = wrapText(text, dir, sz, f, W - 2 * M);
     for (const line of lines) {
       if (!page || y < M) fresh();
       const shaped = shapeLine(line, dir, sz, f), x = dir === "rtl" ? W - M - shaped.width : M;

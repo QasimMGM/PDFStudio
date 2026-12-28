@@ -50,13 +50,13 @@ const DEF = {
   header: { head: "", headAlign: "c", foot: "", footAlign: "c", size: 10, color: "#555555", marginV: 1, marginH: 1.5, digits: "latin", style: "sans", font: "", bold: false, italic: false },
   meta: { title: "", author: "", subject: "", keywords: "" },
   ocr: { lang: "ara+eng" },
-  translate: { from: "auto", to: "en", fmt: "txt", keepPdf: false },
+  translate: { from: "auto", to: "en", fmt: "layout", keepPdf: false },
   compText: { marks: true, nocase: true },
   compVis: { sens: "normal" },
   protect: { print: true, copy: true, edit: true, annot: true },
   unprotect: {},
   etext: { level: 3 }, ebg: { level: 3 }, eweight: { level: 1 }, edeskew: {}, einvert: {},
-  fromPdf: { fmt: "png", dpi: 150, keepPdf: false },
+  fromPdf: { fmt: "png", wmode: "flow", dpi: 150, keepPdf: false },
   extract: { fmt: "png", min: 50, keepPdf: false },
   toPdf: DEF_TOPDF,
 };
@@ -497,11 +497,12 @@ function optsSummary(k) {
     const cnt = pgs ? t("tlEnhPages", { k: pgs.filter(Boolean).length, n: pgs.length }) : "";
     return [lv, ENH.find((x) => state().on[x]) === k ? cnt : ""].filter(Boolean).join(" · ") || t("tlEImgOnly");
   }
+  if (k === "fromPdf" && c.fmt === "docx") return `${t("tlFmtDocx")} · ${t(c.wmode === "page" ? "tlWmPage" : "tlWmFlow")}`;
   if (k === "fromPdf") return c.fmt === "txt" ? t("tlFmtTxt") : `${t(c.fmt === "jpg" ? "tlFmtJpg" : "tlFmtPng")} · ${c.dpi} DPI`;
   if (k === "extract") return `${c.fmt.toUpperCase()} · ${t("tlMinPx")} ${c.min}`;
   if (k === "flatten") return t("tlFlatNote");
   if (k === "ocr") return t({ "ara+eng": "tlOcrAE", ara: "tlOcrAr", eng: "tlOcrEn" }[c.lang] || "tlOcrAE");
-  if (k === "translate") return `${c.from === "auto" ? t("tlTrAuto") : LANGS[c.from]} → ${LANGS[c.to]} · ${c.fmt === "pdf" ? "PDF" : "TXT"}`;
+  if (k === "translate") return `${c.from === "auto" ? t("tlTrAuto") : LANGS[c.from]} → ${LANGS[c.to]} · ${c.fmt === "pdf" ? "PDF" : c.fmt === "txt" ? "TXT" : t("tlTrLayoutShort")}`;
   if (k === "compText") return t("tlCmpDescT");
   if (k === "compVis") return t("tlCmpSens") + ": " + t({ low: "tlCmpSLow", normal: "tlCmpSNorm", high: "tlCmpSHigh" }[c.sens] || "tlCmpSNorm");
   if (k === "protect") return [secrets.user ? t("tlPwOpen") : t("tlPwNoOpen"), [c.print || "", c.copy || "", c.edit || "", c.annot || ""].every(Boolean) ? "" : t("tlPermLimited")].filter(Boolean).join(" · ");
@@ -680,11 +681,12 @@ function optsHtml(k) {
   if (k === "eweight") return lab(t("tlLevel"), select("level", [1, 2, 3].map((n) => [n, String(n)]))) + `<span class="tl-note">${esc(t("tlEWeightNote"))}</span>`;
   if (k === "edeskew") return `<span class="tl-note">${esc(t("tlEDeskewNote"))}</span>`;
   if (k === "einvert") return `<span class="tl-note">${esc(t("tlEInvertNote"))}</span>`;
-  if (k === "fromPdf") return lab(t("tlFmt"), select("fmt", [["png", t("tlFmtPng")], ["jpg", t("tlFmtJpg")], ["txt", t("tlFmtTxt")]], true))
-    + (c.fmt === "txt" ? "" : lab(t("tlDpi"), select("dpi", [[72, "72"], [150, "150"], [300, "300"]]))) + keepBox();
+  if (k === "fromPdf") return lab(t("tlFmt"), select("fmt", [["docx", t("tlFmtDocx")], ["png", t("tlFmtPng")], ["jpg", t("tlFmtJpg")], ["txt", t("tlFmtTxt")]], true))
+    + (c.fmt === "docx" ? lab(t("tlWmode"), select("wmode", [["flow", t("tlWmFlow")], ["page", t("tlWmPage")]])) + `<span class="tl-note">${esc(t("tlDocxNote"))}</span>` : "")
+    + (c.fmt === "txt" || c.fmt === "docx" ? "" : lab(t("tlDpi"), select("dpi", [[72, "72"], [150, "150"], [300, "300"]]))) + keepBox();
   if (k === "extract") return lab(t("tlFmt"), select("fmt", [["png", "PNG"], ["jpg", "JPG"]])) + lab(t("tlMinPx"), num("min", 1, 5000, 1, t("tlPx"))) + keepBox();
   if (k === "ocr") return lab(t("tlOcrLang"), select("lang", [["ara+eng", t("tlOcrAE")], ["ara", t("tlOcrAr")], ["eng", t("tlOcrEn")]])) + `<span class="tl-note">${esc(t("tlOcrNote"))}</span>`;
-  if (k === "translate") return lab(t("tlTrFrom"), select("from", [["auto", t("tlTrAuto")], ...Object.entries(LANGS)])) + lab(t("tlTrTo"), select("to", Object.entries(LANGS))) + lab(t("tlTrFmt"), select("fmt", [["txt", t("tlTrTxt")], ["pdf", t("tlTrPdf")]])) + keepBox() + `<span class="tl-note">${esc(t("tlTrNote"))}</span>`;
+  if (k === "translate") return lab(t("tlTrFrom"), select("from", [["auto", t("tlTrAuto")], ...Object.entries(LANGS)])) + lab(t("tlTrTo"), select("to", Object.entries(LANGS))) + lab(t("tlTrFmt"), select("fmt", [["layout", t("tlTrLayout")], ["txt", t("tlTrTxt")], ["pdf", t("tlTrPdf")]])) + keepBox() + `<span class="tl-note">${esc(t("tlTrNote"))}</span>`;
   if (k === "compText") return `<label class="tl-chk"><input type="checkbox" ${d} data-f="marks" data-t="b" ${c.marks ? "checked" : ""}>${esc(t("tlCmpMarks"))}</label><label class="tl-chk"><input type="checkbox" ${d} data-f="nocase" data-t="b" ${c.nocase ? "checked" : ""}>${esc(t("tlCmpCase"))}</label><span class="tl-note">${esc(t("tlCmpNote"))}</span>`;
   if (k === "compVis") return lab(t("tlCmpSens"), select("sens", [["low", t("tlCmpSLow")], ["normal", t("tlCmpSNorm")], ["high", t("tlCmpSHigh")]])) + `<span class="tl-note">${esc(t("tlCmpNoteV"))}</span>`;
   if (k === "flatten") return `<span class="tl-note">${esc(t("tlFlatNote"))}</span>`;

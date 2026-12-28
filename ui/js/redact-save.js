@@ -227,3 +227,33 @@ export async function applyRedactions(doc, data, resolveFont, fontkit) {
   rep.labels = labels.length;
   return rep;
 }
+
+/**
+ * Takes the text out of the boxes (the text step of applyRedactions, without the boxes and without touching pictures).
+ * marks: [{id, x0, y0, x1, y1}] in page space; items: the pdf.js text items of the page. Returns how many text operations changed.
+ */
+export function removeTextIn(doc, page, marks, items) {
+  const ctx = doc.context;
+  const res = page.node.Resources();
+  const fonts = res ? res.lookup(PDFName.of("Font")) : null;
+  const cache = new Map();
+  const fontOf = (name) => {
+    if (!cache.has(name)) { const fd = fonts instanceof PDFDict ? fonts.lookup(PDFName.of(name)) : null; cache.set(name, fd instanceof PDFDict ? fontReader(doc, fd) : null); }
+    return cache.get(name);
+  };
+  const src = pageContent(doc, page);
+  const r = redactText(src, marks, fontOf);
+  if (r.out !== src) {
+    const q = ctx.register(ctx.flateStream(fromL1("q\n"))), orig = ctx.register(ctx.flateStream(fromL1(r.out))), Q = ctx.register(ctx.flateStream(fromL1("\nQ\n")));
+    page.node.set(PDFName.of("Contents"), ctx.obj([q, orig, Q]));
+  }
+  let n = r.changed;
+  const regions = []; let k = 0;
+  for (const it of items || []) {
+    const m = marks.find((q) => itemInMark(it, q)); if (!m) continue;
+    const b = itemBox(it), tr = it.transform;
+    regions.push({ id: "r" + (k++), x0: tr[4] - 1.2, x1: tr[4] + 1.2, y0: tr[5] - b.size * 0.3, y1: tr[5] + b.size * 0.3, items: [{ x: tr[4], w: it.width }] });
+  }
+  if (regions.length && r.forms.length) n += cutTextInForms(doc, page, regions);
+  return n;
+}

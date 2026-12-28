@@ -175,13 +175,13 @@ const toBlob = (cv, type, q) => new Promise((r) => cv.toBlob(r, type, q));
 const mulM = (a, b) => pdfjsLib.Util.transform(a, b);
 
 /** {dpi} when the page is only picture(s) and draws no text, otherwise null. */
-async function imageOnly(page) {
+async function imageOnly(page, ignoreText = false) {
   const OPS = pdfjsLib.OPS, vp = page.getViewport({ scale: 1 }), ol = await page.getOperatorList();
   const text = new Set([OPS.showText, OPS.showSpacedText, OPS.nextLineShowText, OPS.nextLineSetSpacingShowText]);
   let ctm = vp.transform.slice(), area = 0, dpi = 0; const stack = [];
   for (let i = 0; i < ol.fnArray.length; i++) {
     const fn = ol.fnArray[i], a = ol.argsArray[i];
-    if (text.has(fn)) return null;
+    if (!ignoreText && text.has(fn)) return null;
     if (fn === OPS.save) stack.push(ctm.slice());
     else if (fn === OPS.restore) ctm = stack.pop() || ctm;
     else if (fn === OPS.transform) ctm = mulM(ctm, a);
@@ -203,6 +203,8 @@ async function imageOnly(page) {
 }
 
 /** Which pages are pictures (true) — for the "n of m pages will be processed" note. */
+/** Is the page covered by a picture (a scan), whether or not it also has text (e.g. read by OCR)? {dpi} or null. */
+export const coveredByPicture = (page) => imageOnly(page, true);
 export async function scanImagePages(bytes, stop) {
   const pdf = await loadDocument(bytes.slice()).promise, out = [];
   try {

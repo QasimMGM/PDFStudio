@@ -8,6 +8,8 @@ import { repairForReading } from "./repair.js";
 import { enrichItems } from "./pageinfo.js";
 import { buildModel, textForItems } from "./textmodel.js";
 import { translatePages } from "./tools-translate.js";
+import { translateLayout } from "./tools-relayout.js";
+import { buildDocx } from "./tools-docx.js";
 import { textDocument } from "./tools-engine.js";
 
 const pad = (n, w) => String(n).padStart(w, "0");
@@ -120,7 +122,10 @@ export async function exportExtras(bytes, stem, on, words, save, step, stop, env
   const res = { files: 0, size: 0 };
   try {
     if (on.fromPdf) {
-      if (on.fromPdf.fmt === "txt") {
+      if (on.fromPdf.fmt === "docx") {
+        const r = await buildDocx(pdf, on.fromPdf.wmode === "page" ? "page" : "flow", { stop, onProgress: (a, b) => step(a, b) });
+        if (r.noText) res.noText = true; else { await save(stem, "docx", r.bytes); res.files++; res.size += r.bytes.length; }
+      } else if (on.fromPdf.fmt === "txt") {
         const pages = await textOf(pdf, stop);
         const text = pages.join("\n\n").trim();
         if (!text) res.noText = true;
@@ -131,7 +136,11 @@ export async function exportExtras(bytes, stem, on, words, save, step, stop, env
         }
       } else { const r = await pageImages(pdf, on.fromPdf, save, stem, words.page, step, stop); res.files += r.files; res.size += r.size; }
     }
-    if (on.translate) {
+    if (on.translate && on.translate.fmt === "layout") {
+      const r = await translateLayout(bytes, pdf, { from: on.translate.from, to: on.translate.to }, { stop, fetch: env.fetch, fontHooks: env.fontHooks, onProgress: (a, b) => step(Math.min(b, Math.floor(a) + 1), b) });
+      if (r.noText) res.noText = true;
+      else { await save(`${stem} - ${on.translate.to}`, "pdf", r.bytes); res.files++; res.size += r.bytes.length; }
+    } else if (on.translate) {
       const pages = await textOf(pdf, stop);
       if (!pages.some((p) => p.trim())) res.noText = true;
       else {
