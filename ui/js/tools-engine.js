@@ -9,7 +9,7 @@
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { shapeLine, paraDir, FONT_DIR, FAMILIES, fontFile } from "./textwrite.js";
 
-export const ORDER = ["blank", "flatten", "crop", "rotate", "resize", "arrange", "mark", "header", "number", "meta"];
+export const ORDER = ["enhance", "blank", "flatten", "crop", "rotate", "resize", "arrange", "mark", "header", "number", "meta", "compress"];
 export const PT_CM = 72 / 2.54;
 /** A file locked with a password (the /Encrypt entry is in the trailer, near the end). */
 export function isEncrypted(bytes) {
@@ -482,14 +482,17 @@ async function unitBytes(src, pages) {
   copied.forEach((p) => out.addPage(p));
   return out.save();
 }
-async function loadSrc(input) {
-  if (isEncrypted(input.bytes)) throw Object.assign(new Error("ENCRYPTED"), { file: input.name });
+async function loadSrc(input, hooks) {
+  if (isEncrypted(input.bytes)) {
+    if (!hooks || !hooks.unprotect) throw Object.assign(new Error("ENCRYPTED"), { file: input.name });
+    try { input.bytes = await hooks.unprotect(input.bytes); } catch (e) { throw Object.assign(e, { file: input.name }); }
+  }
   try { return await PL.PDFDocument.load(input.bytes, { updateMetadata: false }); } catch (e) { throw Object.assign(new Error("BADFILE"), { file: input.name }); }
 }
 /** Page groups of one input: [{bytes, pages, label?, i, n}] — the original bytes when the group is the whole file. */
 export async function unitsOf(input, hooks) {
   if (!input.bytes && input.load) input.bytes = await input.load();
-  const src = await loadSrc(input);
+  const src = await loadSrc(input, hooks);
   const total = src.getPageCount();
   let marks = null;
   if (input.sel && input.sel.mode === "bookmarks") marks = await hooks.outline(input.bytes, +input.sel.level || 1);
@@ -512,6 +515,16 @@ export async function joinBytes(list) {
   return out.save();
 }
 
+/** Pages taken in turn from every document (1st of A, 1st of B, 2nd of A, 2nd of B…); a document that runs out is skipped. revSecond: the second document is read backwards (double-sided scans). */
+export async function interleaveBytes(list, revSecond) {
+  const out = await PL.PDFDocument.create(), docs = [];
+  for (const b of list) docs.push(await PL.PDFDocument.load(b, { updateMetadata: false }));
+  const idx = docs.map((d, k) => { const a = d.getPageIndices(); return revSecond && k === 1 ? a.reverse() : a; });
+  const most = Math.max(...idx.map((a) => a.length));
+  for (let r = 0; r < most; r++) for (let k = 0; k < docs.length; k++) if (r < idx[k].length) { const [p] = await out.copyPages(docs[k], [idx[k][r]]); out.addPage(p); }
+  return out.save();
+}
+
 /**
  * The ticked page tools on one document (bytes). Returns {bytes, pages}; with no tool ticked the bytes come back untouched.
  * hooks: {analyze(bytes, {bbox, pages}) → [{ink, bbox}], onStep(key), fontkit, stop()}
@@ -519,8 +532,9 @@ export async function joinBytes(list) {
 export async function applyTools(bytes, cfg, hooks) {
   if (isEncrypted(bytes)) throw new Error("ENCRYPTED");
   const stop = () => { if (hooks.stop && hooks.stop()) throw new Error("STOPPED"); };
-  const any = ORDER.some((k) => cfg[k]);
+  const any = ORDER.some((k) => cfg[k]) || !!cfg.protect;
   if (!any) { const d = await PL.PDFDocument.load(bytes, { updateMetadata: false }); return { bytes, pages: d.getPageCount() }; }
+  if (cfg.enhance && hooks.enhance) { hooks.onStep && hooks.onStep("enhance"); bytes = await hooks.enhance(bytes, cfg.enhance); stop(); }
   const autoCrop = cfg.crop && cfg.crop.mode === "auto";
   let an = null;
   if (cfg.blank || autoCrop) { hooks.onStep && hooks.onStep("scan"); an = await hooks.analyze(bytes, { bbox: !!autoCrop, stop: hooks.stop, onPage: hooks.onPage }); stop(); }
@@ -539,6 +553,8 @@ export async function applyTools(bytes, cfg, hooks) {
   stop();
   await applyPageSteps(doc, infos, cfg, hooks, hooks.onStep);
   stop();
+  if (cfg.compress && hooks.compress) { hooks.onStep && hooks.onStep("compress"); await hooks.compress(doc, cfg.compress); stop(); }
+  if (cfg.protect && hooks.protect) { hooks.onStep && hooks.onStep("protect"); return { bytes: await hooks.protect(doc, cfg.protect), pages: infos.length }; }
   return { bytes: await doc.save(), pages: infos.length };
 }
 
@@ -553,14 +569,18 @@ export async function runJob(inputs, cfg, out, hooks) {
   const results = [];
   const stepFor = (i) => (key) => hooks.onStep && hooks.onStep(key, i);
   if (out.merge) {
-    const all = [];
+    const all = [], perFile = [];
     for (let i = 0; i < inputs.length; i++) {
       hooks.onFile && hooks.onFile(i, "start"); stepFor(i)("read");
-      try { for (const u of await unitsOf(inputs[i], hooks)) all.push(u.bytes); } catch (e) { throw Object.assign(e, { index: i }); }
+      try {
+        const mine = [];
+        for (const u of await unitsOf(inputs[i], hooks)) { all.push(u.bytes); mine.push(u.bytes); }
+        perFile.push(mine.length === 1 ? mine[0] : await joinBytes(mine));
+      } catch (e) { throw Object.assign(e, { index: i }); }
       if (inputs[i].load) inputs[i].bytes = null;
     }
     stepFor(0)("merge");
-    const joined = all.length === 1 ? all[0] : await joinBytes(all);
+    const joined = out.alt && perFile.length > 1 ? await interleaveBytes(perFile, !!out.rev) : all.length === 1 ? all[0] : await joinBytes(all);
     const r = await applyTools(joined, cfg, { ...hooks, file: String(inputs[0].name).replace(/\.pdf$/i, ""), onStep: stepFor(0), onPage: hooks.onPage && ((a, b) => hooks.onPage(0, a, b)) });
     const item = { name: outName(inputs[0].name, out.naming, 0, null, words), bytes: r.bytes, pages: r.pages, from: inputs.map((_, i) => i) };
     if (hooks.onOut) await hooks.onOut(item, 0);
@@ -595,9 +615,13 @@ export async function runJob(inputs, cfg, out, hooks) {
 export async function previewPage(srcDoc, bytes, index, cfg, hooks) {
   const src = srcDoc || (await PL.PDFDocument.load(bytes, { updateMetadata: false }));
   const total = src.getPageCount();
-  const doc = await PL.PDFDocument.create();
+  let doc = await PL.PDFDocument.create();
   const [p] = await doc.copyPages(src, [Math.min(index, total - 1)]);
   doc.addPage(p);
+  if (cfg.enhance && hooks.enhance) {                       // the page as a one-page file through the picture improvements
+    const one = await doc.save(), better = await hooks.enhance(one, cfg.enhance);
+    if (better !== one) doc = await PL.PDFDocument.load(better, { updateMetadata: false });
+  }
   const small = { ...cfg };
   const sel = (c) => !c || !c.pages || c.pages === "all" || pickPages(total, c).has(index);
   const an = cfg.crop && cfg.crop.mode === "auto" && hooks.analyze ? (await hooks.analyze(bytes, { bbox: true, pages: [index] }))[index] : null;

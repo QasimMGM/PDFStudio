@@ -11,6 +11,9 @@ import * as platform from "./platform.js";
 import * as E from "./tools-engine.js";
 import * as FS from "./fontsrc.js";
 import { exportExtras } from "./tools-export.js";
+import { enhanceDoc, scanImagePages } from "./tools-enhance.js";
+import { encryptDoc, decryptPdf } from "./tools-crypt.js";
+import { compressDoc } from "./tools-compress.js";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -19,7 +22,13 @@ let C = null;
 export function init(ctx) { C = ctx; }
 
 // ------------------------------------------------------------------ the tools
-const KEYS = ["blank", "crop", "rotate", "number", "mark", "flatten", "resize", "arrange", "header", "meta", "fromPdf", "extract"];
+const KEYS = ["blank", "crop", "rotate", "number", "mark", "flatten", "resize", "arrange", "header", "meta", "fromPdf", "extract", "etext", "ebg", "eweight", "edeskew", "einvert", "protect", "unprotect"];
+/** The two protection tools: not page steps, the engine gets them as hooks. */
+const PROT = ["protect", "unprotect"];
+/** Passwords live in memory only (never saved with the settings). */
+const secrets = { user: "", owner: "", pass: "" };
+/** The picture-improving tools (one engine step, "enhance"). They only touch pages that are pictures. */
+const ENH = ["etext", "ebg", "eweight", "edeskew", "einvert"];
 /** Tools that make other files (pictures, text) from the finished PDF instead of changing it. */
 const EXPORTS = ["fromPdf", "extract"];
 const DEF_TOPDF = { size: "fit" };
@@ -34,11 +43,14 @@ const DEF = {
   arrange: { mode: "reverse", rtl: true, border: false },
   header: { head: "", headAlign: "c", foot: "", footAlign: "c", size: 10, color: "#555555", marginV: 1, marginH: 1.5, digits: "latin", style: "sans", font: "", bold: false, italic: false },
   meta: { title: "", author: "", subject: "", keywords: "" },
+  protect: { print: true, copy: true, edit: true, annot: true },
+  unprotect: {},
+  etext: { level: 3 }, ebg: { level: 3 }, eweight: { level: 1 }, edeskew: {}, einvert: {},
   fromPdf: { fmt: "png", dpi: 150, keepPdf: false },
   extract: { fmt: "png", min: 50, keepPdf: false },
   toPdf: DEF_TOPDF,
 };
-const DEF_OUT = { merge: false, naming: { mode: "suffix", start: 1 } };
+const DEF_OUT = { merge: false, alt: false, rev: true, cmp: "none", cq: 70, cdpi: 150, cmode: "color", naming: { mode: "suffix", start: 1 } };
 const STYLES = { sans: { ar: "sans", lat: "sans" }, serif: { ar: "naskh", lat: "serif" }, amiri: { ar: "amiri", lat: "serif" } };
 
 let markImg = null;                  // the watermark picture {name, bytes, type:"png"|"jpg"} (kept in memory only)
@@ -47,7 +59,7 @@ function state() {
   if (st) return st;
   const s = C.settings.tools || {};
   const out = s.out || {};
-  st = { on: s.on || {}, cfg: s.cfg || {}, sel: KEYS.includes(s.sel) ? s.sel : "rotate", group: ["file", "pages", "page", "content", "compare", "out"].includes(s.group) ? s.group : "pages", out: { merge: !!out.merge, naming: { ...DEF_OUT.naming, ...(out.naming || {}) } } };
+  st = { on: s.on || {}, cfg: s.cfg || {}, sel: KEYS.includes(s.sel) ? s.sel : "rotate", group: ["file", "pages", "page", "content", "improve", "compare", "out"].includes(s.group) ? s.group : "pages", out: { ...DEF_OUT, ...out, merge: !!out.merge, alt: !!out.merge && !!out.alt, naming: { ...DEF_OUT.naming, ...(out.naming || {}) } } };
   return st;
 }
 const cfgOf = (k) => {
@@ -57,7 +69,7 @@ const cfgOf = (k) => {
   return c;
 };
 function save() { C.settings.tools = { on: st.on, cfg: st.cfg, sel: st.sel, group: st.group, out: st.out }; C.saveSettings(); renderOps(); }
-const enabled = () => [...E.ORDER, ...EXPORTS].filter((k) => state().on[k]);
+const enabled = () => [...ENH, ...PROT, ...E.ORDER, ...EXPORTS].filter((k) => state().on[k]);
 
 /** The settings of tool k in the form the engine wants (every tool works on all the pages of what comes out). */
 function runCfg(k) {
@@ -74,8 +86,17 @@ function runCfg(k) {
 }
 function buildCfg() {
   const cfg = {};
-  for (const k of enabled()) if (!EXPORTS.includes(k)) cfg[k] = runCfg(k);
+  for (const k of enabled()) if (!EXPORTS.includes(k) && !ENH.includes(k) && !PROT.includes(k)) cfg[k] = runCfg(k);
+  if (state().on.protect) { const c = cfgOf("protect"); cfg.protect = { user: secrets.user, owner: secrets.owner, print: !!c.print, copy: !!c.copy, edit: !!c.edit, annot: !!c.annot }; }
+  const en = enhCfg(); if (en) cfg.enhance = en;
+  const o = state().out; if (o.cmp && o.cmp !== "none") cfg.compress = { quality: +o.cq, dpi: +o.cdpi, mode: o.cmode };
   return cfg;
+}
+/** The picture improvements that are ticked, as one set of levels for the engine (null when none). */
+function enhCfg() {
+  const on = state().on;
+  if (!ENH.some((k) => on[k])) return null;
+  return { text: on.etext ? +cfgOf("etext").level : 0, bg: on.ebg ? +cfgOf("ebg").level : 0, weight: on.eweight ? +cfgOf("eweight").level : 0, deskew: !!on.edeskew, invert: !!on.einvert };
 }
 /** The ticked export tools with their settings, or null. */
 function exportsOn() {
@@ -87,7 +108,7 @@ function exportsOn() {
 function pdfWanted(list) {
   const ex = exportsOn();
   if (!ex) return true;
-  return E.ORDER.some((k) => state().on[k]) || state().out.merge || Object.values(ex).some((c) => c.keepPdf) || list.some((f) => f.sel && f.sel.mode && f.sel.mode !== "all");
+  return E.ORDER.some((k) => state().on[k]) || ENH.some((k) => state().on[k]) || state().out.merge || Object.values(ex).some((c) => c.keepPdf) || list.some((f) => f.sel && f.sel.mode && f.sel.mode !== "all");
 }
 
 // ------------------------------------------------------------------ files
@@ -201,6 +222,26 @@ async function bytesOf(f) {
   if (f.bytes) return f.bytes;
   return platform.readBytes(f.ref);
 }
+/** The bytes of a file as the tools can read them: a protected file is opened here when "remove protection" is ticked. */
+async function readable(f) {
+  const bytes = await bytesOf(f);
+  if (!E.isEncrypted(bytes)) return bytes;
+  f.enc = true;
+  if (!state().on.unprotect) return bytes;
+  if (f.plain && f.plainKey === secrets.pass) return f.plain;
+  f.plain = await decryptPdf(bytes, secrets.pass); f.plainKey = secrets.pass;
+  return f.plain;
+}
+/** The protection tool changed (ticked, password typed): protected files are looked at again. */
+let relockTimer = 0;
+function relock() {
+  clearTimeout(relockTimer);
+  relockTimer = setTimeout(() => {
+    let any = false;
+    for (const f of files) if (f.enc) { f.locked = false; f.pages = null; f.msg = ""; f.plain = null; any = true; }
+    if (any) { pv = null; renderFiles(); countPages(); schedulePreview(0); }
+  }, 450);
+}
 async function addItems(list) {
   let added = 0;
   for (const x of list) {
@@ -230,9 +271,13 @@ async function countPages() {
       if (f.pages != null || f.bad || f.locked) continue;
       try {
         if (f.kind !== "pdf" && !f.cb) { f.state = "run"; f.step = t("tlConverting"); f.pct = null; renderFiles(); }
-        const bytes = await bytesOf(f);
+        let bytes = await bytesOf(f), wrong = false;
         if (f.state === "run") { f.state = "wait"; f.step = ""; }
-        if (E.isEncrypted(bytes)) { f.locked = true; f.msg = t("tlErrEncrypted"); }
+        if (E.isEncrypted(bytes)) {
+          f.enc = true;
+          try { bytes = await readable(f); if (E.isEncrypted(bytes)) { wrong = true; f.locked = true; f.msg = t("tlErrEncrypted"); } } catch (e) { wrong = true; f.locked = true; f.msg = t(cryptMsg(e)); }
+        }
+        if (wrong) { /* stays locked */ }
         else { const d = await PL.PDFDocument.load(bytes, { updateMetadata: false }); f.pages = d.getPageCount(); f.hasOutline = d.catalog.has(PL.PDFName.of("Outlines")); }
         if (!f.size) f.size = bytes.length;
       } catch (e) { console.warn(e); f.bad = true; if (f.state === "run") { f.state = "wait"; f.step = ""; } f.msg = convMsg(e, f.name) || t("tlUnsupported"); }
@@ -310,7 +355,7 @@ async function outlineOf(bytes, level) {
   return out;
 }
 const words = () => ({ split: t("tlSufSplit") });
-const hooks = (extra = {}) => ({ dateText: new Date().toLocaleDateString(getLang() === "ar" ? "ar-IQ" : "en-GB"), resolveFont: FS.resolveFont, analyze, outline: outlineOf, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
+const hooks = (extra = {}) => ({ protect(doc, o) { return encryptDoc(doc, o); }, unprotect: state().on.unprotect ? (b) => decryptPdf(b, secrets.pass) : undefined, compress(doc, o) { return compressDoc(doc, o, { stop: this.stop }); }, enhance(b, o) { return enhanceDoc(b, o, { stop: this.stop, onPage: this.onPage }); }, dateText: new Date().toLocaleDateString(getLang() === "ar" ? "ar-IQ" : "en-GB"), resolveFont: FS.resolveFont, analyze, outline: outlineOf, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
 
 // ------------------------------------------------------------------ the screen
 let built = false;
@@ -435,9 +480,17 @@ function optsSummary(k) {
   if (k === "rotate") return t({ 90: "tlRotR", "-90": "tlRotL", 180: "tlRot180" }[c.angle] || "tlRotR");
   if (k === "crop") return c.mode === "auto" ? `${t("tlCropAuto")} · ${t("tlKeep")} ${c.margin} ${cm}` : `${t("tlTop")} ${c.top} · ${t("tlBottom")} ${c.bottom} · ${t("tlLeft")} ${c.left} · ${t("tlRight")} ${c.right} ${cm}`;
   if (k === "number") return `${c.font ? FS.labelOf(c.font) + " · " : ""}${t({ n: "tlPatN", dash: "tlPatDash", total: "tlPatTotal", word: "tlPatWord", custom: "tlPatCustom" }[c.preset] || "tlPatN")} · ${t("tlSize")} ${c.size} · ${t("tlStart")} ${c.start}`;
+  if (ENH.includes(k)) {
+    const lv = k === "etext" || k === "ebg" || k === "eweight" ? `${t("tlLevel")} ${c.level}` : "";
+    const it = previewItem(), pgs = pv && it && pv.id === it.id && pv.imgPages ? pv.imgPages : null;
+    const cnt = pgs ? t("tlEnhPages", { k: pgs.filter(Boolean).length, n: pgs.length }) : "";
+    return [lv, ENH.find((x) => state().on[x]) === k ? cnt : ""].filter(Boolean).join(" · ") || t("tlEImgOnly");
+  }
   if (k === "fromPdf") return c.fmt === "txt" ? t("tlFmtTxt") : `${t(c.fmt === "jpg" ? "tlFmtJpg" : "tlFmtPng")} · ${c.dpi} DPI`;
   if (k === "extract") return `${c.fmt.toUpperCase()} · ${t("tlMinPx")} ${c.min}`;
   if (k === "flatten") return t("tlFlatNote");
+  if (k === "protect") return [secrets.user ? t("tlPwOpen") : t("tlPwNoOpen"), [c.print || "", c.copy || "", c.edit || "", c.annot || ""].every(Boolean) ? "" : t("tlPermLimited")].filter(Boolean).join(" · ");
+  if (k === "unprotect") return secrets.pass ? t("tlPwGiven") : t("tlPwEmpty");
   if (k === "resize") return `${{ a3: "A3", a4: "A4", a5: "A5", letter: "Letter", legal: "Legal" }[c.size]} · ${t({ auto: "tlOriAuto", p: "tlPortrait", l: "tlLandscape" }[c.ori])} · ${t(c.fit === "stretch" ? "tlFitStretch" : "tlFitFit")}`;
   if (k === "arrange") return `${t({ reverse: "tlArrRev", nup2: "tlArrN2", nup4: "tlArrN4", booklet: "tlArrBook" }[c.mode])}${c.mode === "reverse" ? "" : " · " + t(c.rtl ? "tlDirRtl" : "tlDirLtr")}`;
   if (k === "header") { const a = String(c.head || "").trim(), b = String(c.foot || "").trim(); return [a && `${t("tlHead")}: «${a.slice(0, 20)}»`, b && `${t("tlFoot")}: «${b.slice(0, 20)}»`].filter(Boolean).join(" · ") || t("tlTextMissing"); }
@@ -447,6 +500,8 @@ function optsSummary(k) {
 }
 /** The watermark has nothing to draw yet (no text, or no picture). */
 const markMissing = () => { const c = cfgOf("mark"); return c.kind === "image" ? !markImg : !String(c.text || "").trim(); };
+let opsTimer = 0;
+function renderOpsSoon() { clearTimeout(opsTimer); opsTimer = setTimeout(() => renderOps(), 300); }
 function renderOps() {
   const box = $("tlOps"); if (!box) return;
   const on = enabled(), s = state();
@@ -459,21 +514,22 @@ function renderOps() {
     ? `<ol class="tl-oplist">${items.map(([n, d], i) => `<li><span class="n">${i + 1}</span><div><b>${esc(n)}</b><span class="d" dir="auto">${esc(d)}</span></div></li>`).join("")}</ol>`
     : `<div class="tl-opnone">${esc(t("tlNoTools"))}</div>`;
   box.innerHTML = `<h3>${esc(t("tlOpsTitle"))}</h3>${list}
-    <div class="tl-opout"><b>${esc(t("tlGOut"))}</b><span class="d" dir="auto">${esc(t(s.out.merge ? "tlOutMergeLong" : "tlOutSepLong"))} · ${esc(dir)}</span></div>`;
+    <div class="tl-opout"><b>${esc(t("tlGOut"))}</b><span class="d" dir="auto">${esc(t(s.out.merge ? (s.out.alt ? "tlOutAltLong" : "tlOutMergeLong") : "tlOutSepLong"))}${s.out.cmp && s.out.cmp !== "none" ? " · " + esc(t("tlCompress")) + ": " + esc(t({ low: "tlCmpLow", mid: "tlCmpMid", high: "tlCmpHigh" }[s.out.cmp])) + " (" + s.out.cq + "% · " + s.out.cdpi + " DPI)" : ""} · ${esc(dir)}</span></div>`;
 }
 
 // ---- the five buttons (groups); the tools of the open group are rows below, each with its own tick box and options
 const GROUPS = [
   { id: "file", name: "tlGFile", tools: ["toPdf", "flatten", "protect", "unprotect", "meta"] },
   { id: "pages", name: "tlGPages", tools: ["resize", "arrange", "rotate", "blank", "crop"] },
-  { id: "page", name: "tlGPage", tools: ["enhance", "mark", "header", "number"] },
+  { id: "page", name: "tlGPage", tools: ["mark", "header", "number"] },
   { id: "content", name: "tlGContent", tools: ["fromPdf", "extract", "ocr", "translate"] },
+  { id: "improve", name: "tlGImprove", tools: ENH },
   { id: "compare", name: "tlGCompare", tools: [] },
   { id: "out", name: "tlGOut", tools: [] },
 ];
 const TNM = { rotate: "tlNmRotate", blank: "tlNmBlank", crop: "tlNmCrop", number: "tlNmNumber", mark: "tlNmMark",
   toPdf: "tlToPdf", flatten: "tlFlatten", protect: "tlProtect", unprotect: "tlUnprotect", meta: "tlMeta", resize: "tlResize", arrange: "tlArrange",
-  enhance: "tlEnhance", header: "tlHeader", fromPdf: "tlFromPdf", extract: "tlExtract", ocr: "tlOcr", translate: "tlTranslate" };
+  etext: "tlEText", ebg: "tlEBg", eweight: "tlEWeight", edeskew: "tlEDeskew", einvert: "tlEInvert", header: "tlHeader", fromPdf: "tlFromPdf", extract: "tlExtract", ocr: "tlOcr", translate: "tlTranslate" };
 /** Tools that cannot be ticked together (ticking one unticks the other). */
 const EXCL = [["protect", "unprotect"]];
 const groupOf = (k) => GROUPS.find((g) => g.tools.includes(k));
@@ -605,6 +661,10 @@ function optsHtml(k) {
       + lab(t("tlOpacity"), `<input type="range" ${d} data-f="opacity" data-t="n" min="5" max="100" step="5" value="${esc(c.opacity)}"><span class="tl-unit">${esc(c.opacity)}%</span>`)
       + lab(t("tlAngleDeg"), num("angle", -180, 180, 5)) + seg("layout", [["center", t("tlLayCenter")], ["tile", t("tlLayTile")]]);
   }
+  if (k === "etext" || k === "ebg") return lab(t("tlLevel"), select("level", [1, 2, 3, 4, 5, 6].map((n) => [n, String(n)]))) + `<span class="tl-note">${esc(t(k === "etext" ? "tlETextNote" : "tlEBgNote"))}</span>`;
+  if (k === "eweight") return lab(t("tlLevel"), select("level", [1, 2, 3].map((n) => [n, String(n)]))) + `<span class="tl-note">${esc(t("tlEWeightNote"))}</span>`;
+  if (k === "edeskew") return `<span class="tl-note">${esc(t("tlEDeskewNote"))}</span>`;
+  if (k === "einvert") return `<span class="tl-note">${esc(t("tlEInvertNote"))}</span>`;
   if (k === "fromPdf") return lab(t("tlFmt"), select("fmt", [["png", t("tlFmtPng")], ["jpg", t("tlFmtJpg")], ["txt", t("tlFmtTxt")]], true))
     + (c.fmt === "txt" ? "" : lab(t("tlDpi"), select("dpi", [[72, "72"], [150, "150"], [300, "300"]]))) + keepBox();
   if (k === "extract") return lab(t("tlFmt"), select("fmt", [["png", "PNG"], ["jpg", "JPG"]])) + lab(t("tlMinPx"), num("min", 1, 5000, 1, t("tlPx"))) + keepBox();
@@ -621,6 +681,12 @@ function optsHtml(k) {
       + lab(t("tlSize"), num("size", 5, 72, 1)) + lab(t("tlColor"), color("color")) + lab(t("tlMarginV"), num("marginV", 0, 15, 0.1, t("tlCm"))) + lab(t("tlMarginH"), num("marginH", 0, 15, 0.1, t("tlCm")))
       + lab(t("tlDigits"), select("digits", [["latin", t("tlDigLatin")], ["indic", t("tlDigIndic")]])) + font();
   }
+  if (k === "protect") {
+    const pw = (f, n) => lab(t(n), `<input type="password" ${d} data-f="${f}" data-sec="1" value="${esc(secrets[f])}" dir="ltr" autocomplete="new-password" spellcheck="false">`);
+    const cb = (f, n) => `<label class="tl-chk"><input type="checkbox" ${d} data-f="${f}" data-t="b" ${c[f] ? "checked" : ""}>${esc(t(n))}</label>`;
+    return pw("user", "tlPwOpen") + pw("owner", "tlPwOwner") + `<span class="tl-note">${esc(t("tlPwAllow"))}</span>` + cb("print", "tlPermPrint") + cb("copy", "tlPermCopy") + cb("edit", "tlPermEdit") + cb("annot", "tlPermAnnot") + `<span class="tl-note">${esc(t("tlProtNote"))}</span>`;
+  }
+  if (k === "unprotect") return lab(t("tlPwOpen"), `<input type="password" ${d} data-f="pass" data-sec="1" value="${esc(secrets.pass)}" dir="ltr" autocomplete="off" spellcheck="false">`) + `<span class="tl-note">${esc(t("tlUnprotNote"))}</span>`;
   if (k === "meta") {
     const f = (n, key) => lab(t(n), `<input type="text" ${d} data-f="${key}" value="${esc(c[key])}" dir="auto">`);
     return f("tlMTitle", "title") + f("tlMAuthor", "author") + f("tlMSubject", "subject") + f("tlMKeywords", "keywords") + `<span class="tl-note">${esc(t("tlMetaNote"))}</span>`;
@@ -654,6 +720,7 @@ function onField(e) {
   if (!el || el.classList.contains("tl-seg") || !el.dataset.k) return;
   const k = el.dataset.k, c = cfgOf(k), f = el.dataset.f;
   let v = el.type === "checkbox" ? el.checked : el.value;
+  if (el.dataset.sec) { secrets[f] = el.value; if (k === "unprotect") relock(); renderOpsSoon(); return; }
   if (f === "rtl") v = v === "true";
   if (el.dataset.t === "n") { v = parseFloat(v); if (!Number.isFinite(v)) return; }
   c[f] = v;
@@ -686,6 +753,7 @@ function onTickChange(e) {
   const r = el.closest(".tl-trow"); if (r) r.classList.toggle("on", el.checked);
   s.sel = k; save();
   $("tlSet").querySelectorAll(".tl-trow").forEach((x) => x.classList.toggle("cur", x.dataset.k === k));
+  if (k === "unprotect") relock();
   schedulePreview(60);
   return true;
 }
@@ -704,8 +772,10 @@ function renderOut() {
   const o = state().out, nm = o.naming, tauri = platform.isTauri;
   const NM = [["none", t("tlNmNone")], ["prefix", t("tlNmPrefix")], ["suffix", t("tlNmSuffix")], ["seq", t("tlNmSeq")]];
   $("tlOutp").innerHTML = `<div class="tl-outwrap"><div class="tl-outopts">
-    ${row(t("tlOutType"), `<div class="tl-seg" data-o="merge">${[[0, t("tlOutSep")], [1, t("tlOutMerge")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${(o.merge ? 1 : 0) === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`)}
-    ${row(t("tlCompress"), `<div class="tl-seg">${[["none", t("tlCmpNone")], ["low", t("tlCmpLow")], ["mid", t("tlCmpMid")], ["high", t("tlCmpHigh")]].map(([v, l]) => `<button type="button" class="${v === "none" ? "active" : ""}" ${v === "none" ? "" : "disabled"}>${esc(l)}</button>`).join("")}</div><span class="tl-soon">${esc(t("tlSoon"))}</span>`)}
+    ${row(t("tlOutType"), `<div class="tl-seg" data-o="merge">${[[0, t("tlOutSep")], [1, t("tlOutMerge")], [2, t("tlOutAlt")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${(o.merge ? (o.alt ? 2 : 1) : 0) === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`)}
+    ${o.alt ? row("", `<label class="tl-chk"><input type="checkbox" data-o="rev" ${o.rev ? "checked" : ""}>${esc(t("tlAltRev"))}</label><span class="tl-note">${esc(files.length < 2 ? t("tlAltNeed") : t("tlAltNote"))}</span>`) : ""}
+    ${row(t("tlCompress"), `<div class="tl-seg" data-o="cmp">${[["none", t("tlCmpNone")], ["low", t("tlCmpLow")], ["mid", t("tlCmpMid")], ["high", t("tlCmpHigh")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${o.cmp === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`)}
+    ${o.cmp !== "none" ? row("", lab(t("tlCQuality"), `<input type="number" data-o="cq" min="10" max="95" step="5" value="${esc(o.cq)}"><span class="tl-unit">%</span>`) + lab(t("tlCDpi"), `<input type="number" data-o="cdpi" min="36" max="600" step="10" value="${esc(o.cdpi)}"><span class="tl-unit">DPI</span>`) + lab(t("tlCMode"), `<select data-o="cmode">${[["color", t("tlCColor")], ["gray", t("tlCGray")], ["bw", t("tlCBw")]].map(([v, l]) => `<option value="${v}" ${o.cmode === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`)) + `<div class="tl-note" style="padding:0 4px 6px">${esc(t("tlCNote"))}</div>` : ""}
     ${row(t("tlNaming"), `<select data-o="nmode">${NM.map(([v, l]) => `<option value="${v}" ${nm.mode === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`
       + (nm.mode === "prefix" || nm.mode === "suffix" ? `<input type="text" data-o="ntext" value="${esc(effNaming().text)}" dir="auto" placeholder="${esc(t("tlNmWord"))}">`
         : nm.mode === "seq" ? `<input type="number" data-o="nstart" min="0" max="99999" step="1" value="${esc(nm.start)}" title="${esc(t("tlNmStart"))}"><span class="tl-unit">${esc(t("tlNmStart"))}</span>` : "") )}
@@ -719,6 +789,9 @@ function onOutField(e) {
   const el = e.target.closest("[data-o]");
   if (!el || el.classList.contains("tl-seg")) return;
   const o = state().out, nm = o.naming, a = el.dataset.o;
+  if (a === "rev") { o.rev = el.checked; save(); renderOps(); return; }
+  if (a === "cq" || a === "cdpi") { o[a] = Math.max(a === "cq" ? 10 : 36, Math.min(a === "cq" ? 95 : 600, +el.value || 0)); save(); renderOps(); return; }
+  if (a === "cmode") { o.cmode = el.value; save(); renderOps(); return; }
   if (a === "nmode") { nm.mode = el.value; save(); renderOut(); renderFoot(); return; }
   if (a === "ntext") nm.text = el.value;
   else if (a === "nstart") nm.start = Math.max(0, Math.floor(+el.value || 0));
@@ -726,8 +799,10 @@ function onOutField(e) {
   updateExample();
 }
 async function onOutClick(e) {
-  const b = e.target.closest(".tl-seg[data-o] button[data-v]");
-  if (b) { if (busy) return; state().out.merge = b.dataset.v === "1"; save(); renderOut(); renderFoot(); return; }
+  const b = e.target.closest(".tl-seg[data-o=merge] button[data-v]");
+  const cb = e.target.closest(".tl-seg[data-o=cmp] button[data-v]");
+  if (cb) { if (busy) return; const o = state().out, v = cb.dataset.v; o.cmp = v; if (v !== "none") Object.assign(o, { low: { cq: 85, cdpi: 200 }, mid: { cq: 70, cdpi: 150 }, high: { cq: 50, cdpi: 100 } }[v]); save(); renderOut(); renderFoot(); return; }
+  if (b) { if (busy) return; const v = +b.dataset.v; state().out.merge = v >= 1; state().out.alt = v === 2; save(); renderOut(); renderFoot(); return; }
   const a = e.target.closest("[data-oa]");
   if (!a || busy) return;
   if (a.dataset.oa === "pickOut") { const d = await platform.pickFolder(); if (d) { C.settings.toolsOut = d; C.saveSettings(); renderOut(); renderFoot(); } }
@@ -740,7 +815,7 @@ function schedulePreview(ms = 120) { clearTimeout(pvTimer); pvTimer = setTimeout
 const previewItem = () => files.find((f) => f.id === sel.id && !f.locked && !f.bad) || files.find((f) => !f.locked && !f.bad) || null;
 async function ensurePv(item) {
   if (pv && pv.id === item.id) return pv;
-  const bytes = await bytesOf(item);
+  const bytes = await readable(item);
   if (E.isEncrypted(bytes)) throw new Error("ENCRYPTED");
   const doc = await PL.PDFDocument.load(bytes, { updateMetadata: false });
   pv = { id: item.id, bytes, doc, n: doc.getPageCount(), page: 0, an: null, shown: null };
@@ -818,7 +893,8 @@ async function drawPreview() {
   const tok = ++pvTok;
   // the preview shows what the tools that are switched on do to the page (the watermark waits for its text)
   const act = enabled(), blankOn = act.includes("blank"), cfgs = {};
-  for (const x of act) if (x !== "blank" && !EXPORTS.includes(x) && !(x === "mark" && markMissing())) cfgs[x] = runCfg(x);
+  for (const x of act) if (x !== "blank" && !EXPORTS.includes(x) && !ENH.includes(x) && !(x === "mark" && markMissing())) cfgs[x] = runCfg(x);
+  const enh = enhCfg(); if (enh) cfgs.enhance = enh;
   const item = previewItem();
   if (pv) pv.shown = null;
   if (!item) { setInfo(t("tlPrevEmpty"), false); setNav(""); return; }
@@ -849,6 +925,9 @@ async function drawPreview() {
       p.page = Math.max(0, Math.min(p.page, p.n - 1));
       src = p.page;
       info = { label: t("tlPrevPage", { p: p.page + 1, n: p.n }), prev: p.page > 0, next: p.page < p.n - 1 };
+    }
+    if (enh && !p.imgPages && !p.imgP) {                          // which pages are pictures: counted once per file, for the operations list
+      p.imgP = scanImagePages(p.bytes, () => pv !== p).then((r) => { if (pv === p) { p.imgPages = r; renderOps(); } }).catch(() => { p.imgP = null; });
     }
     const out = await E.previewPage(p.doc, p.bytes, src, cfgs, hooks());
     if (tok !== pvTok) return;
@@ -1015,7 +1094,7 @@ function sumLine() {
   if (!files.length) return t("tlSumNone");
   const tools = on.length ? on.map((k) => t(TNM[k])).join(" + ") : t("tlNoTools");
   const dir = platform.isTauri ? (dirNow() || t("tlNoFolder")) : t("tlBrowserOut");
-  return t("tlSumLine", { tools, files: filesWord(files.length), mode: t(s.out.merge ? "tlOutMergeLong" : "tlOutSepLong"), dir });
+  return t("tlSumLine", { tools, files: filesWord(files.length), mode: t(s.out.merge ? (s.out.alt ? "tlOutAltLong" : "tlOutMergeLong") : "tlOutSepLong"), dir });
 }
 function progText() {
   const n = files.length, done = files.filter((f) => f.state === "done").length, bad = files.filter((f) => f.state === "fail").length;
@@ -1054,11 +1133,16 @@ function onFootClick(e) {
 }
 
 // ------------------------------------------------------------------ running
-const STEP = { read: "tlStepRead", scan: "tlStepScan", merge: "tlStepMerge", blank: "tlStepBlank", crop: "tlStepCrop", rotate: "tlStepRotate", number: "tlStepNumber", mark: "tlStepMark", flatten: "tlStepFlatten", export: "tlStepExport", resize: "tlStepResize", arrange: "tlStepArrange", header: "tlStepHeader", meta: "tlStepMeta", save: "tlStepSave" };
+const STEP = { read: "tlStepRead", scan: "tlStepScan", merge: "tlStepMerge", blank: "tlStepBlank", crop: "tlStepCrop", rotate: "tlStepRotate", number: "tlStepNumber", mark: "tlStepMark", flatten: "tlStepFlatten", compress: "tlStepCompress", protect: "tlStepProtect", enhance: "tlStepEnhance", export: "tlStepExport", resize: "tlStepResize", arrange: "tlStepArrange", header: "tlStepHeader", meta: "tlStepMeta", save: "tlStepSave" };
+/** The text key of a failed opening (wrong password, unsupported kind of protection…). */
+function cryptMsg(e) {
+  const m = String(e && e.message);
+  return m === "PASSWORD" ? "tlErrPassword" : m === "ENCUNSUP" ? "tlErrEncUnsup" : m === "ENCBAD" ? "tlErrBad" : "tlErrEncrypted";
+}
 function errText(e) {
   const m = String((e && e.message) || e);
   if (m.startsWith("CONV:")) return convMsg(e, "");
-  const map = { ENCRYPTED: "tlErrEncrypted", BADFILE: "tlErrBad", ALLBLANK: "tlErrAllBlank", RANGE: "tlErrRange", NOTEXT: "tlErrNoText", MISMATCH: "tlErrMismatch", NOBOOKMARKS: "tlErrNoBookmarks" };
+  const map = { PASSWORD: "tlErrPassword", ENCUNSUP: "tlErrEncUnsup", ENCBAD: "tlErrBad", ENCRYPTED: "tlErrEncrypted", BADFILE: "tlErrBad", ALLBLANK: "tlErrAllBlank", RANGE: "tlErrRange", NOTEXT: "tlErrNoText", MISMATCH: "tlErrMismatch", NOBOOKMARKS: "tlErrNoBookmarks" };
   if (map[m]) return t(map[m]);
   return t("tlErrOther", { e: m.slice(0, 120) });
 }
@@ -1069,9 +1153,12 @@ function validate(list) {
     const pr = selProblem(f);
     if (pr) { sel.id = f.id; pv = null; renderFiles(); schedulePreview(0); C.toast(t("tlPgBad", { n: f.name, e: errText({ message: pr }) })); return false; }
   }
-  if (!on.length && !s.out.merge && list.every((f) => f.sel.mode === "all" && f.kind === "pdf")) { C.toast(t("tlNothingToDo")); return false; }
+  if (s.out.merge && s.out.alt && list.length < 2) { C.toast(t("tlAltNeed")); return false; }
+  if (!on.length && !s.out.merge && (!s.out.cmp || s.out.cmp === "none") && list.every((f) => f.sel.mode === "all" && f.kind === "pdf")) { C.toast(t("tlNothingToDo")); return false; }
   if (on.includes("header") && !String(cfgOf("header").head || "").trim() && !String(cfgOf("header").foot || "").trim()) { s.group = "page"; s.sel = "header"; save(); renderGroups(); renderTools(); C.toast(t("tlHeaderMissing")); return false; }
   if (on.includes("meta") && !["title", "author", "subject", "keywords"].some((f) => String(cfgOf("meta")[f] || "").trim())) { s.group = "file"; s.sel = "meta"; save(); renderGroups(); renderTools(); C.toast(t("tlMetaMissing")); return false; }
+  if (on.includes("protect") && !secrets.user && !secrets.owner) { s.group = "file"; s.sel = "protect"; save(); renderGroups(); renderTools(); C.toast(t("tlProtMissing")); return false; }
+  if (on.includes("protect") && on.some((k) => EXPORTS.includes(k))) { C.toast(t("tlProtExport")); return false; }
   if (on.includes("mark") && markMissing()) { s.group = "page"; s.sel = "mark"; save(); renderGroups(); renderTools(); C.toast(t(cfgOf("mark").kind === "image" ? "tlImgMissing" : "tlTextMissing")); return false; }
   return true;
 }
@@ -1095,7 +1182,7 @@ async function run(scope) {
   if (!validate(list)) return;
   let dir = dirNow();
   if (platform.isTauri && !dir) { dir = (await platform.pickFolder()) || ""; if (!dir) return; C.settings.toolsOut = dir; C.saveSettings(); renderOut(); }
-  const cfg = buildCfg(), out = { merge: state().out.merge, naming: effNaming() };
+  const cfg = buildCfg(), out = { merge: state().out.merge, alt: state().out.alt, rev: state().out.rev, naming: effNaming() };
   const ex = exportsOn(), wantPdf = pdfWanted(list);
   busy = true; stopFlag = false; summary = ""; lastDir = dir;
   for (const f of files) { f.state = f.locked || f.bad ? "fail" : "wait"; f.step = ""; f.pct = null; f.msg = f.locked ? t("tlErrEncrypted") : f.bad ? t("tlUnsupported") : ""; f.nOut = 0; f.outPages = 0; f.outSize = 0; f.nExtra = 0; f.warn = ""; }
