@@ -46,7 +46,7 @@ const DEF = {
   mark: { kind: "text", imgName: "", imgSize: 40, text: "", style: "sans", font: "", italic: false, bold: true, size: 64, color: "#8a8a8a", opacity: 30, angle: 45, layout: "center" },
   flatten: {},
   resize: { size: "a4", ori: "auto", fit: "fit" },
-  arrange: { mode: "reverse", rtl: true, border: false },
+  arrange: { mode: "reverse", rtl: true, border: false, rev: true },
   header: { head: "", headAlign: "c", foot: "", footAlign: "c", size: 10, color: "#555555", marginV: 1, marginH: 1.5, digits: "latin", style: "sans", font: "", bold: false, italic: false },
   meta: { title: "", author: "", subject: "", keywords: "" },
   ocr: { lang: "ara+eng" },
@@ -70,8 +70,15 @@ function state() {
   const s = C.settings.tools || {};
   const out = s.out || {};
   st = { on: s.on || {}, cfg: s.cfg || {}, sel: KEYS.includes(s.sel) ? s.sel : "rotate", group: ["file", "pages", "page", "content", "improve", "compare", "out"].includes(s.group) ? s.group : "pages", out: { ...DEF_OUT, ...out, merge: !!out.merge, alt: !!out.merge && !!out.alt, naming: { ...DEF_OUT.naming, ...(out.naming || {}) } } };
+  if (st.out.alt) {                                   // interleaving used to be an output type; it is now a mode of the arrange tool
+    st.on.arrange = true; st.cfg.arrange = { ...(st.cfg.arrange || {}), mode: "alt", rev: st.out.rev !== false };
+    st.out.alt = false; st.out.merge = false;
+  }
   return st;
 }
+/** Interleaving the files is the arrange tool's "alt" mode; it always makes one file. */
+const altOn = () => !!state().on.arrange && cfgOf("arrange").mode === "alt";
+const mergeOn = () => state().out.merge || altOn();
 const cfgOf = (k) => {
   const s = state(), c = (s.cfg[k] = { ...DEF[k], ...(s.cfg[k] || {}) });
   if ((k === "number") && c.margin != null) { if (s.cfg[k].marginV == null || s.cfg[k].marginV === DEF.number.marginV) { c.marginV = c.marginH = c.margin; } delete c.margin; delete s.cfg[k].margin; }
@@ -96,7 +103,7 @@ function runCfg(k) {
 }
 function buildCfg() {
   const cfg = {};
-  for (const k of enabled()) if (!EXPORTS.includes(k) && !ENH.includes(k) && !PROT.includes(k) && !CMP.includes(k) && k !== "ocr") cfg[k] = runCfg(k);
+  for (const k of enabled()) if (!(k === "arrange" && altOn()) && !EXPORTS.includes(k) && !ENH.includes(k) && !PROT.includes(k) && !CMP.includes(k) && k !== "ocr") cfg[k] = runCfg(k);
   if (state().on.ocr) cfg.ocr = { lang: cfgOf("ocr").lang };
   if (state().on.protect) { const c = cfgOf("protect"); cfg.protect = { user: secrets.user, owner: secrets.owner, print: !!c.print, copy: !!c.copy, edit: !!c.edit, annot: !!c.annot }; }
   const en = enhCfg(); if (en) cfg.enhance = en;
@@ -119,7 +126,7 @@ function exportsOn() {
 function pdfWanted(list) {
   const ex = exportsOn();
   if (!ex) return true;
-  return E.ORDER.some((k) => state().on[k]) || state().on.ocr || ENH.some((k) => state().on[k]) || state().out.merge || Object.values(ex).some((c) => c.keepPdf) || list.some((f) => f.sel && f.sel.mode && f.sel.mode !== "all");
+  return E.ORDER.some((k) => state().on[k]) || state().on.ocr || ENH.some((k) => state().on[k]) || mergeOn() || Object.values(ex).some((c) => c.keepPdf) || list.some((f) => f.sel && f.sel.mode && f.sel.mode !== "all");
 }
 
 // ------------------------------------------------------------------ files
@@ -502,7 +509,7 @@ function optsSummary(k) {
   if (k === "protect") return [secrets.user ? t("tlPwOpen") : t("tlPwNoOpen"), [c.print || "", c.copy || "", c.edit || "", c.annot || ""].every(Boolean) ? "" : t("tlPermLimited")].filter(Boolean).join(" · ");
   if (k === "unprotect") return secrets.pass ? t("tlPwGiven") : t("tlPwEmpty");
   if (k === "resize") return `${{ a3: "A3", a4: "A4", a5: "A5", letter: "Letter", legal: "Legal" }[c.size]} · ${t({ auto: "tlOriAuto", p: "tlPortrait", l: "tlLandscape" }[c.ori])} · ${t(c.fit === "stretch" ? "tlFitStretch" : "tlFitFit")}`;
-  if (k === "arrange") return `${t({ reverse: "tlArrRev", nup2: "tlArrN2", nup4: "tlArrN4", booklet: "tlArrBook" }[c.mode])}${c.mode === "reverse" ? "" : " · " + t(c.rtl ? "tlDirRtl" : "tlDirLtr")}`;
+  if (k === "arrange") return `${t({ reverse: "tlArrRev", nup2: "tlArrN2", nup4: "tlArrN4", booklet: "tlArrBook", alt: "tlArrAlt" }[c.mode])}${c.mode === "reverse" || c.mode === "alt" ? "" : " · " + t(c.rtl ? "tlDirRtl" : "tlDirLtr")}`;
   if (k === "header") { const a = String(c.head || "").trim(), b = String(c.foot || "").trim(); return [a && `${t("tlHead")}: «${a.slice(0, 20)}»`, b && `${t("tlFoot")}: «${b.slice(0, 20)}»`].filter(Boolean).join(" · ") || t("tlTextMissing"); }
   if (k === "meta") return [["title", "tlMTitle"], ["author", "tlMAuthor"], ["subject", "tlMSubject"], ["keywords", "tlMKeywords"]].filter(([f]) => String(c[f] || "").trim()).map(([f, n]) => `${t(n)}: ${String(c[f]).trim().slice(0, 18)}`).join(" · ") || t("tlTextMissing");
   if (k === "mark") return `${c.kind === "image" ? (markImg ? markImg.name : t("tlImgMissing")) : String(c.text || "").trim() ? "«" + String(c.text).trim().slice(0, 24) + "»" : t("tlTextMissing")} · ${t(c.layout === "tile" ? "tlLayTile" : "tlLayCenter")} · \u2066${c.opacity}%\u2069`;
@@ -524,7 +531,7 @@ function renderOps() {
     ? `<ol class="tl-oplist">${items.map(([n, d], i) => `<li><span class="n">${i + 1}</span><div><b>${esc(n)}</b><span class="d" dir="auto">${esc(d)}</span></div></li>`).join("")}</ol>`
     : `<div class="tl-opnone">${esc(t("tlNoTools"))}</div>`;
   box.innerHTML = `<h3>${esc(t("tlOpsTitle"))}</h3>${list}
-    <div class="tl-opout"><b>${esc(t("tlGOut"))}</b><span class="d" dir="auto">${esc(t(s.out.merge ? (s.out.alt ? "tlOutAltLong" : "tlOutMergeLong") : "tlOutSepLong"))}${s.out.cmp && s.out.cmp !== "none" ? " · " + esc(t("tlCompress")) + ": " + esc(t({ low: "tlCmpLow", mid: "tlCmpMid", high: "tlCmpHigh" }[s.out.cmp])) + " (" + s.out.cq + "% · " + s.out.cdpi + " DPI)" : ""} · ${esc(dir)}</span></div>`;
+    <div class="tl-opout"><b>${esc(t("tlGOut"))}</b><span class="d" dir="auto">${esc(t(mergeOn() ? (altOn() ? "tlOutAltLong" : "tlOutMergeLong") : "tlOutSepLong"))}${s.out.cmp && s.out.cmp !== "none" ? " · " + esc(t("tlCompress")) + ": " + esc(t({ low: "tlCmpLow", mid: "tlCmpMid", high: "tlCmpHigh" }[s.out.cmp])) + " (" + s.out.cq + "% · " + s.out.cdpi + " DPI)" : ""} · ${esc(dir)}</span></div>`;
 }
 
 // ---- the five buttons (groups); the tools of the open group are rows below, each with its own tick box and options
@@ -687,8 +694,9 @@ function optsHtml(k) {
   if (k === "resize") return lab(t("tlSizeTo"), select("size", [["a3", "A3"], ["a4", "A4"], ["a5", "A5"], ["letter", "Letter"], ["legal", "Legal"]]))
     + lab(t("tlOri"), select("ori", [["auto", t("tlOriAuto")], ["p", t("tlPortrait")], ["l", t("tlLandscape")]]))
     + lab(t("tlFit"), select("fit", [["fit", t("tlFitFit")], ["stretch", t("tlFitStretch")]]));
-  if (k === "arrange") return lab(t("tlArrMode"), select("mode", [["reverse", t("tlArrRev")], ["nup2", t("tlArrN2")], ["nup4", t("tlArrN4")], ["booklet", t("tlArrBook")]], true))
-    + (c.mode === "reverse" ? "" : lab(t("tlArrDir"), select("rtl", [["true", t("tlDirRtl")], ["false", t("tlDirLtr")]])) + (c.mode === "booklet" ? "" : `<label class="tl-chk"><input type="checkbox" ${d} data-f="border" data-t="b" ${c.border ? "checked" : ""}>${esc(t("tlBorder"))}</label>`));
+  if (k === "arrange") return lab(t("tlArrMode"), select("mode", [["reverse", t("tlArrRev")], ["nup2", t("tlArrN2")], ["nup4", t("tlArrN4")], ["booklet", t("tlArrBook")], ["alt", t("tlArrAlt")]], true))
+    + (c.mode === "alt" ? `<label class="tl-chk"><input type="checkbox" ${d} data-f="rev" data-t="b" ${c.rev ? "checked" : ""}>${esc(t("tlAltRev"))}</label><span class="tl-note">${esc(files.length < 2 ? t("tlAltNeed") : t("tlAltNote"))}</span>` : "")
+    + (c.mode === "reverse" || c.mode === "alt" ? "" : lab(t("tlArrDir"), select("rtl", [["true", t("tlDirRtl")], ["false", t("tlDirLtr")]])) + (c.mode === "booklet" ? "" : `<label class="tl-chk"><input type="checkbox" ${d} data-f="border" data-t="b" ${c.border ? "checked" : ""}>${esc(t("tlBorder"))}</label>`));
   if (k === "header") {
     const al = (f) => `<div class="tl-seg" ${d} data-f="${f}" dir="ltr">${[["l", t("tlAlL")], ["c", t("tlAlC")], ["r", t("tlAlR")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${c[f] === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`;
     const txt = (f) => `<input type="text" ${d} data-f="${f}" value="${esc(c[f])}" dir="auto" placeholder="${esc(t("tlHeadHint"))}">`;
@@ -787,8 +795,8 @@ function renderOut() {
   const o = state().out, nm = o.naming, tauri = platform.isTauri;
   const NM = [["none", t("tlNmNone")], ["prefix", t("tlNmPrefix")], ["suffix", t("tlNmSuffix")], ["seq", t("tlNmSeq")]];
   $("tlOutp").innerHTML = `<div class="tl-outwrap"><div class="tl-outopts">
-    ${row(t("tlOutType"), `<div class="tl-seg" data-o="merge">${[[0, t("tlOutSep")], [1, t("tlOutMerge")], [2, t("tlOutAlt")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${(o.merge ? (o.alt ? 2 : 1) : 0) === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`)}
-    ${o.alt ? row("", `<label class="tl-chk"><input type="checkbox" data-o="rev" ${o.rev ? "checked" : ""}>${esc(t("tlAltRev"))}</label><span class="tl-note">${esc(files.length < 2 ? t("tlAltNeed") : t("tlAltNote"))}</span>`) : ""}
+    ${row(t("tlOutType"), `<div class="tl-seg" data-o="merge">${[[0, t("tlOutSep")], [1, t("tlOutMerge")]].map(([v, l]) => `<button type="button" data-v="${v}" ${altOn() ? "disabled" : ""} class="${(mergeOn() ? 1 : 0) === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`)}
+    ${altOn() ? row("", `<span class="tl-note">${esc(t("tlAltFromArr"))}</span>`) : ""}
     ${row(t("tlCompress"), `<div class="tl-seg" data-o="cmp">${[["none", t("tlCmpNone")], ["low", t("tlCmpLow")], ["mid", t("tlCmpMid")], ["high", t("tlCmpHigh")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${o.cmp === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`)}
     ${o.cmp !== "none" ? row("", lab(t("tlCQuality"), `<input type="number" data-o="cq" min="10" max="95" step="5" value="${esc(o.cq)}"><span class="tl-unit">%</span>`) + lab(t("tlCDpi"), `<input type="number" data-o="cdpi" min="36" max="600" step="10" value="${esc(o.cdpi)}"><span class="tl-unit">DPI</span>`) + lab(t("tlCMode"), `<select data-o="cmode">${[["color", t("tlCColor")], ["gray", t("tlCGray")], ["bw", t("tlCBw")]].map(([v, l]) => `<option value="${v}" ${o.cmode === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`)) + `<div class="tl-note" style="padding:0 4px 6px">${esc(t("tlCNote"))}</div>` : ""}
     ${row(t("tlNaming"), `<select data-o="nmode">${NM.map(([v, l]) => `<option value="${v}" ${nm.mode === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`
@@ -804,7 +812,6 @@ function onOutField(e) {
   const el = e.target.closest("[data-o]");
   if (!el || el.classList.contains("tl-seg")) return;
   const o = state().out, nm = o.naming, a = el.dataset.o;
-  if (a === "rev") { o.rev = el.checked; save(); renderOps(); return; }
   if (a === "cq" || a === "cdpi") { o[a] = Math.max(a === "cq" ? 10 : 36, Math.min(a === "cq" ? 95 : 600, +el.value || 0)); save(); renderOps(); return; }
   if (a === "cmode") { o.cmode = el.value; save(); renderOps(); return; }
   if (a === "nmode") { nm.mode = el.value; save(); renderOut(); renderFoot(); return; }
@@ -817,7 +824,7 @@ async function onOutClick(e) {
   const b = e.target.closest(".tl-seg[data-o=merge] button[data-v]");
   const cb = e.target.closest(".tl-seg[data-o=cmp] button[data-v]");
   if (cb) { if (busy) return; const o = state().out, v = cb.dataset.v; o.cmp = v; if (v !== "none") Object.assign(o, { low: { cq: 85, cdpi: 200 }, mid: { cq: 70, cdpi: 150 }, high: { cq: 50, cdpi: 100 } }[v]); save(); renderOut(); renderFoot(); return; }
-  if (b) { if (busy) return; const v = +b.dataset.v; state().out.merge = v >= 1; state().out.alt = v === 2; save(); renderOut(); renderFoot(); return; }
+  if (b) { if (busy) return; const v = +b.dataset.v; state().out.merge = v >= 1; save(); renderOut(); renderFoot(); return; }
   const a = e.target.closest("[data-oa]");
   if (!a || busy) return;
   if (a.dataset.oa === "pickOut") { const d = await platform.pickFolder(); if (d) { C.settings.toolsOut = d; C.saveSettings(); renderOut(); renderFoot(); } }
@@ -1120,7 +1127,7 @@ function sumLine() {
   if (!files.length) return t("tlSumNone");
   const tools = on.length ? on.map((k) => t(TNM[k])).join(" + ") : t("tlNoTools");
   const dir = platform.isTauri ? (dirNow() || t("tlNoFolder")) : t("tlBrowserOut");
-  return t("tlSumLine", { tools, files: filesWord(files.length), mode: t(s.out.merge ? (s.out.alt ? "tlOutAltLong" : "tlOutMergeLong") : "tlOutSepLong"), dir });
+  return t("tlSumLine", { tools, files: filesWord(files.length), mode: t(mergeOn() ? (altOn() ? "tlOutAltLong" : "tlOutMergeLong") : "tlOutSepLong"), dir });
 }
 function progText() {
   const n = files.length, done = files.filter((f) => f.state === "done").length, bad = files.filter((f) => f.state === "fail").length;
@@ -1179,8 +1186,8 @@ function validate(list) {
     const pr = selProblem(f);
     if (pr) { sel.id = f.id; pv = null; renderFiles(); schedulePreview(0); C.toast(t("tlPgBad", { n: f.name, e: errText({ message: pr }) })); return false; }
   }
-  if (s.out.merge && s.out.alt && list.length < 2) { C.toast(t("tlAltNeed")); return false; }
-  if (!on.length && !s.out.merge && (!s.out.cmp || s.out.cmp === "none") && list.every((f) => f.sel.mode === "all" && f.kind === "pdf")) { C.toast(t("tlNothingToDo")); return false; }
+  if (altOn() && list.length < 2) { C.toast(t("tlAltNeed")); return false; }
+  if (!on.length && !mergeOn() && (!s.out.cmp || s.out.cmp === "none") && list.every((f) => f.sel.mode === "all" && f.kind === "pdf")) { C.toast(t("tlNothingToDo")); return false; }
   if (on.includes("header") && !String(cfgOf("header").head || "").trim() && !String(cfgOf("header").foot || "").trim()) { s.group = "page"; s.sel = "header"; save(); renderGroups(); renderTools(); C.toast(t("tlHeaderMissing")); return false; }
   if (on.includes("meta") && !["title", "author", "subject", "keywords"].some((f) => String(cfgOf("meta")[f] || "").trim())) { s.group = "file"; s.sel = "meta"; save(); renderGroups(); renderTools(); C.toast(t("tlMetaMissing")); return false; }
   if (on.includes("protect") && !secrets.user && !secrets.owner) { s.group = "file"; s.sel = "protect"; save(); renderGroups(); renderTools(); C.toast(t("tlProtMissing")); return false; }
@@ -1286,7 +1293,7 @@ async function run(scope) {
   if (platform.isTauri && !dir) { dir = (await platform.pickFolder()) || ""; if (!dir) return; C.settings.toolsOut = dir; C.saveSettings(); renderOut(); }
   if (state().on.translate && !(await askNet())) return;
   if (CMP.some((k) => state().on[k])) return runCompare(list, dir);
-  const cfg = buildCfg(), out = { merge: state().out.merge, alt: state().out.alt, rev: state().out.rev, naming: effNaming() };
+  const cfg = buildCfg(), out = { merge: mergeOn(), alt: altOn(), rev: cfgOf("arrange").rev !== false, naming: effNaming() };
   const ex = exportsOn(), wantPdf = pdfWanted(list);
   busy = true; stopFlag = false; summary = ""; lastDir = dir;
   for (const f of files) { f.state = f.locked || f.bad ? "fail" : "wait"; f.step = ""; f.pct = null; f.msg = f.locked ? t("tlErrEncrypted") : f.bad ? t("tlUnsupported") : ""; f.nOut = 0; f.outPages = 0; f.outSize = 0; f.nExtra = 0; f.warn = ""; }
