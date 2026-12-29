@@ -38,7 +38,7 @@ PDFStudio works offline. Your files are never uploaded. Passwords you type are n
 
 Installer and portable versions:
 
-Official page: https://github.com/QasimMGM/PDFStudio Downloads: https://github.com/QasimMGM/PDFStudio/releases You can download the installation package or the portable version (PDFStudio-portable.exe, no installation needed). The installer installs to C:\Program Files\QasimMGM\PDFStudio (administrator permission required) and offers an Arabic or English setup language. Requires Windows 10 or 11 (64-bit). Converting Word, Excel and PowerPoint files needs Microsoft Office installed on the computer.
+Official page: https://github.com/QasimMGM/PDFStudio Downloads: https://github.com/QasimMGM/PDFStudio/releases You can download the installation package or the portable version (PDFStudio-portable.exe, no installation needed). The installer installs to C:\Program Files\QasimMGM\PDFStudio (administrator permission required) and offers an Arabic or English setup language. Requires Windows 10 or 11 (64-bit). Converting Word, Excel and PowerPoint files requires Microsoft Office to be installed on the computer.
 
 License and credits:
 
