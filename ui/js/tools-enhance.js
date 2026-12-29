@@ -17,45 +17,62 @@ const lumOf = (d, i) => (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
 
 // ------------------------------------------------------------------ pixel functions (d = RGBA, w × h)
 
-/** Background: lighting is evened out (shadows, yellow paper), then light greys are pushed to white; levels 4–6 also drop specks. */
+/**
+ * Background: lighting is evened out (shadows, yellow paper), then light greys are pushed to white; levels 4–6 also drop specks.
+ * - the paper colour of each block ignores thin bright strokes (white lettering on a band) and is smoothed over a wide area, so no blocks show;
+ * - a place is never brightened by more than about 18% over the paper near it, so coloured bands stay coloured;
+ * - thin strokes darker than their surroundings (pale writing, faint stamps) are not pushed to white; the higher the level, the
+ *   fainter the stroke that is no longer protected.
+ */
 export function cleanBackground(d, w, h, level, dpi = 300) {
   const L = clamp(Math.round(level), 1, 6);
   const B = Math.max(12, Math.round((dpi / 300) * 32));
-  const bw = Math.ceil(w / B), bh = Math.ceil(h / B);
-  // the paper colour of every block = the brightest value of each channel in it, widened to the neighbours and smoothed
-  let bg = new Float32Array(bw * bh * 3);
-  for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
+  const bw = Math.ceil(w / B), bh = Math.ceil(h / B), nb = bw * bh;
+  const plane = [new Uint8Array(nb), new Uint8Array(nb), new Uint8Array(nb)];
+  for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {          // the brightest value of each channel in the block
     let r = 0, g = 0, b = 0;
     const y1 = Math.min(h, (by + 1) * B), x1 = Math.min(w, (bx + 1) * B);
     for (let y = by * B; y < y1; y++) for (let x = bx * B, p = (y * w + x) * 4; x < x1; x++, p += 4) {
       if (d[p] > r) r = d[p]; if (d[p + 1] > g) g = d[p + 1]; if (d[p + 2] > b) b = d[p + 2];
     }
-    const o = (by * bw + bx) * 3; bg[o] = r; bg[o + 1] = g; bg[o + 2] = b;
+    const o = by * bw + bx; plane[0][o] = r; plane[1][o] = g; plane[2][o] = b;
   }
-  const filt = (src, fn) => {
+  const R = Math.max(2, Math.round((300 * dpi) / 200 / B));
+  const bg = new Float32Array(nb * 3);
+  for (let c = 0; c < 3; c++) {
+    const open = windowFilter(windowFilter(plane[c], bw, bh, 1, false), bw, bh, 1, true);   // thin bright strokes vanish
+    const near = windowFilter(open, bw, bh, R, true);                                        // the paper around
+    for (let i = 0; i < nb; i++) bg[i * 3 + c] = Math.max(open[i], near[i] * 0.85);
+  }
+  const mean = (src) => {
     const out = new Float32Array(src.length);
     for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) for (let c = 0; c < 3; c++) {
-      const vals = [];
-      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-        const yy = clamp(by + dy, 0, bh - 1), xx = clamp(bx + dx, 0, bw - 1); vals.push(src[(yy * bw + xx) * 3 + c]);
-      }
-      out[(by * bw + bx) * 3 + c] = fn(vals);
+      let t = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) t += src[(clamp(by + dy, 0, bh - 1) * bw + clamp(bx + dx, 0, bw - 1)) * 3 + c];
+      out[(by * bw + bx) * 3 + c] = t / 9;
     }
     return out;
   };
-  bg = filt(bg, (v) => Math.max(...v));
-  bg = filt(bg, (v) => v.reduce((a, b) => a + b, 0) / v.length);
-  const T = [240, 232, 224, 214, 204, 194][L - 1], ramp = 28;
-  for (let y = 0; y < h; y++) {
+  const sm = mean(mean(bg));
+  for (let y = 0; y < h; y++) {                                              // even out the lighting
     const by = Math.min(bh - 1, (y / B) | 0);
     for (let x = 0, p = y * w * 4; x < w; x++, p += 4) {
       const o = (by * bw + Math.min(bw - 1, (x / B) | 0)) * 3;
-      const r = Math.min(255, (d[p] * 255) / Math.max(bg[o], 120));
-      const g = Math.min(255, (d[p + 1] * 255) / Math.max(bg[o + 1], 120));
-      const b = Math.min(255, (d[p + 2] * 255) / Math.max(bg[o + 2], 120));
-      const Y = (r * 77 + g * 150 + b * 29) / 256, f = clamp((Y - (T - ramp)) / ramp, 0, 1);
-      d[p] = r + (255 - r) * f; d[p + 1] = g + (255 - g) * f; d[p + 2] = b + (255 - b) * f;
+      d[p] = Math.min(255, (d[p] * 255) / Math.max(sm[o], 120));
+      d[p + 1] = Math.min(255, (d[p + 1] * 255) / Math.max(sm[o + 1], 120));
+      d[p + 2] = Math.min(255, (d[p + 2] * 255) / Math.max(sm[o + 2], 120));
     }
+  }
+  // light greys to white, but not over thin strokes
+  const n = w * h, g = new Uint8Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 4) g[i] = lumOf(d, p);
+  const rs = Math.max(4, Math.round((10 * dpi) / 200)), closed = windowFilter(windowFilter(g, w, h, rs, true), w, h, rs, false);
+  const T = [240, 232, 224, 214, 204, 194][L - 1], ramp = 28, pc = [8, 11, 14, 18, 22, 26][L - 1];
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    let f = clamp((g[i] - (T - ramp)) / ramp, 0, 1);
+    if (f === 0) continue;
+    f *= 1 - clamp((closed[i] - g[i] - pc) / 6, 0, 1);
+    d[p] += (255 - d[p]) * f; d[p + 1] += (255 - d[p + 1]) * f; d[p + 2] += (255 - d[p + 2]) * f;
   }
   if (L >= 4) despeckle(d, w, h, [4, 8, 14][L - 4] * (dpi / 300) ** 2);
 }
