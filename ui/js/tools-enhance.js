@@ -85,14 +85,59 @@ export function despeckle(d, w, h, maxArea) {
   }
 }
 
-/** Text: dark or faint strokes are made black; the higher the level the lighter the writing that is taken. */
-export function darkenText(d, level) {
-  const T = [85, 105, 125, 145, 165, 185][clamp(Math.round(level), 1, 6) - 1], T0 = T * 0.6;
-  for (let p = 0; p < d.length; p += 4) {
-    const Y = lumOf(d, p);
-    if (Y >= T || Y === 0) continue;
-    const Y2 = Y <= T0 ? 0 : ((Y - T0) * T) / (T - T0), f = Y2 / Y;
-    d[p] = d[p] * f; d[p + 1] = d[p + 1] * f; d[p + 2] = d[p + 2] * f;
+/** Square-window maximum (or minimum) of a grey plane, two passes (rows, then columns). */
+function windowFilter(src, w, h, r, max) {
+  const tmp = new Uint8Array(w * h), out = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const o = y * w;
+    for (let x = 0; x < w; x++) {
+      let m = max ? 0 : 255; const x0 = Math.max(0, x - r), x1 = Math.min(w - 1, x + r);
+      for (let k = x0; k <= x1; k++) { const v = src[o + k]; if (max ? v > m : v < m) m = v; }
+      tmp[o + x] = m;
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) {
+      let m = max ? 0 : 255; const y0 = Math.max(0, y - r), y1 = Math.min(h - 1, y + r);
+      for (let k = y0; k <= y1; k++) { const v = tmp[k * w + x]; if (max ? v > m : v < m) m = v; }
+      out[y * w + x] = m;
+    }
+  }
+  return out;
+}
+
+/**
+ * Text: thin strokes that are darker than the paper right around them are made black, in proportion to how much darker they are.
+ * The measure is relative (not a fixed grey), so pale writing is taken as well as dark writing; the higher the level, the paler the
+ * stroke that is still taken. Wide dark areas (bands, photographs) have no contrast against their own surroundings and stay as they are,
+ * and so does light writing on a dark ground.
+ */
+export function darkenText(d, level, w, h, dpi = 200) {
+  const L = clamp(Math.round(level), 1, 6), n = w * h;
+  const r = Math.max(4, Math.round((10 * dpi) / 200));                 // window radius: about 2.5 stroke widths
+  const g = new Uint8Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 4) g[i] = lumOf(d, p);
+  const closed = windowFilter(windowFilter(g, w, h, r, true), w, h, r, false);          // strokes thinner than the window vanish
+  // light strokes on a dark ground: opening removes them, so what is left over marks them and their edges
+  const opened = windowFilter(windowFilter(g, w, h, r, false), w, h, r, true);
+  const c0 = [34, 30, 26, 22, 18, 14][L - 1], c1 = c0 + 22;
+  // the ground of each place at a wider scale (quarter-size grid): light writing is already gone from "opened", thin dark writing vanishes in the closing, a wide band stays
+  const Q = 4, qw = Math.ceil(w / Q), qh = Math.ceil(h / Q), qg = new Uint8Array(qw * qh), qs = new Float32Array(qw * qh), qn = new Float32Array(qw * qh);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = ((y / Q) | 0) * qw + ((x / Q) | 0); qs[o] += opened[y * w + x]; qn[o]++; }
+  for (let o = 0; o < qg.length; o++) qg[o] = qs[o] / qn[o];
+  const qr = Math.max(3, Math.round((3 * r) / Q)), ground = windowFilter(windowFilter(qg, qw, qh, qr, true), qw, qh, qr, false);
+  const paperQ = windowFilter(ground, qw, qh, Math.max(qr + 1, Math.round((30 * r) / Q)), true);   // the paper near each place (so yellow or shaded paper is not mistaken for a band)
+  const guard = new Uint8Array(n);
+  for (let y = 0; y < h; y++) for (let x = 0, i = y * w; x < w; x++, i++) {
+    if (g[i] - opened[i] > 40 && paperQ[((y / Q) | 0) * qw + ((x / Q) | 0)] - ground[((y / Q) | 0) * qw + ((x / Q) | 0)] > 40) guard[i] = 1;      // light stroke on a darker ground
+  }
+  const near = windowFilter(guard, w, h, r, true);
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    if (near[i]) continue;
+    const c = closed[i] - g[i];
+    if (c <= c0) continue;
+    const f = 1 - Math.min(1, (c - c0) / (c1 - c0));
+    d[p] *= f; d[p + 1] *= f; d[p + 2] *= f;
   }
 }
 
@@ -163,7 +208,7 @@ export function enhanceCanvas(cv, o, dpi) {
   if (o.bg || o.text || o.weight || o.invert) {
     const cx = c.getContext("2d", { willReadFrequently: true }), id = cx.getImageData(0, 0, c.width, c.height);
     if (o.bg) cleanBackground(id.data, c.width, c.height, o.bg, dpi);
-    if (o.text) darkenText(id.data, o.text);
+    if (o.text) darkenText(id.data, o.text, c.width, c.height, dpi);
     if (o.weight) thicken(id.data, c.width, c.height, o.weight, dpi);
     if (o.invert) invertColors(id.data);
     cx.putImageData(id, 0, 0);
