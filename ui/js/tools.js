@@ -944,7 +944,8 @@ async function drawPreview() {
   const tok = ++pvTok;
   // the preview shows what the tools that are switched on do to the page (the watermark waits for its text)
   const act = enabled(), blankOn = act.includes("blank"), cfgs = {};
-  for (const x of act) if (x !== "blank" && !EXPORTS.includes(x) && !ENH.includes(x) && !(x === "mark" && markMissing())) cfgs[x] = runCfg(x);
+  const arrOn = act.includes("arrange") && !altOn();          // "arrange" changes how many pages there are: the preview then shows the result
+  for (const x of act) if (x !== "blank" && !EXPORTS.includes(x) && !ENH.includes(x) && !(x === "mark" && markMissing()) && !(x === "arrange" && altOn())) cfgs[x] = runCfg(x);
   const enh = enhCfg(); if (enh) cfgs.enhance = enh;
   const item = previewItem();
   if (pv) pv.shown = null;
@@ -952,7 +953,7 @@ async function drawPreview() {
   try {
     const p = await ensurePv(item);
     if (tok !== pvTok) return;
-    let src = null, info = null;
+    let src = null, info = null, list = null;
     if (blankOn) {
       if (!p.an) {
         setNav(navHtml(item, null));
@@ -966,21 +967,32 @@ async function drawPreview() {
       p.kept = kept;
       if (p.blankKey !== blank.join(",")) { p.blankKey = blank.join(","); p.blank = blank; renderOps(); }
       if (!kept.length) { setNav(navHtml(item, null)); setInfo(t("tlErrAllBlank"), false); return; }
-      if (!kept.includes(p.page)) p.page = kept.find((x) => x >= p.page) ?? kept[kept.length - 1];
-      const pos = kept.indexOf(p.page);
+      if (!arrOn && !kept.includes(p.page)) p.page = kept.find((x) => x >= p.page) ?? kept[kept.length - 1];
+      const pos = arrOn ? 0 : kept.indexOf(p.page);
       const note = blank.length ? t("tlBlankNav", { k: blank.length, p: blank.map((x) => x + 1).join(t("tlSep")) }) : t("tlBlankNone");
       src = p.page;
       info = { label: `${t("tlPrevPage", { p: pos + 1, n: kept.length })} · ${note}`, prev: pos > 0, next: pos < kept.length - 1 };
+      if (arrOn) {                                                       // arranged: the pages that stay are arranged, the preview moves through the result
+        const nres = E.arrangeCount(cfgs.arrange.mode, kept.length);
+        p.kept = null; p.page = Math.max(0, Math.min(p.page, nres - 1)); src = p.page; list = kept;
+        info = { label: `${t("tlPrevPage", { p: p.page + 1, n: nres })} · ${note}`, prev: p.page > 0, next: p.page < nres - 1 };
+      }
     } else {
       p.kept = null;
       p.page = Math.max(0, Math.min(p.page, p.n - 1));
       src = p.page;
       info = { label: t("tlPrevPage", { p: p.page + 1, n: p.n }), prev: p.page > 0, next: p.page < p.n - 1 };
+      if (arrOn) {
+        const nres = E.arrangeCount(cfgs.arrange.mode, p.n);
+        p.page = Math.max(0, Math.min(p.page, nres - 1)); src = p.page; list = Array.from({ length: p.n }, (_, i) => i);
+        info = { label: t("tlPrevPage", { p: p.page + 1, n: nres }), prev: p.page > 0, next: p.page < nres - 1 };
+      }
     }
+    if (altOn() && info) info = { ...info, label: `${info.label} · ${t("tlPrevNoAlt")}` };       // interleaving is between files: the preview shows the file as it is
     if (enh && !p.imgPages && !p.imgP) {                          // which pages are pictures: counted once per file, for the operations list
       p.imgP = scanImagePages(p.bytes, () => pv !== p).then((r) => { if (pv === p) { p.imgPages = r; renderOps(); } }).catch(() => { p.imgP = null; });
     }
-    const out = await E.previewPage(p.doc, p.bytes, src, cfgs, hooks());
+    const out = await E.previewPage(p.doc, p.bytes, src, cfgs, hooks(), arrOn ? { list } : null);
     if (tok !== pvTok) return;
     await paintBytes(out, tok);
     if (tok !== pvTok) return;

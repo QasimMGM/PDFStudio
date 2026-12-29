@@ -246,6 +246,23 @@ export async function resizeAll(doc, infos, cfg) {
   }
 }
 /** Arrange: reverse the order, 2 or 4 pages on a sheet, or a booklet (two pages on a folded sheet). cfg.mode, cfg.rtl, cfg.border. */
+/** How the arranged pages follow each other: `per` places on a sheet, and the page (a position 0..m-1, or null = empty place) of every place in turn. */
+export function arrangeSeq(mode, m) {
+  if (mode === "reverse") return { per: 1, seq: Array.from({ length: m }, (_, i) => m - 1 - i) };
+  const a = Array.from({ length: m }, (_, i) => i);
+  if (mode === "booklet") {
+    const n = Math.ceil(m / 4) * 4;
+    while (a.length < n) a.push(null);
+    const seq = [];
+    for (let s = 0; s < n / 2; s += 2) seq.push(a[n - 1 - s], a[s], a[s + 1], a[n - 2 - s]);
+    return { per: 2, seq };
+  }
+  const per = mode === "nup4" ? 4 : 2;
+  while (a.length % per) a.push(null);
+  return { per, seq: a };
+}
+/** How many pages come out of m pages. */
+export function arrangeCount(mode, m) { const { per, seq } = arrangeSeq(mode, m); return Math.ceil(seq.length / per); }
 export async function arrangeAll(doc, infos, cfg) {
   const mode = cfg.mode || "reverse";
   const old = infos.map((f) => f.page);
@@ -259,13 +276,8 @@ export async function arrangeAll(doc, infos, cfg) {
   }
   const rtl = !!cfg.rtl;
   // the sequence of pages (null = a blank place) and how many go on a sheet
-  let per, seq;
-  if (mode === "booklet") {
-    per = 2;
-    const n = Math.ceil(old.length / 4) * 4, a = old.concat(Array(n - old.length).fill(null));
-    seq = [];
-    for (let s = 0; s < n / 2; s += 2) { seq.push(a[n - 1 - s], a[s], a[s + 1], a[n - 2 - s]); }
-  } else { per = mode === "nup4" ? 4 : 2; seq = old.slice(); while (seq.length % per) seq.push(null); }
+  const plan = arrangeSeq(mode, old.length), per = plan.per;
+  const seq = (cfg.seqIdx || plan.seq).map((i) => (i == null ? null : old[i]));
   const [pw, ph] = PAGE_SIZES.a4;
   const [W, H] = per === 2 ? [ph, pw] : [pw, ph];
   const cols = 2, rows = per / 2, gap = 14, cw = (W - gap * (cols + 1)) / cols, ch = (H - gap * (rows + 1)) / rows;
@@ -635,32 +647,52 @@ export async function runJob(inputs, cfg, out, hooks) {
 }
 
 /** One page of a file with the visible tools (crop, rotate, numbers, watermark) applied: the preview. Returns PDF bytes. */
-export async function previewPage(srcDoc, bytes, index, cfg, hooks) {
+export async function previewPage(srcDoc, bytes, index, cfg, hooks, opts) {
   const src = srcDoc || (await PL.PDFDocument.load(bytes, { updateMetadata: false }));
   const total = src.getPageCount();
   let doc = await PL.PDFDocument.create();
   inheritMaker(doc, src);
-  const [p] = await doc.copyPages(src, [Math.min(index, total - 1)]);
-  doc.addPage(p);
-  if (cfg.enhance && hooks.enhance) {                       // the page as a one-page file through the picture improvements
+  const small = { ...cfg };
+  // the pages that are turned into the one shown: the page itself, or (with "arrange") those that go onto the shown sheet; `list` = the pages the arranging sees
+  const arr = small.arrange && opts && opts.list ? small.arrange : null, list = arr ? opts.list : null;
+  let need = [index], plan = null;
+  if (arr) {
+    plan = arrangeSeq(arr.mode || "reverse", list.length);
+    const sheet = plan.seq.slice(index * plan.per, index * plan.per + plan.per);
+    need = [...new Set(sheet.filter((x) => x != null))];
+    plan.sheet = sheet;
+  }
+  const srcIdx = arr ? need.map((x) => list[x]) : [Math.min(index, total - 1)];
+  for (const p of await doc.copyPages(src, srcIdx)) doc.addPage(p);
+  if (cfg.enhance && hooks.enhance) {                       // the pages as a small file through the picture improvements
     const one = await doc.save(), better = await hooks.enhance(one, cfg.enhance);
     if (better !== one) doc = await PL.PDFDocument.load(better, { updateMetadata: false });
   }
-  const small = { ...cfg };
-  const sel = (c) => !c || !c.pages || c.pages === "all" || pickPages(total, c).has(index);
-  const an = cfg.crop && cfg.crop.mode === "auto" && hooks.analyze ? (await hooks.analyze(bytes, { bbox: true, pages: [index] }))[index] : null;
-  const info = [{ page: doc.getPage(0), an }];
+  const T = arr ? list.length : total;                      // the file the tools see
+  const pos = arr ? need : [index];                          // the place of each shown page in that file
+  const sel = (c, at) => !c || !c.pages || c.pages === "all" || pickPages(T, c).has(at);
+  const info = [];
+  for (let i = 0; i < srcIdx.length; i++) {
+    const an = cfg.crop && cfg.crop.mode === "auto" && hooks.analyze ? (await hooks.analyze(bytes, { bbox: true, pages: [srcIdx[i]] }))[srcIdx[i]] : null;
+    info.push({ page: doc.getPage(i), an });
+  }
   if (small.flatten) flattenAll(doc, info);
-  if (small.crop) cropPage(info[0].page, small.crop, an);
-  if (small.rotate && sel(small.rotate)) info[0].page.setRotation(PL.degrees((rotOf(info[0].page) + (+small.rotate.angle || 90) + 720) % 360));
+  if (small.crop) for (const f of info) cropPage(f.page, small.crop, f.an);
+  if (small.rotate) info.forEach((f, i) => { if (sel(small.rotate, pos[i])) f.page.setRotation(PL.degrees((rotOf(f.page) + (+small.rotate.angle || 90) + 720) % 360)); });
   if (small.resize) await resizeAll(doc, info, small.resize);
-  const pg = info[0].page, tot = total;
-  if (small.mark && sel(small.mark)) { const fk = await fontPair(hooks, small.mark); await markPage(doc, pg, small.mark, {}, hooks, fk); }
-  if (small.header) { const fk = await fontPair(hooks, small.header); headerPage(doc, pg, small.header, { n: index + 1, total: tot, file: hooks.file || "", date: hooks.dateText || "" }, hooks, fk); }
-  if (small.number && sel(small.number)) {
+  let at = index, count = total;
+  if (arr) {
+    if ((arr.mode || "reverse") !== "reverse") await arrangeAll(doc, info, { ...arr, seqIdx: plan.sheet.map((x) => (x == null ? null : need.indexOf(x))) });
+    count = Math.ceil(plan.seq.length / plan.per);
+  }
+  const pg = info[0].page, tot = count;
+  const selC = (c, k) => !c || !c.pages || c.pages === "all" || pickPages(count, c).has(k);
+  if (small.mark && selC(small.mark, at)) { const fk = await fontPair(hooks, small.mark); await markPage(doc, pg, small.mark, {}, hooks, fk); }
+  if (small.header) { const fk = await fontPair(hooks, small.header); headerPage(doc, pg, small.header, { n: at + 1, total: tot, file: hooks.file || "", date: hooks.dateText || "" }, hooks, fk); }
+  if (small.number && selC(small.number, at)) {
     const fk = await fontPair(hooks, small.number);
-    const ns = pickPages(total, small.number);
-    await numberPage(doc, pg, small.number, { n: numberAt(index, ns, small.number), total: numberTotal(ns, small.number, total) }, hooks, fk);
+    const ns = pickPages(count, small.number);
+    await numberPage(doc, pg, small.number, { n: numberAt(at, ns, small.number), total: numberTotal(ns, small.number, count) }, hooks, fk);
   }
   return doc.save();
 }
