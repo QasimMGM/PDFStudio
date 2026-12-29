@@ -511,7 +511,7 @@ function optsSummary(k) {
   if (k === "resize") return `${{ a3: "A3", a4: "A4", a5: "A5", letter: "Letter", legal: "Legal" }[c.size]} · ${t({ auto: "tlOriAuto", p: "tlPortrait", l: "tlLandscape" }[c.ori])} · ${t(c.fit === "stretch" ? "tlFitStretch" : "tlFitFit")}`;
   if (k === "arrange") return `${t({ reverse: "tlArrRev", nup2: "tlArrN2", nup4: "tlArrN4", booklet: "tlArrBook", alt: "tlArrAlt" }[c.mode])}${c.mode === "reverse" || c.mode === "alt" ? "" : " · " + t(c.rtl ? "tlDirRtl" : "tlDirLtr")}`;
   if (k === "header") { const a = String(c.head || "").trim(), b = String(c.foot || "").trim(); return [a && `${t("tlHead")}: «${a.slice(0, 20)}»`, b && `${t("tlFoot")}: «${b.slice(0, 20)}»`].filter(Boolean).join(" · ") || t("tlTextMissing"); }
-  if (k === "meta") return [["title", "tlMTitle"], ["author", "tlMAuthor"], ["subject", "tlMSubject"], ["keywords", "tlMKeywords"]].filter(([f]) => String(c[f] || "").trim()).map(([f, n]) => `${t(n)}: ${String(c[f]).trim().slice(0, 18)}`).join(" · ") || t("tlTextMissing");
+  if (k === "meta") return [["title", "tlMTitle"], ["author", "tlMAuthor"], ["subject", "tlMSubject"], ["keywords", "tlMKeywords"]].filter(([f]) => c.touched && c.touched[f]).map(([f, n]) => `${t(n)}: ${String(c[f] || "").trim().slice(0, 18) || t("tlMRemoved")}`).join(" · ") || t("tlTextMissing");
   if (k === "mark") return `${c.kind === "image" ? (markImg ? markImg.name : t("tlImgMissing")) : String(c.text || "").trim() ? "«" + String(c.text).trim().slice(0, 24) + "»" : t("tlTextMissing")} · ${t(c.layout === "tile" ? "tlLayTile" : "tlLayCenter")} · \u2066${c.opacity}%\u2069`;
   return "";
 }
@@ -711,7 +711,8 @@ function optsHtml(k) {
   }
   if (k === "unprotect") return lab(t("tlPwOpen"), `<input type="password" ${d} data-f="pass" data-sec="1" value="${esc(secrets.pass)}" dir="ltr" autocomplete="off" spellcheck="false">`) + `<span class="tl-note">${esc(t("tlUnprotNote"))}</span>`;
   if (k === "meta") {
-    const f = (n, key) => lab(t(n), `<input type="text" ${d} data-f="${key}" value="${esc(c[key])}" dir="auto">`);
+    const m = metaFor(previewItem()), shown = (key) => (c.touched && c.touched[key] ? c[key] : (m && m[key]) || "");
+    const f = (n, key) => lab(t(n), `<input type="text" ${d} data-f="${key}" value="${esc(shown(key))}" dir="auto">`);
     return f("tlMTitle", "title") + f("tlMAuthor", "author") + f("tlMSubject", "subject") + f("tlMKeywords", "keywords") + `<span class="tl-note">${esc(t("tlMetaNote"))}</span>`;
   }
   return "";
@@ -721,6 +722,22 @@ function rowHtml2(k) {
   if (k === "toPdf") return `<div class="tl-trow auto" data-k="toPdf"><span class="tl-tcb"><span class="tl-tnm">${name}</span></span><div class="tl-opts"><span class="tl-auto">${esc(t("tlAutoNote"))}</span>${optsHtml("toPdf")}</div></div>`;
   if (!KEYS.includes(k)) return `<div class="tl-trow soon" data-k="${k}"><label class="tl-tcb"><input type="checkbox" disabled><span class="tl-tnm">${name}</span></label><span class="tl-soon">${esc(t("tlSoon"))}</span></div>`;
   return `<div class="tl-trow${s.on[k] ? " on" : ""}${s.sel === k ? " cur" : ""}" data-k="${k}"><label class="tl-tcb"><input type="checkbox" data-on="${k}" ${s.on[k] ? "checked" : ""}><span class="tl-tnm">${name}</span></label><div class="tl-opts">${optsHtml(k)}</div></div>`;
+}
+/** The document information of a file (read once, kept on the file); null while unknown or for files that have none. */
+function metaFor(f) {
+  if (!f || f.kind !== "pdf" || f.locked || f.bad) return null;
+  if (f.meta === undefined) {
+    f.meta = null;
+    (async () => { try { f.meta = await E.readMeta(await readable(f)); } catch { f.meta = null; } metaShow(); })();
+  }
+  return f.meta;
+}
+/** Show the selected file's information in the boxes (not while the user is typing in them). */
+function metaShow() {
+  if (!built) return;
+  const r = $("tlSet") && $("tlSet").querySelector('.tl-trow[data-k="meta"]');
+  if (!r || (document.activeElement && document.activeElement.type === "text" && r.contains(document.activeElement))) return;
+  renderRow("meta");
 }
 function renderTools() {
   if (!built) return;
@@ -747,6 +764,7 @@ function onField(e) {
   if (f === "rtl") v = v === "true";
   if (el.dataset.t === "n") { v = parseFloat(v); if (!Number.isFinite(v)) return; }
   c[f] = v;
+  if (k === "meta") (c.touched = c.touched || {})[f] = true;
   if (k === "toPdf") { if (e.type === "change") { save(); pv = null; schedulePreview(60); } return; }
   if (f === "opacity") { const u = el.parentElement.querySelector(".tl-unit"); if (u) u.textContent = v + "%"; }
   const isText = el.type === "text" || el.type === "number" || el.type === "range" || el.type === "color";
@@ -1032,7 +1050,7 @@ function rowHtml(f) {
   </div>`;
 }
 let rafId = 0;
-function renderFiles() { if (!built) return; if (busy) { touch(); return; } if (rafId) return; rafId = requestAnimationFrame(() => { rafId = 0; paintFiles(); }); }
+function renderFiles() { if (!built) return; if (busy) { touch(); return; } if (rafId) return; rafId = requestAnimationFrame(() => { rafId = 0; paintFiles(); metaShow(); }); }
 /** While a job runs only the changing parts are redrawn, so nothing is replaced under the mouse. */
 function touch() {
   const box = $("tlFiles"); if (!box) return;
@@ -1071,7 +1089,7 @@ async function onFilesClick(e) {
     if (rowEl && !busy && !e.target.closest("select, input")) {
       sel.id = +rowEl.dataset.id; pv = pv && pv.id === sel.id ? pv : null;
       $("tlFiles").querySelectorAll(".tl-row").forEach((x) => x.classList.toggle("cur", x === rowEl));
-      zoom = 1; schedulePreview(0); updateExample();
+      zoom = 1; schedulePreview(0); updateExample(); metaShow();
     }
     return;
   }
@@ -1189,7 +1207,7 @@ function validate(list) {
   if (altOn() && list.length < 2) { C.toast(t("tlAltNeed")); return false; }
   if (!on.length && !mergeOn() && (!s.out.cmp || s.out.cmp === "none") && list.every((f) => f.sel.mode === "all" && f.kind === "pdf")) { C.toast(t("tlNothingToDo")); return false; }
   if (on.includes("header") && !String(cfgOf("header").head || "").trim() && !String(cfgOf("header").foot || "").trim()) { s.group = "page"; s.sel = "header"; save(); renderGroups(); renderTools(); C.toast(t("tlHeaderMissing")); return false; }
-  if (on.includes("meta") && !["title", "author", "subject", "keywords"].some((f) => String(cfgOf("meta")[f] || "").trim())) { s.group = "file"; s.sel = "meta"; save(); renderGroups(); renderTools(); C.toast(t("tlMetaMissing")); return false; }
+  if (on.includes("meta") && !["title", "author", "subject", "keywords"].some((f) => (cfgOf("meta").touched || {})[f])) { s.group = "file"; s.sel = "meta"; save(); renderGroups(); renderTools(); C.toast(t("tlMetaMissing")); return false; }
   if (on.includes("protect") && !secrets.user && !secrets.owner) { s.group = "file"; s.sel = "protect"; save(); renderGroups(); renderTools(); C.toast(t("tlProtMissing")); return false; }
   if (on.includes("protect") && on.some((k) => EXPORTS.includes(k))) { C.toast(t("tlProtExport")); return false; }
   const cmpOn = on.filter((k) => CMP.includes(k));

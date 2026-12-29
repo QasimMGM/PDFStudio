@@ -64,6 +64,7 @@ delete settings.annot;                 // the comment tools start from their def
 if (settings.tools) {                  // the Tools tab starts clean at every start: no tool ticked, output back to its defaults (the values inside the tools and the output folder stay)
   delete settings.tools.on; delete settings.tools.out;
   for (const c of Object.values(settings.tools.cfg || {})) if (c && typeof c === "object") delete c.keepPdf;
+  if (settings.tools.cfg) delete settings.tools.cfg.meta;   // the document information belongs to the files, not to the program
 }
 function saveSettings() { try { localStorage.setItem(SKEY, JSON.stringify(settings)); } catch { /* ignore */ } }
 const shortcutOf = (id) => (id in settings.shortcuts ? settings.shortcuts[id] : DEFAULT_SHORTCUTS[id]) || "";

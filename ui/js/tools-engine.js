@@ -325,13 +325,24 @@ export function flattenAll(doc, infos) {
   }
   try { doc.catalog.delete(N("AcroForm")); } catch { /* none */ }
 }
-/** Document information: only the fields that were filled in are changed. */
+/** The document information of a file, as text: {title, author, subject, keywords}. */
+export async function readMeta(bytes) {
+  const d = await PL.PDFDocument.load(bytes, { updateMetadata: false, ignoreEncryption: true });
+  return { title: d.getTitle() || "", author: d.getAuthor() || "", subject: d.getSubject() || "", keywords: d.getKeywords() || "" };
+}
+/**
+ * Document information. cfg.touched lists the fields the user changed: a touched field is set to its text, or removed from the file when it was emptied;
+ * a field that was not touched keeps what each file has. (Without cfg.touched only the filled fields are set.)
+ */
 export function metaApply(doc, cfg) {
   const f = (x) => String(x || "").trim();
-  if (f(cfg.title)) doc.setTitle(f(cfg.title));
-  if (f(cfg.author)) doc.setAuthor(f(cfg.author));
-  if (f(cfg.subject)) doc.setSubject(f(cfg.subject));
-  if (f(cfg.keywords)) doc.setKeywords(f(cfg.keywords).split(/[,،;؛]/).map((x) => x.trim()).filter(Boolean));
+  const T = cfg.touched, N = PL.PDFName.of;
+  const on = (k) => (T ? !!T[k] : !!f(cfg[k]));
+  const drop = (name) => { try { doc.getInfoDict().delete(N(name)); } catch { /* none */ } };
+  if (on("title")) f(cfg.title) ? doc.setTitle(f(cfg.title)) : drop("Title");
+  if (on("author")) f(cfg.author) ? doc.setAuthor(f(cfg.author)) : drop("Author");
+  if (on("subject")) f(cfg.subject) ? doc.setSubject(f(cfg.subject)) : drop("Subject");
+  if (on("keywords")) f(cfg.keywords) ? doc.setKeywords(f(cfg.keywords).split(/[,،;؛]/).map((x) => x.trim()).filter(Boolean)) : drop("Keywords");
   doc.setModificationDate(new Date());
 }
 
