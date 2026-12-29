@@ -717,6 +717,7 @@ body.tl-dragging, body.tl-dragging * { cursor: grabbing !important; user-select:
 .tl-trow.soon { align-items: center; }
 .tl-trow.soon .tl-soon { margin-inline-start: 0; }
 .tl-opts { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.tl-hf { flex: 0 0 100%; margin: 6px 0 -2px; font-size: 12px; font-weight: 600; color: var(--text); }
 .tl-ol { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
 .tl-opts input[type=text], .tl-opts input[type=number], .tl-opts select { height: 28px; padding: 0 7px; border: 1px solid var(--border-2); border-radius: 6px; background: var(--panel-2); color: var(--text); min-width: 0; font-size: 12.5px; }
 .tl-opts input[type=text] { width: 150px; }

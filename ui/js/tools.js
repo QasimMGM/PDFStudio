@@ -47,7 +47,8 @@ const DEF = {
   flatten: {},
   resize: { size: "a4", ori: "auto", fit: "fit" },
   arrange: { mode: "reverse", rtl: true, border: false, rev: true },
-  header: { head: "", headAlign: "c", foot: "", footAlign: "c", size: 10, color: "#555555", marginV: 1, marginH: 1.5, digits: "latin", style: "sans", font: "", bold: false, italic: false },
+  header: {},                      // two independent parts, h (header) and f (footer): see HF
+
   meta: { title: "", author: "", subject: "", keywords: "" },
   ocr: { lang: "ara+eng" },
   translate: { from: "auto", to: "en", fmt: "layout", keepPdf: false },
@@ -61,6 +62,7 @@ const DEF = {
   toPdf: DEF_TOPDF,
 };
 const DEF_OUT = { merge: false, alt: false, rev: true, cmp: "none", cq: 70, cdpi: 150, cmode: "color", naming: { mode: "suffix", start: 1 } };
+const HF = { text: "", align: "c", size: 10, color: "#555555", marginV: 1, marginH: 1.5, digits: "latin", style: "sans", font: "", bold: false, italic: false };
 const STYLES = { sans: { ar: "sans", lat: "sans" }, serif: { ar: "naskh", lat: "serif" }, amiri: { ar: "amiri", lat: "serif" } };
 
 let markImg = null;                  // the watermark picture {name, bytes, type:"png"|"jpg"} (kept in memory only)
@@ -81,6 +83,14 @@ const altOn = () => !!state().on.arrange && cfgOf("arrange").mode === "alt";
 const mergeOn = () => state().out.merge || altOn();
 const cfgOf = (k) => {
   const s = state(), c = (s.cfg[k] = { ...DEF[k], ...(s.cfg[k] || {}) });
+  if (k === "header") {                                    // header and footer have each their own settings (older saves had one shared set)
+    const old = c.head !== undefined || c.foot !== undefined || c.headAlign !== undefined;
+    const shared = {}; for (const f of Object.keys(HF)) if (f !== "text" && f !== "align" && c[f] !== undefined && !c.h) shared[f] = c[f];
+    c.h = { ...HF, ...shared, ...(c.h || {}), ...(old && !c.h ? { text: c.head || "", align: c.headAlign || "c" } : {}) };
+    c.f = { ...HF, ...shared, ...(c.f || {}), ...(old && !c.f ? { text: c.foot || "", align: c.footAlign || "c" } : {}) };
+    for (const f of ["head", "headAlign", "foot", "footAlign", ...Object.keys(HF).filter((x) => x !== "text" && x !== "align")]) delete c[f];
+    return c;
+  }
   if ((k === "number") && c.margin != null) { if (s.cfg[k].marginV == null || s.cfg[k].marginV === DEF.number.marginV) { c.marginV = c.marginH = c.margin; } delete c.margin; delete s.cfg[k].margin; }
   if (k === "toPdf") c.size = c.size === "a4" ? "a4p" : c.size === "letter" ? "lp" : c.size;
   return c;
@@ -91,13 +101,13 @@ const enabled = () => [...ENH, ...PROT, ...CMP, "ocr", ...E.ORDER, ...EXPORTS].f
 /** The settings of tool k in the form the engine wants (every tool works on all the pages of what comes out). */
 function runCfg(k) {
   const c = { ...cfgOf(k), pages: "all", range: "" };
+  if (k === "header") { const part = (x) => ({ ...x, indic: x.digits === "indic", ...(STYLES[x.style] || STYLES.sans) }); return { h: part(c.h), f: part(c.f), pages: "all", range: "" }; }
   if (k === "number") {
     const P = { n: "{n}", dash: "- {n} -", total: "{n} / {total}", word: t("tlWordPattern"), custom: c.pattern || "{n}" };
     c.pattern = P[c.preset] || "{n}";
     c.indic = c.digits === "indic";
   }
-  if (k === "header") c.indic = c.digits === "indic";
-  if (k === "number" || k === "mark" || k === "header") Object.assign(c, STYLES[c.style] || STYLES.sans);
+  if (k === "number" || k === "mark") Object.assign(c, STYLES[c.style] || STYLES.sans);
   if (k === "mark" && c.kind === "image") c.img = markImg;
   return c;
 }
@@ -388,6 +398,8 @@ export function bind() {
       </section>
     </div>`;
   built = true;
+  FS.onFontsChanged(() => { if (built && !($("tlSet") && $("tlSet").contains(document.activeElement) && document.activeElement.type === "text")) renderTools(); });
+  FS.initFonts();                                          // the installed fonts and the extra folders, as in the edit mode
   const strip = $("tlStrip");
   strip.addEventListener("click", onStripClick);
   const set = $("tlSet");
@@ -475,7 +487,12 @@ export function renderSide(body) {
   const endPan = () => { pan = null; sc.classList.remove("pan"); };
   sc.addEventListener("pointerup", endPan); sc.addEventListener("pointercancel", endPan);
   // the panel can be resized: the preview follows its size
-  if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => { clearTimeout(rsTimer); rsTimer = setTimeout(() => { if (pv && pv.shown && $("tlCanvas")) repaint(); }, 150); }).observe(sc);
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(() => {
+    const w = sc.offsetWidth, h = sc.offsetHeight;
+    if (w === sc._ow && h === sc._oh) return;                 // a scroll bar coming or going is not a new size
+    sc._ow = w; sc._oh = h;
+    clearTimeout(rsTimer); rsTimer = setTimeout(() => { if (pv && pv.shown && $("tlCanvas")) repaint(); }, 150);
+  }).observe(sc);
   renderOps();
   schedulePreview(0);
 }
@@ -510,7 +527,7 @@ function optsSummary(k) {
   if (k === "unprotect") return secrets.pass ? t("tlPwGiven") : t("tlPwEmpty");
   if (k === "resize") return `${{ a3: "A3", a4: "A4", a5: "A5", letter: "Letter", legal: "Legal" }[c.size]} · ${t({ auto: "tlOriAuto", p: "tlPortrait", l: "tlLandscape" }[c.ori])} · ${t(c.fit === "stretch" ? "tlFitStretch" : "tlFitFit")}`;
   if (k === "arrange") return `${t({ reverse: "tlArrRev", nup2: "tlArrN2", nup4: "tlArrN4", booklet: "tlArrBook", alt: "tlArrAlt" }[c.mode])}${c.mode === "reverse" || c.mode === "alt" ? "" : " · " + t(c.rtl ? "tlDirRtl" : "tlDirLtr")}`;
-  if (k === "header") { const a = String(c.head || "").trim(), b = String(c.foot || "").trim(); return [a && `${t("tlHead")}: «${a.slice(0, 20)}»`, b && `${t("tlFoot")}: «${b.slice(0, 20)}»`].filter(Boolean).join(" · ") || t("tlTextMissing"); }
+  if (k === "header") { const a = String(c.h.text || "").trim(), b = String(c.f.text || "").trim(); return [a && `${t("tlHead")}: «${a.slice(0, 20)}»`, b && `${t("tlFoot")}: «${b.slice(0, 20)}»`].filter(Boolean).join(" · ") || t("tlTextMissing"); }
   if (k === "meta") return [["title", "tlMTitle"], ["author", "tlMAuthor"], ["subject", "tlMSubject"], ["keywords", "tlMKeywords"]].filter(([f]) => c.touched && c.touched[f]).map(([f, n]) => `${t(n)}: ${String(c[f] || "").trim().slice(0, 18) || t("tlMRemoved")}`).join(" · ") || t("tlTextMissing");
   if (k === "mark") return `${c.kind === "image" ? (markImg ? markImg.name : t("tlImgMissing")) : String(c.text || "").trim() ? "«" + String(c.text).trim().slice(0, 24) + "»" : t("tlTextMissing")} · ${t(c.layout === "tile" ? "tlLayTile" : "tlLayCenter")} · \u2066${c.opacity}%\u2069`;
   return "";
@@ -564,7 +581,7 @@ function onStripClick(e) {
 
 // ---- the font box (type to search the built-in, installed and extra-folder fonts)
 const BUNDLED = () => ({ sans: t("tlFsSans"), serif: t("tlFsSerif"), amiri: t("tlFsAmiri") });
-function fontBox(k, c) {
+function fontBox(k, c, sub) {
   const names = BUNDLED(), cur = c.font || "style:" + (names[c.style] ? c.style : "sans");
   const item = (v, n, kw = "") => `<div class="fc-item${v === cur ? " cur" : ""}" data-v="${esc(v)}" data-s="${esc((n + " " + kw).toLowerCase())}">${esc(n)}</div>`;
   const group = (label, items) => items.length ? `<div class="fc-grp" data-g="1">${esc(label)}</div>${items.join("")}` : "";
@@ -573,7 +590,7 @@ function fontBox(k, c) {
   let html = group(t("editFontsBundled"), Object.entries(names).map(([v, n]) => item("style:" + v, n, { sans: "sans arimo noto", serif: "serif tinos naskh", amiri: "amiri" }[v])));
   html += group(t("editFontsFolders"), ffams.map((f) => item("fam:" + f, f)));
   html += group(t("editFontsInstalled"), fams.map((f) => item("fam:" + f, f)));
-  return `<div class="fcombo" data-k="${k}" data-cur="${esc(cur)}" data-label="${esc(label)}"><input class="fc-in" type="text" dir="ltr" spellcheck="false" autocomplete="off" value="${esc(label)}" placeholder="${esc(t("editFontSearch"))}"><div class="fc-list" hidden>${html}</div></div>`;
+  return `<div class="fcombo" data-k="${k}"${sub ? ` data-sub="${sub}"` : ""} data-cur="${esc(cur)}" data-label="${esc(label)}"><input class="fc-in" type="text" dir="ltr" spellcheck="false" autocomplete="off" value="${esc(label)}" placeholder="${esc(t("editFontSearch"))}"><div class="fc-list" hidden>${html}</div></div>`;
 }
 function fcFilter(box) {
   const q = box.querySelector(".fc-in").value.trim().toLowerCase();
@@ -594,7 +611,7 @@ function fcOpen(box, all) {
 }
 function fcClose(box) { box.querySelector(".fc-list").hidden = true; box.querySelector(".fc-in").value = box.dataset.label; }
 function fcPick(box, v) {
-  const k = box.dataset.k, c = cfgOf(k);
+  const k = box.dataset.k, c = box.dataset.sub ? cfgOf(k)[box.dataset.sub] : cfgOf(k);
   if (v.startsWith("style:")) { c.style = v.slice(6); c.font = ""; } else c.font = v;
   save(); touchTool(k); renderRow(k); schedulePreview(60);
 }
@@ -645,14 +662,14 @@ const sizeLabel = (k) => (SIZE_OPTS().find(([v]) => v === (k === "a4" ? "a4p" : 
 const row = (label, inner, cls = "") => `<div class="tl-fr ${cls}"><span class="tl-lbl">${esc(label)}</span><div class="tl-in">${inner}</div></div>`;
 const lab = (txt, inner) => (inner.includes("tl-seg") ? `<div class="tl-ol"><span>${esc(txt)}</span>${inner}</div>` : `<label class="tl-ol"><span>${esc(txt)}</span>${inner}</label>`);
 /** The options of tool k, in a line (they wrap to more lines when needed). */
-function optsHtml(k) {
-  const c = cfgOf(k), d = `data-k="${k}"`;
+function optsHtml(k, sub) {
+  const c = sub ? cfgOf(k)[sub] : cfgOf(k), d = `data-k="${k}"${sub ? ` data-sub="${sub}"` : ""}`;
   const num = (f, min, max, step = 1, unit = "", off = false) => `<input type="number" ${d} data-f="${f}" data-t="n" min="${min}" max="${max}" step="${step}" value="${esc(c[f])}"${off ? " disabled" : ""}>${unit ? `<span class="tl-unit">${esc(unit)}</span>` : ""}`;
   const select = (f, opts, re = false) => `<select ${d} data-f="${f}" ${re ? 'data-re="1"' : ""}>${opts.map(([v, l]) => `<option value="${esc(v)}" ${String(c[f]) === String(v) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
   const seg = (f, opts, re = false) => `<div class="tl-seg" ${d} data-f="${f}" ${re ? 'data-re="1"' : ""}>${opts.map(([v, l]) => `<button type="button" data-v="${esc(v)}" class="${String(c[f]) === String(v) ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`;
   const keepBox = () => `<label class="tl-chk"><input type="checkbox" ${d} data-f="keepPdf" data-t="b" ${c.keepPdf ? "checked" : ""}>${esc(t("tlKeepPdf"))}</label>`;
   const color = (f) => `<input type="color" ${d} data-f="${f}" value="${esc(c[f])}">`;
-  const font = () => lab(t("tlFontStyle"), fontBox(k, c)) + `<label class="tl-chk"><input type="checkbox" ${d} data-f="bold" data-t="b" ${c.bold ? "checked" : ""}>${esc(t("tlBold"))}</label><label class="tl-chk"><input type="checkbox" ${d} data-f="italic" data-t="b" ${c.italic ? "checked" : ""}>${esc(t("tlItalic"))}</label>`;
+  const font = () => lab(t("tlFontStyle"), fontBox(k, c, sub)) + `<label class="tl-chk"><input type="checkbox" ${d} data-f="bold" data-t="b" ${c.bold ? "checked" : ""}>${esc(t("tlBold"))}</label><label class="tl-chk"><input type="checkbox" ${d} data-f="italic" data-t="b" ${c.italic ? "checked" : ""}>${esc(t("tlItalic"))}</label>`;
   if (k === "toPdf") return lab(t("tlImgPage"), select("size", SIZE_OPTS().map(([v, l]) => [v, l])));
   if (k === "blank") return lab(t("tlSens"), select("sens", [["strict", t("tlSensStrict")], ["normal", t("tlSensNormal")], ["loose", t("tlSensLoose")]]));
   if (k === "rotate") return lab(t("tlAngle"), select("angle", [[90, t("tlRotR")], [-90, t("tlRotL")], [180, t("tlRot180")]]));
@@ -698,10 +715,11 @@ function optsHtml(k) {
     + (c.mode === "alt" ? `<label class="tl-chk"><input type="checkbox" ${d} data-f="rev" data-t="b" ${c.rev ? "checked" : ""}>${esc(t("tlAltRev"))}</label><span class="tl-note">${esc(files.length < 2 ? t("tlAltNeed") : t("tlAltNote"))}</span>` : "")
     + (c.mode === "reverse" || c.mode === "alt" ? "" : lab(t("tlArrDir"), select("rtl", [["true", t("tlDirRtl")], ["false", t("tlDirLtr")]])) + (c.mode === "booklet" ? "" : `<label class="tl-chk"><input type="checkbox" ${d} data-f="border" data-t="b" ${c.border ? "checked" : ""}>${esc(t("tlBorder"))}</label>`));
   if (k === "header") {
+    if (!sub) return `<div class="tl-hf">${esc(t("tlHead"))}</div>${optsHtml(k, "h")}<div class="tl-hf">${esc(t("tlFoot"))}</div>${optsHtml(k, "f")}`;
     const al = (f) => `<div class="tl-seg" ${d} data-f="${f}" dir="ltr">${[["l", t("tlAlL")], ["c", t("tlAlC")], ["r", t("tlAlR")]].map(([v, l]) => `<button type="button" data-v="${v}" class="${c[f] === v ? "active" : ""}">${esc(l)}</button>`).join("")}</div>`;
-    const txt = (f) => `<input type="text" ${d} data-f="${f}" value="${esc(c[f])}" dir="auto" placeholder="${esc(t("tlHeadHint"))}">`;
-    return lab(t("tlHead"), txt("head")) + al("headAlign") + lab(t("tlFoot"), txt("foot")) + al("footAlign")
-      + lab(t("tlSize"), num("size", 5, 72, 1)) + lab(t("tlColor"), color("color")) + lab(t("tlMarginV"), num("marginV", 0, 15, 0.1, t("tlCm"))) + lab(t("tlMarginH"), num("marginH", 0, 15, 0.1, t("tlCm")))
+    const txt = `<input type="text" ${d} data-f="text" value="${esc(c.text)}" dir="auto" placeholder="${esc(t("tlHeadHint"))}">`;
+    return lab(t("tlText"), txt) + al("align")
+      + lab(t("tlSize"), num("size", 5, 72, 1)) + lab(t("tlColor"), color("color")) + lab(t(sub === "h" ? "tlMarginVTop" : "tlMarginVBot"), num("marginV", 0, 15, 0.1, t("tlCm"))) + lab(t("tlMarginH"), num("marginH", 0, 15, 0.1, t("tlCm")))
       + lab(t("tlDigits"), select("digits", [["latin", t("tlDigLatin")], ["indic", t("tlDigIndic")]])) + font();
   }
   if (k === "protect") {
@@ -758,7 +776,7 @@ function touchTool(k) {
 function onField(e) {
   const el = e.target.closest("[data-f]");
   if (!el || el.classList.contains("tl-seg") || !el.dataset.k) return;
-  const k = el.dataset.k, c = cfgOf(k), f = el.dataset.f;
+  const k = el.dataset.k, c = el.dataset.sub ? cfgOf(k)[el.dataset.sub] : cfgOf(k), f = el.dataset.f;
   let v = el.type === "checkbox" ? el.checked : el.value;
   if (el.dataset.sec) { secrets[f] = el.value; if (k === "unprotect") relock(); renderOpsSoon(); return; }
   if (f === "rtl") v = v === "true";
@@ -778,7 +796,7 @@ function onSegClick(e) {
   if (!b) return;
   const seg = b.closest(".tl-seg"), k = seg.dataset.k;
   if (!k) return;
-  cfgOf(k)[seg.dataset.f] = b.dataset.v;
+  (seg.dataset.sub ? cfgOf(k)[seg.dataset.sub] : cfgOf(k))[seg.dataset.f] = b.dataset.v;
   save(); touchTool(k);
   if (seg.dataset.re) renderRow(k); else seg.querySelectorAll("button").forEach((x) => x.classList.toggle("active", x === b));
   schedulePreview(60);
@@ -903,7 +921,7 @@ async function paintBytes(bytes, tok) {
   {
     const page = pvDoc.page;
     const v0 = page.getViewport({ scale: 1 });
-    const bw = Math.max(80, sc.clientWidth - 24), bh = Math.max(80, sc.clientHeight - 24);
+    const bw = Math.max(80, sc.offsetWidth - 24), bh = Math.max(80, sc.offsetHeight - 24);     // the whole box: the base size must not change when a scroll bar appears or goes
     const css = Math.min(bw / v0.width, bh / v0.height) * zoom, dpr = window.devicePixelRatio || 1;
     let k = css * dpr;
     const cap = 4096 / Math.max(v0.width, v0.height);
@@ -1218,7 +1236,7 @@ function validate(list) {
   }
   if (altOn() && list.length < 2) { C.toast(t("tlAltNeed")); return false; }
   if (!on.length && !mergeOn() && (!s.out.cmp || s.out.cmp === "none") && list.every((f) => f.sel.mode === "all" && f.kind === "pdf")) { C.toast(t("tlNothingToDo")); return false; }
-  if (on.includes("header") && !String(cfgOf("header").head || "").trim() && !String(cfgOf("header").foot || "").trim()) { s.group = "page"; s.sel = "header"; save(); renderGroups(); renderTools(); C.toast(t("tlHeaderMissing")); return false; }
+  if (on.includes("header") && !String(cfgOf("header").h.text || "").trim() && !String(cfgOf("header").f.text || "").trim()) { s.group = "page"; s.sel = "header"; save(); renderGroups(); renderTools(); C.toast(t("tlHeaderMissing")); return false; }
   if (on.includes("meta") && !["title", "author", "subject", "keywords"].some((f) => (cfgOf("meta").touched || {})[f])) { s.group = "file"; s.sel = "meta"; save(); renderGroups(); renderTools(); C.toast(t("tlMetaMissing")); return false; }
   if (on.includes("protect") && !secrets.user && !secrets.owner) { s.group = "file"; s.sel = "protect"; save(); renderGroups(); renderTools(); C.toast(t("tlProtMissing")); return false; }
   if (on.includes("protect") && on.some((k) => EXPORTS.includes(k))) { C.toast(t("tlProtExport")); return false; }

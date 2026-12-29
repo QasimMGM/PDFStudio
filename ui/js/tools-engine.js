@@ -200,15 +200,25 @@ export async function numberPage(doc, page, cfg, info, hooks, fk) {
   if (cfg.indic) text = indic(text);
   placeText(doc, page, text, cfg, fk, cfg.pos || "bc");
 }
-/** Header and footer: each is one line (cfg.head / cfg.foot) aligned right, centre or left; {n} {total} {file} {date} are replaced. */
+/** The two parts of a header/footer setting: {h: header, f: footer}, each with its own text, alignment, font, size, colour, margins. (An older single set is split.) */
+function headerParts(cfg) {
+  if (cfg.h || cfg.f) return [cfg.h && { ...cfg.h, at: "t" }, cfg.f && { ...cfg.f, at: "b" }].filter(Boolean);
+  return [{ ...cfg, text: cfg.head, align: cfg.headAlign, at: "t" }, { ...cfg, text: cfg.foot, align: cfg.footAlign, at: "b" }];
+}
+/** The fonts of the two parts: {t: …, b: …}. */
+export async function headerFonts(hooks, cfg) {
+  const out = {};
+  for (const p of headerParts(cfg)) if (String(p.text || "").trim()) out[p.at] = await fontPair(hooks, p);
+  return out;
+}
+/** Header and footer: each is one line aligned right, centre or left; {n} {total} {file} {date} are replaced. */
 export function headerPage(doc, page, cfg, info, hooks, fk) {
-  const fill = (tx) => {
-    let o = String(tx || "").replace(/\{n\}/g, String(info.n)).replace(/\{total\}/g, String(info.total)).replace(/\{file\}/g, info.file || "").replace(/\{date\}/g, info.date || "");
-    return cfg.indic ? indic(o) : o;
-  };
   const al = { l: "l", c: "c", r: "r" };
-  if (String(cfg.head || "").trim()) placeText(doc, page, fill(cfg.head), cfg, fk, "t" + (al[cfg.headAlign] || "c"));
-  if (String(cfg.foot || "").trim()) placeText(doc, page, fill(cfg.foot), cfg, fk, "b" + (al[cfg.footAlign] || "c"));
+  for (const p of headerParts(cfg)) {
+    if (!String(p.text || "").trim()) continue;
+    const o = String(p.text).replace(/\{n\}/g, String(info.n)).replace(/\{total\}/g, String(info.total)).replace(/\{file\}/g, info.file || "").replace(/\{date\}/g, info.date || "");
+    placeText(doc, page, p.indic ? indic(o) : o, p, fk[p.at], p.at + (al[p.align] || "c"));
+  }
 }
 
 // ------------------------------------------------------------------ page size, arranging, flattening
@@ -451,7 +461,7 @@ async function applyPageSteps(doc, infos, cfg, hooks, onStep) {
   }
   if (cfg.header) {
     onStep && onStep("header");
-    const fk = await fontPair(hooks, cfg.header), date = hooks.dateText || new Date().toISOString().slice(0, 10);
+    const fk = await headerFonts(hooks, cfg.header), date = hooks.dateText || new Date().toISOString().slice(0, 10);
     for (let i = 0; i < total; i++) headerPage(doc, infos[i].page, cfg.header, { n: i + 1, total, file: hooks.file || "", date }, hooks, fk);
   }
   if (cfg.number) {
@@ -688,7 +698,7 @@ export async function previewPage(srcDoc, bytes, index, cfg, hooks, opts) {
   const pg = info[0].page, tot = count;
   const selC = (c, k) => !c || !c.pages || c.pages === "all" || pickPages(count, c).has(k);
   if (small.mark && selC(small.mark, at)) { const fk = await fontPair(hooks, small.mark); await markPage(doc, pg, small.mark, {}, hooks, fk); }
-  if (small.header) { const fk = await fontPair(hooks, small.header); headerPage(doc, pg, small.header, { n: at + 1, total: tot, file: hooks.file || "", date: hooks.dateText || "" }, hooks, fk); }
+  if (small.header) { const fk = await headerFonts(hooks, small.header); headerPage(doc, pg, small.header, { n: at + 1, total: tot, file: hooks.file || "", date: hooks.dateText || "" }, hooks, fk); }
   if (small.number && selC(small.number, at)) {
     const fk = await fontPair(hooks, small.number);
     const ns = pickPages(count, small.number);
