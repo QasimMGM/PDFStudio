@@ -26,7 +26,7 @@ let C = null;
 export function init(ctx) { C = ctx; }
 
 // ------------------------------------------------------------------ the tools
-const KEYS = ["blank", "crop", "rotate", "number", "mark", "flatten", "resize", "arrange", "header", "meta", "fromPdf", "extract", "etext", "ebg", "eweight", "edeskew", "einvert", "protect", "unprotect", "ocr", "translate", "compText", "compVis"];
+const KEYS = ["blank", "crop", "rotate", "number", "mark", "flatten", "resize", "arrange", "header", "meta", "fromPdf", "extract", "esmart", "etext", "ebg", "eweight", "edeskew", "einvert", "protect", "unprotect", "ocr", "translate", "compText", "compVis"];
 /** The two comparison tools: they work on two files together and run on their own. */
 const CMP = ["compText", "compVis"];
 /** The two protection tools: not page steps, the engine gets them as hooks. */
@@ -34,7 +34,7 @@ const PROT = ["protect", "unprotect"];
 /** Passwords live in memory only (never saved with the settings). */
 const secrets = { user: "", owner: "", pass: "" };
 /** The picture-improving tools (one engine step, "enhance"). They only touch pages that are pictures. */
-const ENH = ["etext", "ebg", "eweight", "edeskew", "einvert"];
+const ENH = ["esmart", "etext", "ebg", "eweight", "edeskew", "einvert"];
 /** Tools that make other files (pictures, text) from the finished PDF instead of changing it. */
 const EXPORTS = ["fromPdf", "extract", "translate"];
 const DEF_TOPDF = { size: "fit" };
@@ -56,7 +56,7 @@ const DEF = {
   compVis: { sens: "normal" },
   protect: { print: true, copy: true, edit: true, annot: true },
   unprotect: {},
-  etext: { level: 3 }, ebg: { level: 3 }, eweight: { level: 1 }, edeskew: {}, einvert: {},
+  esmart: {}, etext: { level: 3 }, ebg: { level: 3 }, eweight: { level: 1 }, edeskew: {}, einvert: {},
   fromPdf: { fmt: "png", wmode: "flow", dpi: 150, keepPdf: false },
   extract: { fmt: "png", min: 50, keepPdf: false },
   toPdf: DEF_TOPDF,
@@ -124,7 +124,7 @@ function buildCfg() {
 function enhCfg() {
   const on = state().on;
   if (!ENH.some((k) => on[k])) return null;
-  return { text: on.etext ? +cfgOf("etext").level : 0, bg: on.ebg ? +cfgOf("ebg").level : 0, weight: on.eweight ? +cfgOf("eweight").level : 0, deskew: !!on.edeskew, invert: !!on.einvert };
+  return { smart: !!on.esmart, text: on.etext ? +cfgOf("etext").level : 0, bg: on.ebg ? +cfgOf("ebg").level : 0, weight: on.eweight ? +cfgOf("eweight").level : 0, deskew: !!on.edeskew, invert: !!on.einvert };
 }
 /** The ticked export tools with their settings, or null. */
 function exportsOn() {
@@ -563,7 +563,7 @@ const GROUPS = [
 ];
 const TNM = { rotate: "tlNmRotate", blank: "tlNmBlank", crop: "tlNmCrop", number: "tlNmNumber", mark: "tlNmMark",
   toPdf: "tlToPdf", flatten: "tlFlatten", protect: "tlProtect", unprotect: "tlUnprotect", meta: "tlMeta", resize: "tlResize", arrange: "tlArrange",
-  etext: "tlEText", ebg: "tlEBg", eweight: "tlEWeight", edeskew: "tlEDeskew", einvert: "tlEInvert", header: "tlHeader", fromPdf: "tlFromPdf", extract: "tlExtract", ocr: "tlOcr", translate: "tlTranslate", compText: "tlCmpText", compVis: "tlCmpVis" };
+  esmart: "tlESmart", etext: "tlEText", ebg: "tlEBg", eweight: "tlEWeight", edeskew: "tlEDeskew", einvert: "tlEInvert", header: "tlHeader", fromPdf: "tlFromPdf", extract: "tlExtract", ocr: "tlOcr", translate: "tlTranslate", compText: "tlCmpText", compVis: "tlCmpVis" };
 /** Tools that cannot be ticked together (ticking one unticks the other). */
 const EXCL = [["protect", "unprotect"]];
 const groupOf = (k) => GROUPS.find((g) => g.tools.includes(k));
@@ -697,6 +697,7 @@ function optsHtml(k, sub) {
   }
   if (k === "etext" || k === "ebg") return lab(t("tlLevel"), select("level", [1, 2, 3, 4, 5, 6].map((n) => [n, String(n)]))) + `<span class="tl-note">${esc(t(k === "etext" ? "tlETextNote" : "tlEBgNote"))}</span>`;
   if (k === "eweight") return lab(t("tlLevel"), select("level", [1, 2, 3].map((n) => [n, String(n)]))) + `<span class="tl-note">${esc(t("tlEWeightNote"))}</span>`;
+  if (k === "esmart") return `<span class="tl-note">${esc(t("tlESmartNote"))}</span>`;
   if (k === "edeskew") return `<span class="tl-note">${esc(t("tlEDeskewNote"))}</span>`;
   if (k === "einvert") return `<span class="tl-note">${esc(t("tlEInvertNote"))}</span>`;
   if (k === "fromPdf") return lab(t("tlFmt"), select("fmt", [["docx", t("tlFmtDocx")], ["png", t("tlFmtPng")], ["jpg", t("tlFmtJpg")], ["txt", t("tlFmtTxt")]], true))
