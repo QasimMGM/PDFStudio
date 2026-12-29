@@ -16,6 +16,7 @@ import { ocrDoc } from "./tools-ocr.js";
 import { compareText, textReportHtml, compareVisual } from "./tools-compare.js";
 import { LANGS } from "./tools-translate.js";
 import { enhanceDoc, scanImagePages } from "./tools-enhance.js";
+import { modelReady, AI_MODEL_MB } from "./tools-ai.js";
 import { encryptDoc, decryptPdf } from "./tools-crypt.js";
 import { compressDoc } from "./tools-compress.js";
 
@@ -26,7 +27,7 @@ let C = null;
 export function init(ctx) { C = ctx; }
 
 // ------------------------------------------------------------------ the tools
-const KEYS = ["blank", "crop", "rotate", "number", "mark", "flatten", "resize", "arrange", "header", "meta", "fromPdf", "extract", "esmart", "etext", "ebg", "eweight", "edeskew", "einvert", "protect", "unprotect", "ocr", "translate", "compText", "compVis"];
+const KEYS = ["blank", "crop", "rotate", "number", "mark", "flatten", "resize", "arrange", "header", "meta", "fromPdf", "extract", "etext", "ebg", "eweight", "edeskew", "einvert", "eai", "protect", "unprotect", "ocr", "translate", "compText", "compVis"];
 /** The two comparison tools: they work on two files together and run on their own. */
 const CMP = ["compText", "compVis"];
 /** The two protection tools: not page steps, the engine gets them as hooks. */
@@ -34,7 +35,7 @@ const PROT = ["protect", "unprotect"];
 /** Passwords live in memory only (never saved with the settings). */
 const secrets = { user: "", owner: "", pass: "" };
 /** The picture-improving tools (one engine step, "enhance"). They only touch pages that are pictures. */
-const ENH = ["esmart", "etext", "ebg", "eweight", "edeskew", "einvert"];
+const ENH = ["etext", "ebg", "eweight", "edeskew", "einvert", "eai"];
 /** Tools that make other files (pictures, text) from the finished PDF instead of changing it. */
 const EXPORTS = ["fromPdf", "extract", "translate"];
 const DEF_TOPDF = { size: "fit" };
@@ -56,7 +57,7 @@ const DEF = {
   compVis: { sens: "normal" },
   protect: { print: true, copy: true, edit: true, annot: true },
   unprotect: {},
-  esmart: {}, etext: { level: 3 }, ebg: { level: 3 }, eweight: { level: 1 }, edeskew: {}, einvert: {},
+  etext: { level: 3 }, ebg: { level: 3 }, eweight: { level: 1 }, edeskew: {}, einvert: {}, eai: {},
   fromPdf: { fmt: "png", wmode: "flow", dpi: 150, keepPdf: false },
   extract: { fmt: "png", min: 50, keepPdf: false },
   toPdf: DEF_TOPDF,
@@ -124,7 +125,7 @@ function buildCfg() {
 function enhCfg() {
   const on = state().on;
   if (!ENH.some((k) => on[k])) return null;
-  return { smart: !!on.esmart, text: on.etext ? +cfgOf("etext").level : 0, bg: on.ebg ? +cfgOf("ebg").level : 0, weight: on.eweight ? +cfgOf("eweight").level : 0, deskew: !!on.edeskew, invert: !!on.einvert };
+  return { ai: !!on.eai, text: on.etext ? +cfgOf("etext").level : 0, bg: on.ebg ? +cfgOf("ebg").level : 0, weight: on.eweight ? +cfgOf("eweight").level : 0, deskew: !!on.edeskew, invert: !!on.einvert };
 }
 /** The ticked export tools with their settings, or null. */
 function exportsOn() {
@@ -383,7 +384,7 @@ async function outlineOf(bytes, level) {
   return out;
 }
 const words = () => ({ split: t("tlSufSplit") });
-const hooks = (extra = {}) => ({ ocr(b, o) { return ocrDoc(b, o, { stop: this.stop, onPage: this.onPage, status: (w) => { if (w !== "recognizing text" && this.onStep) this.onStep("ocrload"); }, fontkit: globalThis.fontkit }).then((r) => { if (this.ocrDone) this.ocrDone(r); return r.bytes; }); }, protect(doc, o) { return encryptDoc(doc, o); }, unprotect: state().on.unprotect ? (b) => decryptPdf(b, secrets.pass) : undefined, compress(doc, o) { return compressDoc(doc, o, { stop: this.stop }); }, enhance(b, o) { return enhanceDoc(b, o, { stop: this.stop, onPage: this.onPage }); }, dateText: new Date().toLocaleDateString(getLang() === "ar" ? "ar-IQ" : "en-GB"), resolveFont: FS.resolveFont, analyze, outline: outlineOf, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
+const hooks = (extra = {}) => ({ ocr(b, o) { return ocrDoc(b, o, { stop: this.stop, onPage: this.onPage, status: (w) => { if (w !== "recognizing text" && this.onStep) this.onStep("ocrload"); }, fontkit: globalThis.fontkit }).then((r) => { if (this.ocrDone) this.ocrDone(r); return r.bytes; }); }, protect(doc, o) { return encryptDoc(doc, o); }, unprotect: state().on.unprotect ? (b) => decryptPdf(b, secrets.pass) : undefined, compress(doc, o) { return compressDoc(doc, o, { stop: this.stop }); }, enhance(b, o) { return enhanceDoc(b, o, { stop: this.stop, onPage: this.onPage, status: (w, f) => { if (w === "model") { if (this.onStep) this.onStep("aiload"); if (this.onPage) this.onPage(Math.round((f || 0) * 100), 100); } else if (w === "start" && this.onStep) this.onStep("enhance"); }, onTile: (n, a, b2) => { if (this.onPage) this.onPage(a, b2); } }); }, dateText: new Date().toLocaleDateString(getLang() === "ar" ? "ar-IQ" : "en-GB"), resolveFont: FS.resolveFont, analyze, outline: outlineOf, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
 
 // ------------------------------------------------------------------ the screen
 let built = false;
@@ -563,7 +564,7 @@ const GROUPS = [
 ];
 const TNM = { rotate: "tlNmRotate", blank: "tlNmBlank", crop: "tlNmCrop", number: "tlNmNumber", mark: "tlNmMark",
   toPdf: "tlToPdf", flatten: "tlFlatten", protect: "tlProtect", unprotect: "tlUnprotect", meta: "tlMeta", resize: "tlResize", arrange: "tlArrange",
-  esmart: "tlESmart", etext: "tlEText", ebg: "tlEBg", eweight: "tlEWeight", edeskew: "tlEDeskew", einvert: "tlEInvert", header: "tlHeader", fromPdf: "tlFromPdf", extract: "tlExtract", ocr: "tlOcr", translate: "tlTranslate", compText: "tlCmpText", compVis: "tlCmpVis" };
+  etext: "tlEText", ebg: "tlEBg", eweight: "tlEWeight", edeskew: "tlEDeskew", einvert: "tlEInvert", eai: "tlEAi", header: "tlHeader", fromPdf: "tlFromPdf", extract: "tlExtract", ocr: "tlOcr", translate: "tlTranslate", compText: "tlCmpText", compVis: "tlCmpVis" };
 /** Tools that cannot be ticked together (ticking one unticks the other). */
 const EXCL = [["protect", "unprotect"]];
 const groupOf = (k) => GROUPS.find((g) => g.tools.includes(k));
@@ -697,7 +698,7 @@ function optsHtml(k, sub) {
   }
   if (k === "etext" || k === "ebg") return lab(t("tlLevel"), select("level", [1, 2, 3, 4, 5, 6].map((n) => [n, String(n)]))) + `<span class="tl-note">${esc(t(k === "etext" ? "tlETextNote" : "tlEBgNote"))}</span>`;
   if (k === "eweight") return lab(t("tlLevel"), select("level", [1, 2, 3].map((n) => [n, String(n)]))) + `<span class="tl-note">${esc(t("tlEWeightNote"))}</span>`;
-  if (k === "esmart") return `<span class="tl-note">${esc(t("tlESmartNote"))}</span>`;
+  if (k === "eai") return `<span class="tl-note">${esc(t("tlEAiNote", { mb: AI_MODEL_MB }))}</span>`;
   if (k === "edeskew") return `<span class="tl-note">${esc(t("tlEDeskewNote"))}</span>`;
   if (k === "einvert") return `<span class="tl-note">${esc(t("tlEInvertNote"))}</span>`;
   if (k === "fromPdf") return lab(t("tlFmt"), select("fmt", [["docx", t("tlFmtDocx")], ["png", t("tlFmtPng")], ["jpg", t("tlFmtJpg")], ["txt", t("tlFmtTxt")]], true))
@@ -965,7 +966,7 @@ async function drawPreview() {
   const act = enabled(), blankOn = act.includes("blank"), cfgs = {};
   const arrOn = act.includes("arrange") && !altOn();          // "arrange" changes how many pages there are: the preview then shows the result
   for (const x of act) if (x !== "blank" && !EXPORTS.includes(x) && !ENH.includes(x) && !(x === "mark" && markMissing()) && !(x === "arrange" && altOn())) cfgs[x] = runCfg(x);
-  const enh = enhCfg(); if (enh) cfgs.enhance = enh;
+  const enh = enhCfg(); if (enh) { const e2 = { ...enh, ai: false }; if (e2.text || e2.bg || e2.weight || e2.deskew || e2.invert) cfgs.enhance = e2; }   // the neural network is too slow for the preview
   const item = previewItem();
   if (pv) pv.shown = null;
   if (!item) { setInfo(t("tlPrevEmpty"), false); setNav(""); return; }
@@ -1215,7 +1216,7 @@ function onFootClick(e) {
 }
 
 // ------------------------------------------------------------------ running
-const STEP = { read: "tlStepRead", scan: "tlStepScan", merge: "tlStepMerge", blank: "tlStepBlank", crop: "tlStepCrop", rotate: "tlStepRotate", number: "tlStepNumber", mark: "tlStepMark", flatten: "tlStepFlatten", compress: "tlStepCompress", protect: "tlStepProtect", ocr: "tlStepOcr", ocrload: "tlStepOcrLoad", enhance: "tlStepEnhance", export: "tlStepExport", resize: "tlStepResize", arrange: "tlStepArrange", header: "tlStepHeader", meta: "tlStepMeta", save: "tlStepSave" };
+const STEP = { read: "tlStepRead", scan: "tlStepScan", merge: "tlStepMerge", blank: "tlStepBlank", crop: "tlStepCrop", rotate: "tlStepRotate", number: "tlStepNumber", mark: "tlStepMark", flatten: "tlStepFlatten", compress: "tlStepCompress", protect: "tlStepProtect", ocr: "tlStepOcr", ocrload: "tlStepOcrLoad", enhance: "tlStepEnhance", aiload: "tlStepAiLoad", export: "tlStepExport", resize: "tlStepResize", arrange: "tlStepArrange", header: "tlStepHeader", meta: "tlStepMeta", save: "tlStepSave" };
 /** The text key of a failed opening (wrong password, unsupported kind of protection…). */
 function cryptMsg(e) {
   const m = String(e && e.message);
@@ -1275,6 +1276,16 @@ async function saveOut(dir, o, ext = "pdf") {
 }
 /** Translation sends text over the internet: ask once per session. */
 let netOk = false;
+let aiOk = false;
+/** Before the first use of the smart improvement: the model has to be downloaded once (asked only when it is not on this computer yet). */
+async function askAi() {
+  if (aiOk || (await modelReady())) return true;
+  return new Promise((resolve) => {
+    let done = false;
+    const end = (v) => { if (done) return; done = true; if (v) aiOk = true; C.closeModal(); resolve(v); };
+    C.openModal(t("tlAiTitle"), `<p dir="auto">${esc(t("tlAiAsk", { mb: AI_MODEL_MB }))}</p>`, [{ label: t("cancel"), run: () => end(false) }, { label: t("tlAiGo"), cls: "primary", run: () => end(true) }], () => end(false));
+  });
+}
 function askNet() {
   if (netOk) return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -1351,6 +1362,7 @@ async function run(scope) {
   let dir = dirNow();
   if (platform.isTauri && !dir) { dir = (await platform.pickFolder()) || ""; if (!dir) return; C.settings.toolsOut = dir; C.saveSettings(); renderOut(); }
   if (state().on.translate && !(await askNet())) return;
+  if (state().on.eai && !(await askAi())) return;
   if (CMP.some((k) => state().on[k])) return runCompare(list, dir);
   const cfg = buildCfg(), out = { merge: mergeOn(), alt: altOn(), rev: cfgOf("arrange").rev !== false, naming: effNaming() };
   const ex = exportsOn(), wantPdf = pdfWanted(list);
@@ -1373,7 +1385,7 @@ async function run(scope) {
       renderFiles();
     },
     onStep: (key, i) => { const f = list[i]; if (!f) return; f.stepKey = key; f.step = t(STEP[key] || "tlRunning"); if (key !== "scan") f.pct = null; renderFiles(); },
-    onPage: (i, a, b) => { const f = list[i]; if (!f) return; f.step = `${t(f.stepKey === "ocr" || f.stepKey === "ocrload" ? "tlStepOcr" : "tlStepScan")} ${a}/${b}`; f.pct = (a / b) * 100; renderFiles(); },
+    onPage: (i, a, b) => { const f = list[i]; if (!f) return; f.step = `${t(f.stepKey === "ocr" || f.stepKey === "ocrload" ? "tlStepOcr" : f.stepKey === "aiload" ? "tlStepAiLoad" : f.stepKey === "enhance" ? "tlStepEnhance" : "tlStepScan")} ${a}/${b}`; f.pct = (a / b) * 100; renderFiles(); },
     onOut: async (item, i) => {
       const f = list[i];
       f.step = t("tlStepSave"); renderFiles();
