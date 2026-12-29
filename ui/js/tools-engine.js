@@ -675,7 +675,7 @@ export async function previewPage(srcDoc, bytes, index, cfg, hooks, opts) {
   const srcIdx = arr ? need.map((x) => list[x]) : [Math.min(index, total - 1)];
   for (const p of await doc.copyPages(src, srcIdx)) doc.addPage(p);
   if (cfg.enhance && hooks.enhance) {                       // the pages as a small file through the picture improvements
-    const one = await doc.save(), better = await hooks.enhance(one, cfg.enhance);
+    const one = await doc.save(), better = await hooks.enhance(one, cfg.enhance, srcIdx);
     if (better !== one) doc = await PL.PDFDocument.load(better, { updateMetadata: false });
   }
   const T = arr ? list.length : total;                      // the file the tools see

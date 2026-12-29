@@ -11,7 +11,7 @@
 
 import * as PL from "../vendor/pdf-lib/pdf-lib.esm.min.js";
 import { loadDocument, pdfjsLib } from "./viewer.js";
-import { startAi, cleanCanvas } from "./tools-ai.js";
+import { startAi, sharedAi, cleanPage } from "./tools-ai.js";
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lumOf = (d, i) => (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
@@ -328,8 +328,11 @@ export async function enhanceDoc(bytes, o, hooks = {}) {
         const cx = cv.getContext("2d", { willReadFrequently: true }); cx.fillStyle = "#fff"; cx.fillRect(0, 0, cv.width, cv.height);
         await page.render({ canvasContext: cx, viewport: vp, background: "#ffffff" }).promise;
         if (o.ai) {                                                  // the neural network first, then whatever else is ticked
-          if (!ai) ai = await startAi(hooks.status);
-          await cleanCanvas(ai, cv, (a, b) => hooks.onTile && hooks.onTile(n, a, b), hooks.stop);
+          await cleanPage(cv, {
+            ai: async () => (hooks.aiShared ? sharedAi(hooks.status) : (ai ||= await startAi(hooks.status))),       // the preview keeps one session; a run opens its own
+            strength: o.aiStrength, key: hooks.aiKey ? `${hooks.aiKey}|${hooks.aiIds ? hooks.aiIds[n - 1] : n}` : null,
+            progress: (a, b) => hooks.onTile && hooks.onTile(n, a, b), stop: hooks.aiStop || hooks.stop,
+          });
         }
         const out = enhanceCanvas(cv, o, k * 72);
         const jpg = new Uint8Array(await (await toBlob(out, "image/jpeg", 0.9)).arrayBuffer());

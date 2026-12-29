@@ -16,7 +16,7 @@ import { ocrDoc } from "./tools-ocr.js";
 import { compareText, textReportHtml, compareVisual } from "./tools-compare.js";
 import { LANGS } from "./tools-translate.js";
 import { enhanceDoc, scanImagePages } from "./tools-enhance.js";
-import { modelReady, AI_MODEL_MB } from "./tools-ai.js";
+import { modelReady, AI_MODEL_MB, prepareAi, releaseAi, forgetAi } from "./tools-ai.js";
 import { encryptDoc, decryptPdf } from "./tools-crypt.js";
 import { compressDoc } from "./tools-compress.js";
 
@@ -57,7 +57,7 @@ const DEF = {
   compVis: { sens: "normal" },
   protect: { print: true, copy: true, edit: true, annot: true },
   unprotect: {},
-  etext: { level: 3 }, ebg: { level: 3 }, eweight: { level: 1 }, edeskew: {}, einvert: {}, eai: {},
+  etext: { level: 3 }, ebg: { level: 3 }, eweight: { level: 1 }, edeskew: {}, einvert: {}, eai: { strength: 70 },
   fromPdf: { fmt: "png", wmode: "flow", dpi: 150, keepPdf: false },
   extract: { fmt: "png", min: 50, keepPdf: false },
   toPdf: DEF_TOPDF,
@@ -125,7 +125,7 @@ function buildCfg() {
 function enhCfg() {
   const on = state().on;
   if (!ENH.some((k) => on[k])) return null;
-  return { ai: !!on.eai, text: on.etext ? +cfgOf("etext").level : 0, bg: on.ebg ? +cfgOf("ebg").level : 0, weight: on.eweight ? +cfgOf("eweight").level : 0, deskew: !!on.edeskew, invert: !!on.einvert };
+  return { ai: !!on.eai, aiStrength: on.eai ? Math.max(0.1, Math.min(1, (+cfgOf("eai").strength || 70) / 100)) : 1, text: on.etext ? +cfgOf("etext").level : 0, bg: on.ebg ? +cfgOf("ebg").level : 0, weight: on.eweight ? +cfgOf("eweight").level : 0, deskew: !!on.edeskew, invert: !!on.einvert };
 }
 /** The ticked export tools with their settings, or null. */
 function exportsOn() {
@@ -144,6 +144,18 @@ function pdfWanted(list) {
 let files = [];                      // {id, name, ref, bytes, size, pages, locked, bad, hasOutline, sel:{mode,n,level,range}, state, step, pct, msg, bad2}
 let seq = 0, busy = false, stopFlag = false, summary = "", lastDir = "";
 let pv = null, pvTok = 0, zoom = 1;
+/** What each file's preview looked like when another file was chosen (zoom, page, scrolling): kept for the session, restored on return. */
+const views = new Map();
+let pendingScroll = null, aiPrep = null, aiWant = null;
+function saveView() {
+  const it = previewItem(); if (!it) return;
+  const sc = $("tlScroll");
+  views.set(it.id, { zoom, page: pv && pv.id === it.id ? pv.page : (views.get(it.id) || {}).page || 0, sx: sc ? sc.scrollLeft : 0, sy: sc ? sc.scrollTop : 0 });
+}
+function showView(id) {
+  const v = views.get(id);
+  zoom = v ? v.zoom : 1; pendingScroll = v && (v.sx || v.sy) ? { x: v.sx, y: v.sy } : null;
+}
 const sel = { id: null };
 
 const baseName = (p) => String(p).split(/[\\/]/).pop();
@@ -384,7 +396,7 @@ async function outlineOf(bytes, level) {
   return out;
 }
 const words = () => ({ split: t("tlSufSplit") });
-const hooks = (extra = {}) => ({ ocr(b, o) { return ocrDoc(b, o, { stop: this.stop, onPage: this.onPage, status: (w) => { if (w !== "recognizing text" && this.onStep) this.onStep("ocrload"); }, fontkit: globalThis.fontkit }).then((r) => { if (this.ocrDone) this.ocrDone(r); return r.bytes; }); }, protect(doc, o) { return encryptDoc(doc, o); }, unprotect: state().on.unprotect ? (b) => decryptPdf(b, secrets.pass) : undefined, compress(doc, o) { return compressDoc(doc, o, { stop: this.stop }); }, enhance(b, o) { return enhanceDoc(b, o, { stop: this.stop, onPage: this.onPage, status: (w, f) => { if (w === "model") { if (this.onStep) this.onStep("aiload"); if (this.onPage) this.onPage(Math.round((f || 0) * 100), 100); } else if (w === "start" && this.onStep) this.onStep("enhance"); }, onTile: (n, a, b2) => { if (this.onPage) this.onPage(a, b2); } }); }, dateText: new Date().toLocaleDateString(getLang() === "ar" ? "ar-IQ" : "en-GB"), resolveFont: FS.resolveFont, analyze, outline: outlineOf, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
+const hooks = (extra = {}) => ({ ocr(b, o) { return ocrDoc(b, o, { stop: this.stop, onPage: this.onPage, status: (w) => { if (w !== "recognizing text" && this.onStep) this.onStep("ocrload"); }, fontkit: globalThis.fontkit }).then((r) => { if (this.ocrDone) this.ocrDone(r); return r.bytes; }); }, protect(doc, o) { return encryptDoc(doc, o); }, unprotect: state().on.unprotect ? (b) => decryptPdf(b, secrets.pass) : undefined, compress(doc, o) { return compressDoc(doc, o, { stop: this.stop }); }, enhance(b, o, ids) { return enhanceDoc(b, o, { stop: this.stop, aiShared: this.aiShared, aiKey: this.aiKey, aiStop: this.aiStop, aiIds: ids, onPage: this.onPage, status: (w, f) => { if (w === "model") { if (this.onStep) this.onStep("aiload"); if (this.onPage) this.onPage(Math.round((f || 0) * 100), 100); } else if (w === "start" && this.onStep) this.onStep("enhance"); }, onTile: (n, a, b2) => { if (this.onAiTile) this.onAiTile(a, b2); else if (this.onPage) this.onPage(a, b2); } }); }, dateText: new Date().toLocaleDateString(getLang() === "ar" ? "ar-IQ" : "en-GB"), resolveFont: FS.resolveFont, analyze, outline: outlineOf, words: words(), fontkit: globalThis.fontkit, stop: () => stopFlag, ...extra });
 
 // ------------------------------------------------------------------ the screen
 let built = false;
@@ -511,7 +523,7 @@ function optsSummary(k) {
   if (k === "crop") return c.mode === "auto" ? `${t("tlCropAuto")} · ${t("tlKeep")} ${c.margin} ${cm}` : `${t("tlTop")} ${c.top} · ${t("tlBottom")} ${c.bottom} · ${t("tlLeft")} ${c.left} · ${t("tlRight")} ${c.right} ${cm}`;
   if (k === "number") return `${c.font ? FS.labelOf(c.font) + " · " : ""}${t({ n: "tlPatN", dash: "tlPatDash", total: "tlPatTotal", word: "tlPatWord", custom: "tlPatCustom" }[c.preset] || "tlPatN")} · ${t("tlSize")} ${c.size} · ${t("tlStart")} ${c.start}`;
   if (ENH.includes(k)) {
-    const lv = k === "etext" || k === "ebg" || k === "eweight" ? `${t("tlLevel")} ${c.level}` : "";
+    const lv = k === "etext" || k === "ebg" || k === "eweight" ? `${t("tlLevel")} ${c.level}` : k === "eai" ? `${t("tlAiStrength")} ${c.strength}%` : "";
     const it = previewItem(), pgs = pv && it && pv.id === it.id && pv.imgPages ? pv.imgPages : null;
     const cnt = pgs ? t("tlEnhPages", { k: pgs.filter(Boolean).length, n: pgs.length }) : "";
     return [lv, ENH.find((x) => state().on[x]) === k ? cnt : ""].filter(Boolean).join(" · ") || t("tlEImgOnly");
@@ -698,7 +710,7 @@ function optsHtml(k, sub) {
   }
   if (k === "etext" || k === "ebg") return lab(t("tlLevel"), select("level", [1, 2, 3, 4, 5, 6].map((n) => [n, String(n)]))) + `<span class="tl-note">${esc(t(k === "etext" ? "tlETextNote" : "tlEBgNote"))}</span>`;
   if (k === "eweight") return lab(t("tlLevel"), select("level", [1, 2, 3].map((n) => [n, String(n)]))) + `<span class="tl-note">${esc(t("tlEWeightNote"))}</span>`;
-  if (k === "eai") return `<span class="tl-note">${esc(t("tlEAiNote", { mb: AI_MODEL_MB }))}</span>`;
+  if (k === "eai") return lab(t("tlAiStrength"), select("strength", [30, 40, 50, 60, 70, 80, 90, 100].map((n) => [n, n + "%"]))) + `<span class="tl-note">${esc(t("tlEAiNote", { mb: AI_MODEL_MB }))}</span>`;
   if (k === "edeskew") return `<span class="tl-note">${esc(t("tlEDeskewNote"))}</span>`;
   if (k === "einvert") return `<span class="tl-note">${esc(t("tlEInvertNote"))}</span>`;
   if (k === "fromPdf") return lab(t("tlFmt"), select("fmt", [["docx", t("tlFmtDocx")], ["png", t("tlFmtPng")], ["jpg", t("tlFmtJpg")], ["txt", t("tlFmtTxt")]], true))
@@ -815,8 +827,22 @@ function onTickChange(e) {
   s.sel = k; save();
   $("tlSet").querySelectorAll(".tl-trow").forEach((x) => x.classList.toggle("cur", x.dataset.k === k));
   if (k === "unprotect") relock();
+  if (k === "eai" && el.checked) aiPrep = aiTick(el).finally(() => { aiPrep = null; });      // the model is asked for and downloaded now, at the tick
   schedulePreview(60);
   return true;
+}
+/** The smart improvement was ticked: when the model is not on this computer, ask and download it now (declined or failed: the tick goes off). */
+async function aiTick(el) {
+  const off = (msg) => {
+    const s = state(); s.on.eai = false; el.checked = false;
+    const r = el.closest(".tl-trow"); if (r) r.classList.remove("on");
+    save(); renderOps(); if (msg) C.toast(msg);
+  };
+  if (!(await askAi())) { off(); return; }
+  if (await modelReady()) return;
+  setInfo(t("tlAiDl", { p: 0 }), false);
+  try { await prepareAi((f) => setInfo(t("tlAiDl", { p: Math.round(f * 100) }), false)); }
+  catch (e) { console.warn(e); off(t("tlAiFail")); }
 }
 
 // ---- the options of the output
@@ -878,7 +904,7 @@ async function ensurePv(item) {
   const bytes = await readable(item);
   if (E.isEncrypted(bytes)) throw new Error("ENCRYPTED");
   const doc = await PL.PDFDocument.load(bytes, { updateMetadata: false });
-  pv = { id: item.id, bytes, doc, n: doc.getPageCount(), page: 0, an: null, shown: null };
+  pv = { id: item.id, bytes, doc, n: doc.getPageCount(), page: (views.get(item.id) || {}).page || 0, an: null, shown: null };
   return pv;
 }
 function setInfo(text, showCanvas) {
@@ -940,6 +966,7 @@ async function paintBytes(bytes, tok) {
     cv.getContext("2d").drawImage(off, 0, 0);
     cv._z0 = zoom; cv._w0 = Math.round(v0.width * css); cv._h0 = Math.round(v0.height * css);
     applyAnchor();
+    if (pendingScroll) { sc.scrollLeft = pendingScroll.x; sc.scrollTop = pendingScroll.y; pendingScroll = null; }
   }
 }
 let pvDoc = null;
@@ -959,6 +986,7 @@ function blankSplit(p) {
 const setNav = (h) => { const n = $("tlNav"); if (n) n.innerHTML = h; };
 async function drawPreview() {
   if (!built || !$("toolsView") || $("toolsView").hidden) return;
+  if (aiPrep) { try { await aiPrep; } catch { /* the tick was undone */ } }          // the model is being downloaded: nothing to show before it is here
   const nav = $("tlNav");
   if (!nav) return;                                   // the properties panel is not showing the preview
   const tok = ++pvTok;
@@ -966,7 +994,7 @@ async function drawPreview() {
   const act = enabled(), blankOn = act.includes("blank"), cfgs = {};
   const arrOn = act.includes("arrange") && !altOn();          // "arrange" changes how many pages there are: the preview then shows the result
   for (const x of act) if (x !== "blank" && !EXPORTS.includes(x) && !ENH.includes(x) && !(x === "mark" && markMissing()) && !(x === "arrange" && altOn())) cfgs[x] = runCfg(x);
-  const enh = enhCfg(); if (enh) { const e2 = { ...enh, ai: false }; if (e2.text || e2.bg || e2.weight || e2.deskew || e2.invert) cfgs.enhance = e2; }   // the neural network is too slow for the preview
+  const enh = enhCfg(); if (enh && (enh.ai || enh.text || enh.bg || enh.weight || enh.deskew || enh.invert)) cfgs.enhance = enh;
   const item = previewItem();
   if (pv) pv.shown = null;
   if (!item) { setInfo(t("tlPrevEmpty"), false); setNav(""); return; }
@@ -1012,7 +1040,19 @@ async function drawPreview() {
     if (enh && !p.imgPages && !p.imgP) {                          // which pages are pictures: counted once per file, for the operations list
       p.imgP = scanImagePages(p.bytes, () => pv !== p).then((r) => { if (pv === p) { p.imgPages = r; renderOps(); } }).catch(() => { p.imgP = null; });
     }
-    const out = await E.previewPage(p.doc, p.bytes, src, cfgs, hooks(), arrOn ? { list } : null);
+    // the neural network: slow, so it works on the shown page only, in the background, and what it made is kept for this page
+    const want = enh && enh.ai ? `${item.id}:${p.bytes.length}:${arrOn ? "a" : ""}:${src}` : null;
+    aiWant = want;
+    if (!want) releaseAi();                                     // the engine is not needed: its memory goes back
+    let aiTimer = 0;
+    if (want) aiTimer = setTimeout(() => { if (tok === pvTok) setInfo(t("tlAiPrev", { p: 0 }), false); }, 500);
+    let out;
+    try {
+      out = await E.previewPage(p.doc, p.bytes, src, cfgs, hooks(want ? {
+        stop: () => tok !== pvTok, aiShared: true, aiKey: want, aiStop: () => aiWant !== want,
+        onAiTile: (a, b) => { if (tok === pvTok) setInfo(t("tlAiPrev", { p: Math.round((a / Math.max(1, b)) * 100) }), false); },
+      } : {}), arrOn ? { list } : null);
+    } finally { clearTimeout(aiTimer); }
     if (tok !== pvTok) return;
     await paintBytes(out, tok);
     if (tok !== pvTok) return;
@@ -1022,7 +1062,7 @@ async function drawPreview() {
   } catch (e) {
     if (tok !== pvTok) return;
     const m = String(e && e.message || e);
-    setInfo(m === "NOTEXT" ? t("tlTextMissing") : m === "ENCRYPTED" ? t("tlErrEncrypted") : m === "RANGE" ? t("tlErrRange") : t("tlPrevBad"), false);
+    setInfo(/AIDOWNLOAD|AIENGINE|AIMODEL/.test(m) ? t("tlAiFail") : m === "NOTEXT" ? t("tlTextMissing") : m === "ENCRYPTED" ? t("tlErrEncrypted") : m === "RANGE" ? t("tlErrRange") : t("tlPrevBad"), false);
     if (!/NOTEXT|RANGE|ENCRYPTED/.test(m)) console.warn(e);
   }
 }
@@ -1119,9 +1159,11 @@ async function onFilesClick(e) {
   const rowEl = e.target.closest(".tl-row[data-id]");
   if (!b) {
     if (rowEl && !busy && !e.target.closest("select, input")) {
-      sel.id = +rowEl.dataset.id; pv = pv && pv.id === sel.id ? pv : null;
+      const nid = +rowEl.dataset.id;
+      if (nid !== (previewItem() || {}).id) { saveView(); sel.id = nid; showView(nid); }
+      sel.id = nid; pv = pv && pv.id === sel.id ? pv : null;
       $("tlFiles").querySelectorAll(".tl-row").forEach((x) => x.classList.toggle("cur", x === rowEl));
-      zoom = 1; schedulePreview(0); updateExample(); metaShow();
+      schedulePreview(0); updateExample(); metaShow();
     }
     return;
   }
@@ -1129,8 +1171,8 @@ async function onFilesClick(e) {
   if (a === "addFiles") { const refs = await platform.pickPdfFiles({ tools: true }); if (refs && refs.length) await addRefs(refs); }
   else if (a === "addDir") await addFolder();
   else if (a === "addOpen") addFromOpen();
-  else if (a === "clear") { files = []; pv = null; summary = ""; renderFiles(); schedulePreview(0); }
-  else if (a === "rm") { files = files.filter((f) => f.id !== +rowEl.dataset.id); if (pv && !files.some((f) => f.id === pv.id)) pv = null; renderFiles(); schedulePreview(0); }
+  else if (a === "clear") { files = []; pv = null; views.clear(); forgetAi(); summary = ""; renderFiles(); schedulePreview(0); }
+  else if (a === "rm") { views.delete(+rowEl.dataset.id); forgetAi(rowEl.dataset.id + ":"); files = files.filter((f) => f.id !== +rowEl.dataset.id); if (pv && !files.some((f) => f.id === pv.id)) pv = null; renderFiles(); schedulePreview(0); }
   else if (a === "up" || a === "down") {
     const i = files.findIndex((f) => f.id === +rowEl.dataset.id), j = a === "up" ? i - 1 : i + 1;
     if (i >= 0 && j >= 0 && j < files.length) { [files[i], files[j]] = [files[j], files[i]]; renderFiles(); }
@@ -1363,6 +1405,7 @@ async function run(scope) {
   if (platform.isTauri && !dir) { dir = (await platform.pickFolder()) || ""; if (!dir) return; C.settings.toolsOut = dir; C.saveSettings(); renderOut(); }
   if (state().on.translate && !(await askNet())) return;
   if (state().on.eai && !(await askAi())) return;
+  aiWant = null; releaseAi();                                        // the run opens its own engine
   if (CMP.some((k) => state().on[k])) return runCompare(list, dir);
   const cfg = buildCfg(), out = { merge: mergeOn(), alt: altOn(), rev: cfgOf("arrange").rev !== false, naming: effNaming() };
   const ex = exportsOn(), wantPdf = pdfWanted(list);

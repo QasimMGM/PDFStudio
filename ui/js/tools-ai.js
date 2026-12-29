@@ -140,11 +140,13 @@ async function calibrate(st, d, W, H) {
 // ------------------------------------------------------------------ a whole picture
 
 /**
- * The canvas cleaned in place by the network. progress(done, total) after every tile, stop() tells to give up.
- * Grey models change only the lightness of the page (the colours stay); colour models change all three channels.
+ * What the network makes of the canvas: RGBA pixels of the whole picture (the canvas itself is not changed).
+ * progress(done, total) after every tile, stop() tells to give up. Grey models change only the lightness of the page
+ * (the colours stay); colour models change all three channels.
  */
-export async function cleanCanvas(st, cv, progress, stop) {
-  const W = cv.width, H = cv.height, cx = cv.getContext("2d", { willReadFrequently: true }), id = cx.getImageData(0, 0, W, H), d = id.data;
+async function aiPixels(st, cv, progress, stop) {
+  const W = cv.width, H = cv.height, cx = cv.getContext("2d", { willReadFrequently: true }), d = cx.getImageData(0, 0, W, H).data;
+  const res = new Uint8ClampedArray(d.length);
   if (!st.calibrated) { await calibrate(st, d, W, H); st.calibrated = true; }
   const ch = st.ch, acc = new Float32Array(ch * W * H), wsum = new Float32Array(W * H);
   const step = TILE - OVER, xs = [], ys = [];
@@ -169,12 +171,62 @@ export async function cleanCanvas(st, cv, progress, stop) {
   }
   for (let i = 0, p = 0; i < W * H; i++, p += 4) {
     const k = wsum[i] || 1;
-    if (ch === 3) { for (let c = 0; c < 3; c++) d[p + c] = Math.max(0, Math.min(255, Math.round((acc[c * W * H + i] / k) * 255))); }
+    if (ch === 3) { for (let c = 0; c < 3; c++) res[p + c] = Math.round((acc[c * W * H + i] / k) * 255); }
     else {
       const y1 = acc[i] / k, y0 = (d[p] * 77 + d[p + 1] * 150 + d[p + 2] * 29) / 65280, dl = (y1 - y0) * 255;   // the change of lightness goes to all three channels
-      for (let c = 0; c < 3; c++) d[p + c] = Math.max(0, Math.min(255, Math.round(d[p + c] + dl)));
+      for (let c = 0; c < 3; c++) res[p + c] = Math.round(d[p + c] + dl);
+    }
+    res[p + 3] = 255;
+  }
+  return res;
+}
+
+// What the network made of the last pages (kept, so that the preview does not repeat a slow run when only another setting changed).
+const kept = new Map(); const KEEP = 2;
+/** Forgets the kept results (when the file they belong to is gone). */
+export function forgetAi(prefix) { for (const k of [...kept.keys()]) if (!prefix || k.startsWith(prefix)) kept.delete(k); }
+
+/**
+ * The canvas cleaned in place by the network, mixed with the original by `strength` (0..1: 1 = all of the network's work).
+ * opt = { ai: async () => session, strength, key (the result is kept under it), progress(done, total), stop() }.
+ */
+export async function cleanPage(cv, opt) {
+  const W = cv.width, H = cv.height, key = opt.key ? `${opt.key}|${W}x${H}` : null;
+  let e = key ? kept.get(key) : null;
+  for (let tries = 0; tries < 2; tries++) {
+    if (!e) {
+      e = { progress: opt.progress, stop: opt.stop };
+      e.p = (async () => aiPixels(await opt.ai(), cv, (a, b) => e.progress && e.progress(a, b), () => e.stop && e.stop()))();
+      if (key) { kept.set(key, e); while (kept.size > KEEP) kept.delete(kept.keys().next().value); e.p.catch(() => { if (kept.get(key) === e) kept.delete(key); }); }
+    } else { e.progress = opt.progress; e.stop = opt.stop; }
+    try { e.px = await e.p; break; }
+    catch (err) {
+      if (String(err && err.message) === "STOPPED" && !(opt.stop && opt.stop()) && tries === 0) { e = null; continue; }   // another caller stopped the shared run, this one still wants it
+      throw err;
     }
   }
+  const cx = cv.getContext("2d", { willReadFrequently: true }), id = cx.getImageData(0, 0, W, H), d = id.data, px = e.px;
+  const s = opt.strength == null ? 1 : Math.max(0, Math.min(1, opt.strength));
+  for (let p = 0; p < d.length; p += 4) for (let c = 0; c < 3; c++) d[p + c] = s >= 1 ? px[p + c] : Math.round(d[p + c] + (px[p + c] - d[p + c]) * s);
   cx.putImageData(id, 0, 0);
   return cv;
+}
+
+// ------------------------------------------------------------------ one session kept for the preview
+
+let shared = null;
+/** The session the preview uses: opened once, kept while the tool is ticked (freeing it is releaseAi). */
+export function sharedAi(status) {
+  if (!shared) shared = startAi(status).catch((e) => { shared = null; throw e; });
+  return shared;
+}
+export async function releaseAi() {
+  const s = shared; shared = null;
+  if (s) { try { (await s).close(); } catch { /* ignore */ } }
+}
+
+/** Downloads the model and the engine now (progress(fraction)); resolves when both are ready. Used when the tool is ticked. */
+export async function prepareAi(progress) {
+  await loadOrt();
+  await modelBytes((w, f) => { if (w === "model" && progress) progress(f || 0); });
 }
