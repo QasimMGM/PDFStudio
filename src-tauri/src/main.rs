@@ -53,6 +53,10 @@ fn write_file(request: tauri::ipc::Request) -> Result<(), String> {
         .ok_or_else(|| "missing path".to_string())?;
     let path = percent_decode(encoded);
     let target = PathBuf::from(&path);
+    if let Some(parent) = target.parent() {
+        // a folder that is not there yet is made (the pictures of a file go into a folder named like the file)
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {}", parent.display(), e))?;
+    }
     let tmp = target.with_extension("pdfstudio-tmp");
     std::fs::write(&tmp, data).map_err(|e| format!("{}: {}", path, e))?;
     std::fs::rename(&tmp, &target).map_err(|e| {

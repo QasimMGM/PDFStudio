@@ -1258,6 +1258,16 @@ async function freePath(dir, name, ext = "pdf") {
   }
   throw new Error("name");
 }
+/** A new folder name inside dir for the pictures of one file: the file's name, or "name (2)" … when that exists. Nothing is created here (the first write makes it). */
+async function freeDir(dir, name) {
+  const sep = dir.includes("\\") ? "\\" : "/", base = dir.replace(/[\\/]+$/, "");
+  for (let k = 0; k < 500; k++) {
+    const p = `${base}${sep}${safeName(name)}${k ? ` (${k + 1})` : ""}`;
+    const fi = await platform.fileInfo(p);
+    if (!fi || !fi.exists) return p;
+  }
+  throw new Error("name");
+}
 async function saveOut(dir, o, ext = "pdf") {
   if (platform.isTauri) { const p = await freePath(dir, o.name, ext); await platform.writeBytes(p, o.bytes); return baseName(p); }
   await platform.writeBytes(safeName(o.name) + "." + ext, o.bytes); return o.name + "." + ext;
@@ -1368,8 +1378,12 @@ async function run(scope) {
       f.step = t("tlStepSave"); renderFiles();
       if (wantPdf) { await saveOut(dir, item); outCount++; f.nOut++; f.outPages += item.pages; f.outSize += item.bytes.length; }
       if (ex) {
+        let picDir = null;                                  // the pictures of a file go into a folder of their own, named like the file
         const r = await exportExtras(item.bytes, item.name, ex, { page: t("tlPageWord"), image: t("tlImageWord") },
-          (name, ext, bytes) => saveOut(dir, { name, bytes }, ext),
+          async (name, ext, bytes) => {
+            if (platform.isTauri && (ext === "png" || ext === "jpg")) { picDir = picDir || await freeDir(dir, stemOf(f.outName || f.name)); return saveOut(picDir, { name, bytes }, ext); }
+            return saveOut(dir, { name, bytes }, ext);
+          },
           (a, b) => { f.step = `${t("tlStepExport")} ${a}/${b}`; f.pct = (a / b) * 100; renderFiles(); }, () => stopFlag, { fontHooks: hooks() });
         f.nExtra = (f.nExtra || 0) + r.files;
         if (r.noText) f.warn = t("tlNoText"); else if (r.noImages) f.warn = t("tlNoImages");
