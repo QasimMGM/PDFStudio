@@ -4,6 +4,7 @@
 
 mod fonts;
 mod office;
+mod print;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -168,6 +169,44 @@ fn startup_files() -> Vec<String> {
         .collect()
 }
 
+/// Step 1 of printing: the Windows print dialog. The body is the PDF (with the UI's annotations and edits in it); the headers
+/// carry the title, the shown page and, for the "printto" verb, the printer. Returns how many pages will be printed (0 = cancelled).
+/// A command that is not async runs on the main thread, which is what the dialog needs.
+#[tauri::command]
+fn print_begin(window: tauri::WebviewWindow, request: tauri::ipc::Request) -> Result<u32, String> {
+    let data = match request.body() {
+        tauri::ipc::InvokeBody::Raw(d) => d.clone(),
+        _ => return Err("expected raw bytes".to_string()),
+    };
+    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_default();
+    let title = header("title");
+    let current: u32 = header("page").parse().unwrap_or(1);
+    let printer = header("printer");
+    #[cfg(windows)]
+    let hwnd = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let hwnd = { let _ = &window; 0usize };
+    print::begin(hwnd, data, if title.is_empty() { "PDFStudio".to_string() } else { title }, current, if printer.is_empty() { None } else { Some(printer) })
+}
+
+/// Step 2: send the job chosen in the dialog to the printer (on a worker thread, so the window keeps working).
+#[tauri::command]
+async fn print_run() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(print::run).await.map_err(|e| e.to_string())?
+}
+
+/// Started by the "print" / "printto" verb of the file association: "" = ask in the dialog, a name = that printer.
+#[tauri::command]
+fn startup_print() -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a.eq_ignore_ascii_case("--printto")) {
+        // --printto "file" "printer" ["driver" "port"]
+        return Some(args.get(i + 2).cloned().unwrap_or_default());
+    }
+    if args.iter().any(|a| a.eq_ignore_ascii_case("--print")) { return Some(String::new()); }
+    None
+}
+
 /// Installed TrueType fonts (Windows font folders). Runs on a worker thread so the window never waits.
 #[tauri::command]
 async fn list_fonts() -> Result<Vec<fonts::FontFace>, String> {
@@ -254,6 +293,9 @@ fn main() {
             list_pdfs,
             open_folder,
             startup_files,
+            print_begin,
+            print_run,
+            startup_print,
             list_fonts,
             font_file_faces,
             warm_fonts,

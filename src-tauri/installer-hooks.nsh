@@ -22,12 +22,18 @@ FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; "Print" in the right-click menu of a PDF (Explorer shows it only for programs that register the verb, as Foxit and Adobe do).
+  ; The program then opens the file and shows the Windows print dialog (--print) or prints to the named printer (--printto).
+  WriteRegStr SHCTX "Software\Classes\PDF\shell\print\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --print $\"%1$\""
+  WriteRegStr SHCTX "Software\Classes\PDF\shell\printto\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" --printto $\"%1$\" $\"%2$\""
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  DeleteRegKey SHCTX "Software\Classes\PDF\shell\print"
+  DeleteRegKey SHCTX "Software\Classes\PDF\shell\printto"
   ; remove the QasimMGM folder too, but only when it is empty
   RMDir "$PROGRAMFILES64\QasimMGM"
 !macroend

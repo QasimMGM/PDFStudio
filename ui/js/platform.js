@@ -63,6 +63,20 @@ export async function fileInfo(path) {
   try { return await T.core.invoke("file_info", { path }); } catch { return null; }
 }
 
+/** Step 1 of printing: the Windows print dialog. Resolves to the number of pages that will be printed (0 = the user cancelled). */
+export async function printBegin(bytes, title, page, printer = "") {
+  const headers = { title: encodeURIComponent(title || ""), page: String(page || 1) };
+  if (printer) headers.printer = encodeURIComponent(printer);
+  return await T.core.invoke("print_begin", bytes, { headers });
+}
+/** Step 2: sends the chosen job to the printer. */
+export async function printRun() { return await T.core.invoke("print_run"); }
+/** null = started normally; "" = started by the Print verb (ask in the dialog); a name = started by "printto" for that printer. */
+export async function startupPrint() {
+  if (!isTauri) return null;
+  try { return await T.core.invoke("startup_print"); } catch { return null; }
+}
+
 export async function startupFiles() {
   if (!isTauri) return [];
   try {

@@ -41,7 +41,7 @@ const DEFAULT_SHORTCUTS = {
   toggleTheme: "Ctrl+Shift+KeyL", switchLanguage: "", settings: "Ctrl+Comma", about: "",
   toolSelect: "KeyV", toolHighlight: "KeyH", toolUnderline: "KeyU", toolStrike: "KeyS", toolNote: "KeyN", toolText: "KeyT", toolPen: "KeyP",
   toolRect: "KeyR", toolEllipse: "KeyE", toolPolygon: "Shift+KeyP", toolStar: "Shift+KeyS", toolLine: "KeyL", toolArrow: "KeyA", toolStamp: "KeyM", toolSignature: "KeyG", toolImage: "KeyI",
-  undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
+  undo: "Ctrl+KeyZ", redo: "Ctrl+KeyY", save: "Ctrl+KeyS", print: "Ctrl+KeyP", saveAs: "Ctrl+Shift+KeyS", saveFlat: "", deleteSel: "Delete", duplicateSel: "Ctrl+KeyD",
   toolAddText: "KeyT", toolAddImage: "KeyI", toolLink: "Ctrl+KeyK", toolRedact: "Ctrl+Shift+KeyX", findReplace: "Ctrl+KeyH",
   imgRotL: "BracketLeft", imgRotR: "BracketRight", imgFlipH: "Shift+KeyH", imgFlipV: "Shift+KeyV", imgCrop: "KeyC",
   orgCut: "Ctrl+KeyX", orgCopy: "Ctrl+KeyC", orgPaste: "Ctrl+KeyV", orgSelectAll: "Ctrl+KeyA", orgBlank: "Ctrl+Shift+KeyN", orgAddFile: "Ctrl+Shift+KeyO",
@@ -886,7 +886,7 @@ const COMMANDS = {
   imgFlipH: () => active?.edits.flipImage("h"), imgFlipV: () => active?.edits.flipImage("v"), imgCrop: () => active?.edits.toggleCrop(),
   ...Object.fromEntries(Object.entries(AUI.TOOL_CMD).map(([tool, id]) => [id, () => toolCmd(tool)])),
   undo: () => (mode === "organize" ? ORG.undo() : mode === "edit" ? histStep(active, "undo") : active?.ann.undo()), redo: () => (mode === "organize" ? ORG.redo() : mode === "edit" ? histStep(active, "redo") : active?.ann.redo()),
-  save: () => saveTab(active, {}), saveAs: () => saveTab(active, { as: true }), saveFlat: () => saveTab(active, { flat: true }),
+  save: () => saveTab(active, {}), print: () => printTab(active), saveAs: () => saveTab(active, { as: true }), saveFlat: () => saveTab(active, { flat: true }),
   deleteSel: () => (mode === "organize" ? ORG.cmd("delete") : mode === "edit" ? active?.edits.removeSelected() : active?.ann.removeSelected()),
   duplicateSel: () => (mode === "organize" ? ORG.cmd("dup") : mode === "edit" ? active?.edits.duplicateSelected() : active?.ann.selected && active.ann.duplicate(active.ann.sel)),
   modeRead: () => setMode("read"), modeAnnotate: () => setMode("annotate"), modeEdit: () => setMode("edit"), modeOrganize: () => setMode("organize"), modeTools: () => setMode("tools"),
@@ -961,6 +961,35 @@ async function saveTab(tab, { as = false, flat = false } = {}) {
     if (fb.length) setTimeout(() => toast(t("editFontFallback", { f: fb.join("، ") })), covered ? 4200 : 1800);
   } catch (e) { console.error(e); toast(t("saveFailed", { e: e.message || e })); return false; }
   return true;
+}
+
+/** The file as it would be saved now (annotations, stamps, edits, hidden areas), for printing. */
+async function buildPrintBytes(tab) {
+  const clean = !tab.ann.dirty && !tab.edits.dirty && !tab.links.dirty && !tab.redact.dirty && !tab.orgDirty;
+  if (clean) return tab.savedBytes || tab.baseBytes;
+  let edits = tab.edits.list();
+  const redactEdits = tab.redact.count() ? await tab.redact.data() : null;
+  if (redactEdits) edits = edits.filter((e) => !redactEdits.marks.some((m) => m.page === e.page && e.x0 < m.x1 && e.x1 > m.x0 && (e.baseline - e.size * 0.3) < m.y1 && (e.baseline + e.size) > m.y0));
+  return buildPdf(tab.baseBytes, tab.ann.items, tab.ann.imgs, { flattenAll: false, edits, imageEdits: tab.edits.imageEdits(), linkEdits: tab.links.changes(), redactEdits });
+}
+
+/** Printing, the way other PDF programs do it: the Windows print dialog, then the pages go to the printer as vector output (Rust + PDFium).
+ *  printer = "" asks in the dialog; a name prints to that printer without asking. Returns true when something was sent. */
+async function printTab(tab, printer = "") {
+  if (!tab) { toast(t("printNoDoc")); return false; }
+  if (!platform.isTauri) { toast(t("printOnlyApp")); return false; }
+  try {
+    if (ORG.hasChanges()) await ORG.commit();
+    while (tab.replacedBy) tab = tab.replacedBy;
+    if (isEncrypted(tab.baseBytes)) { toast(t("printEncrypted")); return false; }
+    const bytes = await buildPrintBytes(tab);
+    const n = await platform.printBegin(bytes, tab.name, tab.view.current, printer);
+    if (!n) return false;                         // cancelled in the dialog
+    toast(t("printSending", { n }));
+    await platform.printRun();
+    toast(t("printDone", { n }));
+    return true;
+  } catch (e) { console.error(e); toast(t("printFailed", { e: e.message || e })); return false; }
 }
 
 /** Edit mode keeps two histories (text/pictures and redactions): undo goes to the one that changed last. */
@@ -1365,6 +1394,14 @@ platform.onFileDrop((refs) => { if (!refs.length) return; if (mode === "tools" &
   updateStatus();
   renderProps();
   const files = await platform.startupFiles();
-  if (files.length) openRefs(files);
+  if (files.length) {
+    await openRefs(files);
+    const pr = await platform.startupPrint();                     // started by the right-click "Print" of Explorer
+    if (pr !== null) {
+      for (let i = 0; i < 50 && !active; i++) await new Promise((r) => setTimeout(r, 100));
+      const sent = await printTab(active, pr);
+      if (pr && sent) platform.quitApp();                         // "printto" is a silent job: the program closes when it is done
+    }
+  }
   window.PDFStudio = { openRefs, get active() { return active; }, run, tabs }; // for testing
 })();

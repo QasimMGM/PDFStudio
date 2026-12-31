@@ -10,7 +10,7 @@ addStrings({
   toolSelect: "تحديد وتحريك", toolHighlight: "تمييز النص", toolUnderline: "تسطير النص", toolStrike: "شطب النص",
   toolNote: "ملاحظة", toolText: "مربع نص", toolPen: "قلم حر", toolRect: "مستطيل", toolEllipse: "شكل بيضاوي", toolPolygon: "مضلع", toolStar: "نجمة", typePolygon: "مضلع", typeStar: "نجمة", polySides: "عدد الأضلاع", starPoints: "عدد الرؤوس", starInner: "نصف القطر الداخلي",
   toolLine: "خط", toolArrow: "سهم", toolStamp: "ختم", toolSignature: "توقيع",
-  undo: "تراجع", redo: "إعادة", save: "حفظ", saveAs: "حفظ باسم…", saveFlat: "حفظ نسخة مسطّحة…",
+  undo: "تراجع", redo: "إعادة", save: "حفظ", print: "طباعة…", saveAs: "حفظ باسم…", saveFlat: "حفظ نسخة مسطّحة…",
   deleteSel: "حذف العنصر المحدد", duplicateSel: "تكرار العنصر المحدد",
   tools: "الأدوات", annotations: "التعليقات",
   // properties
@@ -50,6 +50,7 @@ addStrings({
   selBarHighlight: "تمييز", selBarComment: "تعليق",
   // saving
   saved: "تم الحفظ: {f}", saveFailed: "تعذّر الحفظ: {e}", saveEncrypted: "الملفات المحمية بكلمة مرور لا يمكن حفظ التعليقات فيها حالياً.",
+  printNoDoc: "افتح ملفاً أولاً لطباعته.", printOnlyApp: "الطباعة متاحة في برنامج سطح المكتب فقط.", printEncrypted: "الملفات المحمية بكلمة مرور لا تُطبع من هنا حالياً.", printSending: "جارٍ إرسال {n} صفحة إلى الطابعة…", printDone: "أُرسل الملف إلى الطابعة", printFailed: "تعذّرت الطباعة: {e}",
   nothingChanged: "لا توجد تغييرات للحفظ.", unsaved: "تغييرات غير محفوظة", flatDone: "حُفظت النسخة المسطّحة",
   closeUnsaved: "في «{f}» تغييرات غير محفوظة. ماذا تريد أن تفعل؟", discard: "إغلاق دون حفظ", keepOpen: "متابعة التحرير",
   annotLoadFail: "تعذّر قراءة التعليقات القديمة من الملف.",
@@ -70,7 +71,7 @@ addStrings({
   toolSelect: "Select / move", toolHighlight: "Highlight text", toolUnderline: "Underline text", toolStrike: "Strike out text",
   toolNote: "Note", toolText: "Text box", toolPen: "Freehand pen", toolRect: "Rectangle", toolEllipse: "Ellipse", toolPolygon: "Polygon", toolStar: "Star", typePolygon: "Polygon", typeStar: "Star", polySides: "Number of sides", starPoints: "Number of points", starInner: "Inner radius",
   toolLine: "Line", toolArrow: "Arrow", toolStamp: "Stamp", toolSignature: "Signature",
-  undo: "Undo", redo: "Redo", save: "Save", saveAs: "Save as…", saveFlat: "Save flattened copy…",
+  undo: "Undo", redo: "Redo", save: "Save", print: "Print…", saveAs: "Save as…", saveFlat: "Save flattened copy…",
   deleteSel: "Delete selected item", duplicateSel: "Duplicate selected item",
   tools: "Tools", annotations: "Comments",
   noSelection: "Pick a tool or an element to edit its properties.",
@@ -104,6 +105,7 @@ addStrings({
   pageShort: "p. {n}",
   selBarHighlight: "Highlight", selBarComment: "Comment",
   saved: "Saved: {f}", saveFailed: "Could not save: {e}", saveEncrypted: "Comments cannot be saved into password-protected files yet.",
+  printNoDoc: "Open a file first to print it.", printOnlyApp: "Printing is available in the desktop app only.", printEncrypted: "Password-protected files cannot be printed from here yet.", printSending: "Sending {n} page(s) to the printer…", printDone: "The file was sent to the printer", printFailed: "Could not print: {e}",
   nothingChanged: "Nothing to save.", unsaved: "Unsaved changes", flatDone: "Flattened copy saved",
   closeUnsaved: "“{f}” has unsaved changes. What would you like to do?", discard: "Close without saving", keepOpen: "Keep editing",
   annotLoadFail: "Could not read the old comments from the file.",
