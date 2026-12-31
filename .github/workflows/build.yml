@@ -27,6 +27,16 @@ jobs:
         shell: pwsh
         run: Copy-Item -Recurse node_modules/pdfjs-dist/cmaps ui/vendor/pdfjs/cmaps
 
+      - name: Get PDFium (the printing engine, built into the program)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force src-tauri/resources, pdfium_tmp | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-win-x64.tgz" -OutFile pdfium.tgz
+          tar -xzf pdfium.tgz -C pdfium_tmp
+          Copy-Item pdfium_tmp/bin/pdfium.dll src-tauri/resources/pdfium.dll
+          if (-not (Test-Path src-tauri/resources/pdfium.dll)) { throw "pdfium.dll was not found" }
+          Get-Item src-tauri/resources/pdfium.dll
+
       - name: Build
         run: npx tauri build
 
