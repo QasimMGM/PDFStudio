@@ -279,6 +279,8 @@ export class Annots {
       o = { p, layer, svg, itemsG, uiG, cap };
       this.ov.set(p.num, o);
       cap.addEventListener("pointerdown", (e) => this.#capDown(e, p.num));
+      cap.addEventListener("pointermove", (e) => this.#ghostMove(e, p.num));
+      cap.addEventListener("pointerleave", () => this.#ghostOff());
       svg.addEventListener("pointerdown", (e) => this.#svgDown(e, p.num));
       this.ro.observe(p.div);
     } else if (!p.div.contains(o.layer)) p.div.append(o.layer);
@@ -726,7 +728,22 @@ export class Annots {
   }
 
   // ---------------------------------------------------------------- creating with the mouse
+  /** A stamp / signature / picture about to be placed follows the mouse, in its real size, so that its place and size are seen before the click. */
+  #ghostMove(e, num) {
+    if (!this.active || !PIC.has(this.tool) || !this.toolArg || e.buttons) { this.#ghostOff(); return; }
+    const o = this.ov.get(num); if (!o) return;
+    const [x, y] = this.#pt(num, e);
+    const it = this.#buildItem(this.tool, num, { x0: x, y0: y, x1: x, y1: y, pts: [[x, y]], dragged: false });
+    if (!it) return;
+    it.id = "tmp";
+    if (this._ghost && (!this._ghost.isConnected || this._ghostO !== o)) this.#ghostOff();
+    if (!this._ghost) { this._ghost = mk("g", { "pointer-events": "none", opacity: 0.6 }); this._ghostO = o; o.uiG.append(this._ghost); }
+    this._ghost.replaceChildren(this.build(it));
+  }
+  #ghostOff() { if (this._ghost) { this._ghost.remove(); this._ghost = null; this._ghostO = null; } }
+
   #capDown(e, num) {
+    this.#ghostOff();
     if (!this.active || e.button !== 0 || !DRAG_TOOLS.has(this.tool)) return;
     e.preventDefault(); e.stopPropagation();
     const o = this.ov.get(num);

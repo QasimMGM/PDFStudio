@@ -343,7 +343,7 @@ async function onStampClick(e) {
 /** Make a library item the active tool: the next click on a page places it. */
 function activateItem(item) {
   const tab = C.active(); if (!tab) return;
-  if (C.mode() !== "annotate") C.run("modeAnnotate");
+  if (C.mode() !== "annotate") { C.run("modeAnnotate"); C.openLibraryPanel(); }      // the mode change closes the side panels: the library stays open
   const imgId = tab.ann.addImage(item.png);
   tab.ann.setTool(libKind, { id: item.id, name: item.name, imgId, w: item.w, h: item.h, defW: item.defW, defH: item.defH });
   C.toast(t("useItem"));
